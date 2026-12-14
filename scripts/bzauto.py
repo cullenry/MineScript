@@ -3,6 +3,8 @@
 Usage (in-game chat):
   \\bzauto dry [capital]   -> full cycle, but stops at every confirm screen and never cancels: TEST THIS FIRST
   \\bzauto run <capital>   -> trade for real, never tying up more than <capital> (orders + stock it holds). e.g. \\bzauto run 1m
+                            Profit is compounded: the cap grows by what this run has banked (and shrinks on losses).
+  \\bzauto run <capital> fixed -> same, but the cap stays at <capital>
   \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
@@ -136,6 +138,18 @@ def find_btn(s, key):
 # ============================================================ trader
 
 class Trader:
+    @property
+    def cap(self):
+        """The capital limit. When compounding, it grows with the profit banked since this run started."""
+        if self.base_cap is None:
+            return None
+        gain = self.ledger.realised - self.r0 if getattr(self, "compound", False) and hasattr(self, "r0") else 0.0
+        return max(0.0, self.base_cap + gain)
+
+    @cap.setter
+    def cap(self, v):
+        self.base_cap = v
+
     def __init__(self, gui: bzgui.Gui, events: EventQueue, dry: bool, cap: float | None):
         from bz import data, engine, planner, trader, unlocks
         self.gui, self.events, self.dry, self.cap = gui, events, dry, cap
@@ -144,6 +158,8 @@ class Trader:
         self.data, self.engine, self.planner, self.T, self.U = data, engine, planner, trader, unlocks
         self.ts = trader.TraderSettings()
         self.ledger = trader.Ledger()
+        self.r0 = self.ledger.realised      # profit banked before this run (compounding counts from here)
+        self.compound = False
         acct = unlocks.load_unlocks().account or {}
         self.flipper = int(acct.get("bazaar_flipper", 0))
         self.slots_max = 14 + 7 * self.flipper
@@ -815,7 +831,8 @@ class Trader:
         committed = self.committed(orders, cancelled)
         budget = (self.cap - committed) if self.cap else float("inf")
         if self.cap:
-            say(f"§7In use: §f{committed:,.0f}§7 of your §f{self.cap:,.0f}§7 cap", VERBOSE)
+            grown = f" (§f{self.base_cap:,.0f}§7 + §a{self.cap - self.base_cap:+,.0f}§7 profit)" if self.compound else ""
+            say(f"§7In use: §f{committed:,.0f}§7 of your §f{self.cap:,.0f}§7 cap{grown}", VERBOSE)
         if purse is not None:
             budget = min(budget, purse - self.ts.reserve_coins)
         if budget == float("inf"):
@@ -911,12 +928,13 @@ def cmd_trade(gui, args, dry, finish=False):
         m.echo(f"{TAG} §cAnother \\bzauto is already running. Stop it first (END, or §f\\killjob -1§c).")
         return
     try:
-        _trade(gui, cap, dry, finish)
+        compound = not finish and not any(a.lower() == "fixed" for a in args[1:])
+        _trade(gui, cap, dry, finish, compound)
     finally:
         drop_lock()
 
 
-def _trade(gui, cap, dry, finish=False):
+def _trade(gui, cap, dry, finish=False, compound=True):
     from bz import fmt
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§bFINISH (no buying; selling what it holds)" if finish else "§cLIVE"
     with EventQueue() as events:
@@ -924,7 +942,8 @@ def _trade(gui, cap, dry, finish=False):
         events.register_chat_listener()
         t = Trader(gui, events, dry, cap)
         t.finish = finish
-        say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'} | {t.slots_max} slots | "
+        t.compound = compound and cap is not None
+        say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'}{' compounding' if t.compound else ''} | {t.slots_max} slots | "
             f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
         n = 0
         try:

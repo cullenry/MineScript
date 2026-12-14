@@ -368,6 +368,17 @@ class SimTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 1.0)              # (sleep is stubbed in the sim)
         self.assertFalse(t.wake)
 
+    def test_cap_compounds_with_banked_profit(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        t = make_trader(bz, self.tmp)
+        t.cap, t.r0, t.compound = 1_000_000, t.ledger.realised, True
+        t.ledger.realised += 50_000
+        self.assertEqual(t.cap, 1_050_000)
+        t.ledger.realised -= 80_000                           # a loss shrinks it
+        self.assertEqual(t.cap, 970_000)
+        t.compound = False
+        self.assertEqual(t.cap, 1_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

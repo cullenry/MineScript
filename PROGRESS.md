@@ -89,6 +89,9 @@ Each entry records the date, what changed, decisions made, and what's next.
 - Added `\bzauto finish` (no buying: cancels the trader's buy orders, sells what it holds, stops with the realised
   profit once nothing is held or open) and fill wake-ups ("Your Buy Order/Sell Offer ... was filled!" lines have §
   codes, now stripped before matching; a fill of a tracked item ends the 90 s wait after 3-8 s).
+- `\bzauto run <cap>` now compounds by default: cap = base + profit banked since this run started (losses shrink
+  it); `\bzauto run <cap> fixed` keeps it flat. Restarting resets the base (start with the bigger number).
+  grow projection from 1m (incl. crafts, optimistic): daily % falls 172% -> 41% by 75m, i.e. growth flattens.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
