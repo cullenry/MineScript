@@ -299,8 +299,10 @@ class Trader:
         return tags[0], (bodies[0] if bodies else None)
 
     def smooth_look(self, x, y, z):
-        """Turn the camera to (x, y, z) like a hand on a mouse: eased start/stop, a slightly curved path,
-        small tremor that fades out, speed depending on how far it has to turn. No snapping."""
+        """Turn the camera to (x, y, z) along a smooth curve, like a wrist moving a mouse.
+        Path: a cubic Bezier bowed slightly to one side. Speed: minimum-jerk profile (slow start, fast middle,
+        gentle landing). Driven by the clock, one update per game frame, so frame timing can't make it stutter.
+        No random shake. Duration grows with the angle and varies a little each time."""
         px, py, pz = m.player().position
         dx, dy, dz = x - px, y - (py + 1.62), z - pz
         yaw1 = -math.degrees(math.atan2(dx, dz))
@@ -309,20 +311,27 @@ class Trader:
         dyaw = (yaw1 - yaw0 + 180) % 360 - 180
         dpitch = pitch1 - pitch0
         dist = math.hypot(dyaw, dpitch)
-        if dist < 2:
+        if dist < 1.5:
             return
-        dur = min(1.1, 0.22 + dist / 220 + random.uniform(0.0, 0.15))
-        steps = max(10, int(dur * 60))
-        bend = random.uniform(-0.12, 0.12) * dist        # sideways bow of the path, in degrees
-        for i in range(1, steps + 1):
-            t = i / steps
-            e = t * t * (3 - 2 * t)                       # ease in/out
-            arc = math.sin(math.pi * t) * bend
-            shake = (1 - t) * 0.25
-            yaw = yaw0 + dyaw * e + arc * (dpitch / dist) + random.uniform(-shake, shake)
-            pitch = pitch0 + dpitch * (e ** 1.1) - arc * (dyaw / dist) + random.uniform(-shake, shake)
-            m.player_set_orientation(yaw, max(-90.0, min(90.0, pitch)))
-            time.sleep(dur / steps)
+        dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12)
+        nx, ny = -dpitch / dist, dyaw / dist                  # unit vector perpendicular to the straight path
+        bend = dist * random.uniform(0.05, 0.12) * random.choice((-1, 1))
+        c1 = (dyaw / 3 + nx * bend, dpitch / 3 + ny * bend)
+        c2 = (2 * dyaw / 3 + nx * bend * 0.7, 2 * dpitch / 3 + ny * bend * 0.7)
+
+        def point(e):
+            a, b, c, d = (1 - e) ** 3, 3 * (1 - e) ** 2 * e, 3 * (1 - e) * e * e, e ** 3
+            return (b * c1[0] + c * c2[0] + d * dyaw, b * c1[1] + c * c2[1] + d * dpitch)
+
+        t0 = time.time()
+        while True:
+            u = min(1.0, (time.time() - t0) / dur)
+            e = u * u * u * (10 - 15 * u + 6 * u * u)          # minimum-jerk easing
+            ox, oy = point(e)
+            m.player_set_orientation(yaw0 + ox, max(-90.0, min(90.0, pitch0 + oy)))
+            if u >= 1.0:
+                break
+            time.sleep(0.004)                                  # the call itself waits for the next frame
         self.pump()
 
     def open_bazaar(self):

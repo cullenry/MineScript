@@ -62,6 +62,8 @@ Each entry records the date, what changed, decisions made, and what's next.
 - 23:00 dry run: the full pass worked (NPC turn landed first try, it stayed in the Bazaar, 2 buys reached confirm, shard search OK). One race:
   a second Go Back fired before the menu switched and landed in 'Consumables'. click() now checks the button is still on screen and waits for
   the title to change (nav=False for claims). Next: `\\bzauto run 1m` live.
+- The user found the turn stuttery. smooth_look() is now a clock-driven cubic Bezier (slight side bow) with minimum-jerk easing, one update
+  per frame, no random shake (simulated: bell-shaped speed, max 5 deg/frame, max 0.35 deg/frame change).
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
