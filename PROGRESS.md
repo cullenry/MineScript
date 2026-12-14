@@ -43,6 +43,11 @@ Each entry records the date, what changed, decisions made, and what's next.
   (fixed version) and clicks through a buy order, Manage Orders -> cancel, and a sell offer. Then fix L / parse_chat / parse_order from
   gui_record.txt (the first attempt only logged errors; ignore the 21:30 session), update the sim, then `\bzauto dry`, then `\bzauto run 1m`.
 
+- 21:45 recording OK (bazaar/.cache/rec.txt). Confirmed: "Create Buy Order", "Custom Amount", "Top Order +0.1", "Confirm Buy Order"/"Buy Order" (lore "Price per unit:"),
+  orders screen "Co-op Bazaar Orders" (lore "Order amount", "Price per unit", "By: [VIP] name"), "Order options" -> "Cancel Order"/"Flip Order".
+  Hypixel [Bazaar] chat does NOT reach the EventQueue chat listener, so bzauto tails logs/latest.log. Co-op members' orders are skipped.
+  Not yet seen: the sell-offer screens and the filled/claim lore. Next: `\bzauto dry`, then read bazaar/trader.log.
+
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
   bazaar_flipper (from community_upgrades; Kiwi has none, so 1.25% tax / 14 slots), cookie_buff (off, so trade at the Hub Bazaar),
