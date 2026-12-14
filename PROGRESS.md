@@ -4,13 +4,13 @@ Newest entry at the top. Every AI session: read this first, and append an entry 
 Each entry records the date, what changed, decisions made, and what's next.
 
 ## Open tasks / known issues
-- [ ] Run `\install_mappings` in-game. `system/mappings/1.21.8/` is empty, and Fabric needs mappings for any `JavaClass` code.
+- [ ] **Profile switched to MC 26.4, but its mods are still 1.21.8 builds.** In the Modrinth App, update Minescript to
+      `5.1-fabric-26.4` and Fabric API to a 26.4 build. Then launch once and check `minescript/system/version.txt` says 5.1.
+- [ ] After the first 26.4 launch: re-diff `system/lib/minescript.py` against `docs/minescript-api-v5.1.md`, and test each script (MC 26.x may change entity names and behaviour).
 - [ ] `farm.py` imports `from system.lib import minescript`. Switch it to `import minescript`.
 - [ ] Existing scripts use `except KeyboardInterrupt` for cleanup, which never runs in Minescript. Migrate them to the
       stop-key + `finally` pattern in `templates/python_script.py`.
 - [ ] `farm.py` hardcodes "front" as +z (`pz + 1`). It should use the player's yaw.
-- [ ] Upgrade Minescript 5.0b9 → **5.1** in the existing `minescript` profile (`5.1-fabric-1.21.8` is on Modrinth).
-      It gains `get_scoreboard()`, `WorldInfo.dimension` and Pyjinn 1.0. Afterwards, update CLAUDE.md §1 and re-run the API diff.
 - [ ] The SkyBlock Enhanced profile's `emanAimbot.py` differs from the main profile's copy. It is saved as `archive/emanAimbot_sbe.py`.
       Reconcile the two.
 
@@ -26,6 +26,11 @@ Each entry records the date, what changed, decisions made, and what's next.
 | test.py | scratch |
 
 ---
+
+## 2026-12-14: profile moved to 26.4
+- The user switched the `minescript` Modrinth profile to MC 26.4 (Fabric Loader 0.20.1). The mods folder still held 1.21.8 jars, so the user needs to update them in the Modrinth App.
+- On 26.x, mappings aren't needed, so `\install_mappings` was dropped from the tasks.
+- The user doesn't play Hypixel, so CLAUDE.md no longer has server-rule warnings.
 
 ## 2026-12-14: workspace created
 - Fetched minescript.net and the GitHub docs (v5.1 README, pyjinn.md, mappings.md) into `docs/`.

@@ -9,7 +9,7 @@ Scripts are written here, then copied into the game's `minescript` folder with `
 
 ---
 
-## 1. This machine's setup (checked 2026-12-14)
+## 1. This machine's setup (checked 2026-12-14; profile switched to MC 26.4 the same day)
 
 | Thing | Value |
 |---|---|
@@ -17,17 +17,17 @@ Scripts are written here, then copied into the game's `minescript` folder with `
 | Main profile | `%APPDATA%\ModrinthApp\profiles\minescript` |
 | Game scripts folder | `%APPDATA%\ModrinthApp\profiles\minescript\minescript` (this is where `\name` commands are looked up) |
 | Second profile with Minescript | `%APPDATA%\ModrinthApp\profiles\SkyBlock Enhanced - Modern Edition\minescript` |
-| Minecraft / loader | **1.21.8, Fabric** (`fabric-api-0.136.1+1.21.8`) |
-| Minescript version installed | **5.0b9** (`minescript-fabric-1.21.8-5.0b9.jar`; `system/version.txt`) |
+| Minecraft / loader | **26.4, Fabric Loader 0.20.1** (was 1.21.8 until 2026-12-14). Fabric API must be a 26.4 build. |
+| Minescript version | Target **5.1** (`minescript-fabric-26.4-5.1.jar`). Confirm with `system/version.txt`, which only updates after a launch. |
 | Python used by the mod | `C:\Users\ryanc\AppData\Local\Programs\Python\Python313\python.exe` (3.13), set in the profile's `minescript/config.txt` |
-| Mappings | `system/mappings/1.21.8/` exists but is **empty**. Run `\install_mappings` in-game before using any Java/`JavaClass` code (Fabric needs it). |
-| Installed API source (ground truth for 5.0b9) | `<game scripts folder>/system/lib/minescript.py` (Python), `system/lib/java.py`, `system/pyj/minescript.py` (Pyjinn) |
+| Mappings | **Not needed on MC 26.x**, per the Minescript 5.0 changelog. Use official Mojang names in `JavaClass(...)`. (The old `system/mappings/1.21.8/` folder is unused.) |
+| Installed API source (ground truth for whatever is installed) | `<game scripts folder>/system/lib/minescript.py` (Python), `system/lib/java.py`, `system/pyj/minescript.py` (Pyjinn) |
 
-**Docs version vs installed version:** `docs/minescript-api-v5.1.md` documents **v5.1**, but **5.0b9** is installed.
-Things that are documented but **missing in 5.0b9**: `get_scoreboard()` / `ScoreboardData`, and `WorldInfo.dimension`.
+**Docs version vs installed version:** `docs/minescript-api-v5.1.md` documents **v5.1**, which should match once the 26.4 profile has launched.
+On 5.0b9 (the old install), `get_scoreboard()` / `ScoreboardData` and `WorldInfo.dimension` were missing.
 If you're unsure whether something exists, grep the installed `system/lib/minescript.py`.
 
-**Upgrade available:** Modrinth has `5.1-fabric-1.21.8` (release, 2026-12-09, `minescript-fabric-1.21.8-5.1.jar`), plus 5.1 builds for
+**5.1 release info:** Modrinth has `5.1-fabric-1.21.8` (release, 2026-12-09, `minescript-fabric-1.21.8-5.1.jar`), plus 5.1 builds for
 MC 1.21.10, 1.21.11 and 26.1–26.4. 5.1 bundles **Pyjinn 1.0**, which adds class inheritance, `with` and `match`/`case`, so parts of
 `docs/pyjinn.md`'s "not supported" list (written for Pyjinn 0.12) no longer apply. 5.1 also adds configurable Java access policies
 (`java_access_policy[...]` / `java_access[...]` in config.txt). On MC 26.x, mappings are no longer needed.
