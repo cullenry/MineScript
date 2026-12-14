@@ -79,6 +79,9 @@ Each entry records the date, what changed, decisions made, and what's next.
 - PLAN (agreed with user): 1) make selling reliable (buy -> claim -> sell -> profit, from trader.log); 2) then add
   crafting for simple crafting-grid recipes (needs a \bzauto record of the craft menus; no minion/forge/anvil
   recipes). The trader currently passes no recipes to the planner, so it only flips.
+- 23:15 clean live cycle: replayed missed chat, listed all held stock (742 Ench Redstone @293.4, 118 Ench Pork
+  @1,328.0, 7 Flaming Spider Shard @21,994.3, 5 Voracious Spider Shard @10,649.7), relisted an outbid buy, cap
+  969k/1m so no new buys. Added ANTI_AFK: between cycles, smooth small glances every 15-35 s (+ sometimes a sneak tap).
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),

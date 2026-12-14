@@ -49,6 +49,7 @@ def _find_game_log():
 
 GAME_LOG = _find_game_log()
 CYCLE_SECONDS = 90          # pause between cycles
+ANTI_AFK = True             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
 USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.json; True/False to force
@@ -346,6 +347,10 @@ class Trader:
         dx, dy, dz = x - px, y - (py + 1.62), z - pz
         yaw1 = -math.degrees(math.atan2(dx, dz))
         pitch1 = -math.degrees(math.atan2(dy, math.hypot(dx, dz)))
+        self.turn_to(yaw1, pitch1)
+
+    def turn_to(self, yaw1, pitch1):
+        """The smooth curved turn itself (see smooth_look)."""
         yaw0, pitch0 = m.player_orientation()
         dyaw = (yaw1 - yaw0 + 180) % 360 - 180
         dpitch = pitch1 - pitch0
@@ -372,6 +377,30 @@ class Trader:
                 break
             time.sleep(0.004)                                  # the call itself waits for the next frame
         self.pump()
+
+    def idle(self, secs):
+        """Wait between cycles without looking AFK: every 15-35 s glance a few degrees away along the same smooth
+        curve, rest, then drift back near where it was; sometimes tap sneak. The player never walks."""
+        end = time.time() + secs
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                return
+            if not ANTI_AFK or self.gui.screen() is not None:
+                self.sleep(min(left, 1.0))
+                continue
+            self.sleep(min(left, random.uniform(15, 35)))
+            if time.time() >= end - 3:
+                continue
+            yaw, pitch = m.player_orientation()
+            self.turn_to(yaw + random.choice((-1, 1)) * random.uniform(4, 14),
+                         max(-60.0, min(60.0, pitch + random.uniform(-6, 6))))
+            self.sleep(random.uniform(0.8, 2.5))
+            self.turn_to(yaw + random.uniform(-1.5, 1.5), pitch + random.uniform(-1.0, 1.0))
+            if random.random() < 0.3:
+                m.player_press_sneak(True)
+                self.sleep(random.uniform(0.15, 0.4))
+                m.player_press_sneak(False)
 
     BAZAAR_TITLES = ("bazaar", "how many do you want", "how much do you want", "confirm buy order",
                      "confirm sell offer", "order options", "at what price", "edit sign")
@@ -835,7 +864,7 @@ def cmd_trade(gui, args, dry):
                 if dry:
                     say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
                     break
-                t.sleep(CYCLE_SECONDS)
+                t.idle(CYCLE_SECONDS)
         except Stop:
             pass
         finally:
@@ -844,6 +873,7 @@ def cmd_trade(gui, args, dry):
             except Exception:
                 pass
             m.player_press_use(False)
+            m.player_press_sneak(False)
             t.ledger.save()
             say("stopped.")
 
