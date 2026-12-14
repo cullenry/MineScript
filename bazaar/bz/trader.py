@@ -207,7 +207,14 @@ class Ledger:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"items": {k: asdict(v) for k, v in self.items.items()}, "realised": self.realised,
                        "game_log": self.game_log}, f, indent=1)
-        os.replace(tmp, self.path)
+        for i in range(5):                 # Windows: a reader (e.g. an editor) can hold the file for a moment
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if i == 4:
+                    raise
+                time.sleep(0.2)
 
     def get(self, pid: str) -> ItemState:
         if pid not in self.items:

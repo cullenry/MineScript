@@ -37,6 +37,7 @@ STOP_KEY = 269              # GLFW_KEY_END
 WORKSPACE = os.environ.get("BZ_ANALYSER_PATH", r"C:\Users\ryanc\Documents\MineScript\bazaar")
 RECORD_FILE = os.path.join(WORKSPACE, "gui_record.txt")
 LOG_FILE = os.path.join(WORKSPACE, "trader.log")
+LOCK_FILE = os.path.join(WORKSPACE, "trader.lock")     # only one trader at a time
 def _find_game_log():
     """<profile>/logs/latest.log. The script sits in <profile>/minescript; the process cwd varies."""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -834,12 +835,67 @@ class Trader:
 
 # ============================================================ commands
 
+def _pid_alive(pid: int) -> bool:
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)           # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259           # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def take_lock() -> bool:
+    """False if another \\bzauto run/dry is still running (its process is alive)."""
+    try:
+        with open(LOCK_FILE, encoding="utf-8") as f:
+            other = int(f.read().strip() or 0)
+        if other and other != os.getpid() and _pid_alive(other):
+            return False
+    except (OSError, ValueError):
+        pass
+    with open(LOCK_FILE, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def drop_lock():
+    try:
+        with open(LOCK_FILE, encoding="utf-8") as f:
+            mine = int(f.read().strip() or 0) == os.getpid()
+        if mine:                                         # (Windows can't delete a file that is still open)
+            os.remove(LOCK_FILE)
+    except (OSError, ValueError):
+        pass
+
+
 def cmd_trade(gui, args, dry):
     from bz import fmt
     cap = fmt.parse_amount(args[0]) if args else None
     if cap is None and not dry:
         m.echo(f"{TAG} §cGive a cap so it never trades your whole purse, e.g. §f\\bzauto run 1m")
         return
+    if not take_lock():
+        m.echo(f"{TAG} §cAnother \\bzauto is already running. Stop it first (END, or §f\\killjob -1§c).")
+        return
+    try:
+        _trade(gui, cap, dry)
+    finally:
+        drop_lock()
+
+
+def _trade(gui, cap, dry):
+    from bz import fmt
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§cLIVE"
     with EventQueue() as events:
         events.register_key_listener()
