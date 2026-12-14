@@ -1,0 +1,36 @@
+{
+  "_help": [
+    "What your account has unlocked. The planner only suggests crafts you can actually make.",
+    "Collections use the tier number (VII = 7). Names match the recipe text, e.g. 'Raw Cod', 'Hard Stone', 'Ender Pearl'.",
+    "Anything not listed uses default_collection_tier / default_slayer_level.",
+    "Run `python bazaar_analyser.py unlocks` to see which missing unlocks would earn the most.",
+    "Set all_unlocked to true to ignore requirements (or pass --all-unlocked)."
+  ],
+  "all_unlocked": false,
+  "default_collection_tier": 0,
+  "default_slayer_level": 0,
+  "allow_unknown_requirements": false,
+  "collections": {
+    "Wheat": 0,
+    "Sugar Cane": 0,
+    "Cobblestone": 0,
+    "Coal": 0,
+    "Iron Ingot": 0,
+    "Gold Ingot": 0,
+    "Diamond": 0,
+    "Sand": 0,
+    "Ender Pearl": 0
+  },
+  "slayers": {
+    "Zombie": 0,
+    "Spider": 0,
+    "Wolf": 0,
+    "Enderman": 0,
+    "Blaze": 0,
+    "Vampire": 0
+  },
+  "reputation": {
+    "Mage": 0,
+    "Barbarian": 0
+  }
+}

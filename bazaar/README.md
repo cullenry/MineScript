@@ -12,13 +12,15 @@ python bazaar_analyser.py plan  --capital 10m                    # best portfoli
 python bazaar_analyser.py grow  --capital 10m --target 300m      # compounding simulation / time to target
 python bazaar_analyser.py trend ENCHANTED_COAL                   # 7-day price trend, volatility, spike score
 python bazaar_analyser.py item  ENCHANTED_DIAMOND                # order book + flip/recipe maths for one item
+python bazaar_analyser.py unlocks                                # which missing collections/slayers would earn most
 python bazaar_analyser.py flips | crafts                         # quick unsized market scans
-python -m unittest -v                                            # offline tests (25)
+python -m unittest -v                                            # offline tests (30)
 ```
 
 Common options:
 - `--capital 10m`
-- `--flipper 0|1|2`: tax 1.25 / 1.125 / 1%.
+- `--flipper 0|1|2`: tax 1.25 / 1.125 / 1% and order slots 14 / 21 / 28 (override slots with `--slots`).
+- `--unlocks FILE` (default `unlocks.json`) / `--all-unlocked`: which crafts your account can make.
 - `--tax X`: overrides the base tax.
 - `--no-mayor`: skips the Derpy 4× check.
 - `--share 5`: % of an item's flow you'd win with no rivals.
@@ -37,6 +39,27 @@ Planning options (plan/grow):
 - `--no-trends`
 - `--alternatives 5`
 - `--csv`
+
+## Craft requirements (`unlocks.json`)
+
+Most recipes need something unlocked first:
+- a **collection tier**, e.g. Enchanted Glass needs Sand VII;
+- a **slayer level**, e.g. Null Ovoid needs Enderman Slayer 2;
+- or **reputation** (a few Crimson Isle items).
+
+These come from the NEU repo (`crafttext`, `slayer_req`, `reputation_req`) and are stored on every recipe as `requires`.
+
+Edit `unlocks.json` with what you have:
+- per-collection tiers, slayer levels and reputation;
+- `default_collection_tier` and `default_slayer_level` for anything you don't list.
+
+The shipped file has everything at 0, so only recipes with no requirement and plain flips are used.
+`plan`, `grow` and `crafts` skip locked recipes. `item` marks each recipe LOCKED/unlocked. `unlocks` ranks what you're missing
+by the best craft it would open.
+
+Caveats:
+- Recipe data is community-maintained, so a few items have empty requirement text. Check `/recipes` in-game before buying.
+- Forge recipes (which need Heart of the Mountain) aren't used at all, only crafting-table recipes.
 
 ## How `plan` decides
 
@@ -82,6 +105,7 @@ Re-run `plan` every session.
 | `engine.py` | `Settings`, `Opportunity` enumeration, `size()` (pricing, timing, trends, risk, flags), `viable()` |
 | `planner.py` | variants, resource-aware allocation, shortlist → trends two-pass, growth simulation |
 | `scan.py` | quick top-of-book `flips`/`crafts` scans |
+| `unlocks.py` | `unlocks.json` loading, which recipes you can craft, ranking missing unlocks by value |
 | `cli.py` | argparse + output |
 
 Cache: `.cache/` (git-ignored). Bazaar data is cached for 20 s, items 24 h, recipes 7 days, history 30 min, mayor 1 h.

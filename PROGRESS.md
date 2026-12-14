@@ -26,6 +26,16 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: craft requirements (unlocks)
+- The user pointed out that crafts need collection/slayer levels. Recipes now carry `requires`, parsed from NEU `crafttext` ("Requires: Sand VII",
+  "Requires: Wolf Slayer 5"), `slayer_req` (EMAN_2) and `reputation_req` (MAGE:500). The cache was renamed to recipes_v2.json.
+- New `bz/unlocks.py` + `bazaar/unlocks.json` (everything 0 by default, so only requirement-free crafts and flips are used).
+  `plan`/`grow`/`crafts` filter; `item` marks LOCKED; a new `unlocks` command (and `\bazaar unlocks`) ranks missing unlocks by value.
+- `--flipper N` now also sets order slots to 14 + 7N (user-pasted info; `--slots` overrides).
+- 30 tests pass. Live, everything at 0: 10m ≈ 17m/day at 50m (no-trends shortlist); with --all-unlocked it would be ~2× higher.
+- The user still hasn't sent what their unlocks actually are; ask them, or offer to import from the Hypixel API (needs a key + username).
+- Idea from the user's paste: enchanted-book combining flips (no unlocks needed).
+
 ## 2026-12-14: `\bazaar` in-game command
 - `scripts/bazaar.py` (deployed): runs the analyser from `bazaar/` (absolute path; override with env `BZ_ANALYSER_PATH`)
   and prints to chat. Subcommands: plan [capital] (default), item <id or name>, trend <id>, flips, help. `\bazaar 50m` = plan 50m.

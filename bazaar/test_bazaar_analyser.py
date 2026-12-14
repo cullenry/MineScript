@@ -4,7 +4,7 @@ import json
 import unittest
 import zipfile
 
-from bz import book, data, engine, fmt, history, planner, scan
+from bz import book, data, engine, fmt, history, planner, scan, unlocks
 
 
 def raw_product(bid, ask, sold_week=70_000, bought_week=70_000):
@@ -101,8 +101,8 @@ class RecipeParseTest(unittest.TestCase):
             z.writestr("repo/README.md", "x")
         rs = sorted(data.parse_recipes_from_zip(buf.getvalue()), key=lambda r: r["output"])
         self.assertEqual(rs, [
-            {"output": "A", "count": 1, "ingredients": {"X": 160}},
-            {"output": "B", "count": 9, "ingredients": {"Y": 1, "Z": 1}},
+            {"output": "A", "count": 1, "ingredients": {"X": 160}, "requires": []},
+            {"output": "B", "count": 9, "ingredients": {"Y": 1, "Z": 1}, "requires": []},
         ])
 
 
@@ -227,6 +227,46 @@ class MayorTest(unittest.TestCase):
         e = {"mayor": {"name": "Marina", "perks": [{"name": "Fishing Festival"}], "minister": {"perk": {"name": "QUAD TAXES!!!"}}}}
         self.assertEqual(data.mayor_from_election(e).tax_multiplier, 4.0)
         self.assertEqual(data.mayor_from_election({"mayor": {"name": "Marina", "perks": []}}).tax_multiplier, 1.0)
+
+
+
+# ---------------------------------------------------------------- craft requirements / unlocks
+
+class RequirementTest(unittest.TestCase):
+    def test_roman(self):
+        self.assertEqual([data.roman_to_int(x) for x in ("I", "IV", "VII", "IX", "XI", "5", "")], [1, 4, 7, 9, 11, 5, None])
+
+    def test_parse_requirements(self):
+        self.assertEqual(data.parse_requirements({"crafttext": "Requires: Sand VII"}), [["collection", "Sand", 7]])
+        self.assertEqual(data.parse_requirements({"crafttext": "Requires: Wolf Slayer 5"}), [["slayer", "Wolf", 5]])
+        self.assertEqual(data.parse_requirements({"crafttext": "", "slayer_req": "EMAN_2"}), [["slayer", "Enderman", 2]])
+        # slayer_req that repeats the crafttext isn't added twice
+        self.assertEqual(data.parse_requirements({"crafttext": "Requires: Enderman Slayer 3", "slayer_req": "EMAN_3"}),
+                         [["slayer", "Enderman", 3]])
+        self.assertEqual(data.parse_requirements({"reputation_req": "MAGE:500"}), [["reputation", "Mage", 500]])
+        self.assertEqual(data.parse_requirements({"crafttext": "Talk to Elle"}), [["other", "Talk to Elle", 0]])
+        self.assertEqual(data.parse_requirements({}), [])
+
+    def test_unlocks_rules(self):
+        glass = {"output": "ENCHANTED_GLASS", "requires": [["collection", "Sand", 7]]}
+        ovoid = {"output": "NULL_OVOID", "requires": [["slayer", "Enderman", 2]]}
+        free = {"output": "X", "requires": []}
+        u = unlocks.Unlocks(collections={"sand": 9}, slayers={"enderman": 1})
+        self.assertTrue(u.allows(glass))
+        self.assertTrue(u.allows(free))
+        self.assertEqual(u.missing(ovoid), [["slayer", "Enderman", 2]])
+        self.assertTrue(unlocks.Unlocks(default_slayer=2).allows(ovoid))
+        self.assertTrue(unlocks.Unlocks(all_unlocked=True).allows(ovoid))
+        self.assertFalse(unlocks.Unlocks().allows({"requires": [["other", "Talk to Elle", 0]]}))
+        allowed, locked = unlocks.split_recipes([glass, ovoid, free], u)
+        self.assertEqual([r["output"] for r in allowed], ["ENCHANTED_GLASS", "X"])
+        self.assertEqual(unlocks.fmt_reqs(u.missing(ovoid)), "Enderman Slayer 2")
+        self.assertEqual(unlocks.fmt_req(["collection", "Sand", 7]), "Sand VII")
+
+    def test_unlocks_file_is_valid(self):
+        u = unlocks.load_unlocks()          # the shipped bazaar/unlocks.json must parse
+        self.assertFalse(u.all_unlocked)
+        self.assertIn("enderman", u.slayers)
 
 
 if __name__ == "__main__":

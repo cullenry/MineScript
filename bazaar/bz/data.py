@@ -169,8 +169,57 @@ def parse_cell(cell: str) -> tuple[str, int] | None:
         return None
 
 
+SLAYER_CODES = {"EMAN": "Enderman", "ZOMBIE": "Zombie", "WOLF": "Wolf", "SPIDER": "Spider",
+                "BLAZE": "Blaze", "VAMPIRE": "Vampire"}
+ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+
+def roman_to_int(text: str) -> int | None:
+    text = text.strip().upper()
+    if text.isdigit():
+        return int(text)
+    if not text or any(ch not in ROMAN for ch in text):
+        return None
+    total = 0
+    for i, ch in enumerate(text):
+        v = ROMAN[ch]
+        total += -v if i + 1 < len(text) and ROMAN[text[i + 1]] > v else v
+    return total
+
+
+def parse_requirements(item: dict) -> list[list]:
+    """What an NEU item file says you need before you can craft it.
+    -> [["collection", "Sand", 7], ["slayer", "Enderman", 2], ["reputation", "Mage", 500], ["other", "<text>", 0]]"""
+    reqs: list[list] = []
+    text = re.sub(r"\u00a7.", "", item.get("crafttext") or "").strip()
+    if text:
+        m = re.match(r"Requires:?\s*(.+?)\s+([IVXLCDM]+|\d+)$", text)
+        tier = roman_to_int(m.group(2)) if m else None
+        if m and tier is not None:
+            name = m.group(1).strip()
+            if name.lower().endswith(" slayer"):
+                reqs.append(["slayer", name[:-7].strip(), tier])
+            else:
+                reqs.append(["collection", name, tier])
+        else:
+            reqs.append(["other", text, 0])
+    sr = item.get("slayer_req")
+    if isinstance(sr, str) and "_" in sr:
+        code, _, lvl = sr.rpartition("_")
+        if lvl.isdigit():
+            name = SLAYER_CODES.get(code, code.title())
+            if not any(r[0] == "slayer" and r[1].lower() == name.lower() and r[2] >= int(lvl) for r in reqs):
+                reqs.append(["slayer", name, int(lvl)])
+    rr = item.get("reputation_req")
+    if isinstance(rr, str) and ":" in rr:
+        faction, _, amount = rr.partition(":")
+        if amount.isdigit():
+            reqs.append(["reputation", faction.title(), int(amount)])
+    return reqs
+
+
 def parse_recipes_from_zip(zip_bytes: bytes) -> list[dict]:
-    """Crafting-table recipes from the NEU repo zip: [{output, count, ingredients{id: qty}}]."""
+    """Crafting-table recipes from the NEU repo zip: [{output, count, ingredients{id: qty}, requires[...]}]."""
     recipes, seen = [], set()
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
         for name in z.namelist():
@@ -201,7 +250,8 @@ def parse_recipes_from_zip(zip_bytes: bytes) -> list[dict]:
                 key = (output, count, tuple(sorted(ings.items())))
                 if key not in seen:
                     seen.add(key)
-                    recipes.append({"output": output, "count": count, "ingredients": ings})
+                    recipes.append({"output": output, "count": count, "ingredients": ings,
+                                    "requires": parse_requirements(d)})
     return recipes
 
 
@@ -209,4 +259,4 @@ def load_recipes(refresh: bool = False) -> list[dict]:
     def produce():
         print("(downloading recipe data, ~23 MB; cached for 7 days)", file=sys.stderr)
         return parse_recipes_from_zip(http_get(NEU_ZIP_URL, 180))
-    return cached_json("recipes.json", 7 * DAY_S, produce, refresh)
+    return cached_json("recipes_v2.json", 7 * DAY_S, produce, refresh)   # v2 = with requirements

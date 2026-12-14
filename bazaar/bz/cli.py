@@ -8,6 +8,7 @@ import time
 
 from . import scan
 from .data import load_bazaar, load_items, load_mayor, load_recipes
+from .unlocks import fmt_reqs, load_unlocks, split_recipes, unlock_value
 from .engine import Context, Settings, enumerate_opportunities
 from .fmt import fmt, fmt_hours, fmt_price, parse_amount, pct, print_table, trunc, write_csv
 from .history import compute_trend, fetch_week
@@ -35,17 +36,27 @@ def header(updated: float, a, extra: str = "") -> None:
 
 
 def settings_from(a) -> Settings:
-    return Settings(tax=a.tax_eff, share=a.share / 100, max_hours=a.max_hours, slots=a.slots,
+    return Settings(tax=a.tax_eff, share=a.share / 100, max_hours=a.max_hours, slots=a.slots or 14 + 7 * a.flipper,
                     risk_aversion=a.risk, max_cycles_per_day=a.cycles_per_day,
                     max_position_frac=a.max_position / 100, min_roi=a.min_roi / 100,
                     use_trends=not a.no_trends, allow_suspicious=a.show_suspicious,
                     min_leg_coins_day=a.min_daily_coins)
 
 
+def usable_recipes(a, quiet: bool = False) -> list[dict]:
+    """Recipes your account can craft (per unlocks.json); prints how many were skipped."""
+    unl = load_unlocks(a.unlocks, a.all_unlocked)
+    allowed, locked = split_recipes(load_recipes(a.refresh), unl)
+    if not quiet:
+        print(f"(unlocks: {unl.source}; {len(allowed)} craftable recipes, {len(locked)} locked. "
+              f"See: python bazaar_analyser.py unlocks)", file=sys.stderr)
+    return allowed
+
+
 def load_context(a, capitals: list[float]):
     products, updated = load_bazaar(a.refresh)
     names, npc = load_items(a.refresh)
-    recipes = load_recipes(a.refresh)
+    recipes = usable_recipes(a)
     ctx = Context(products, names, npc, {}, settings_from(a))
     opps = enumerate_opportunities(products, recipes)
     if ctx.settings.use_trends:
@@ -182,7 +193,7 @@ def cmd_flips(a) -> None:
 def cmd_crafts(a) -> None:
     products, updated = load_bazaar(a.refresh)
     names, _ = load_items(a.refresh)
-    crafts = scan.compute_crafts(products, names, load_recipes(a.refresh), tax=a.tax_eff, share=a.share / 100,
+    crafts = scan.compute_crafts(products, names, usable_recipes(a), tax=a.tax_eff, share=a.share / 100,
                                  capital=a.capital, buy_mode=a.buy, sell_mode=a.sell,
                                  min_profit_day=a.min_profit_day, search=a.search,
                                  show_suspicious=a.show_suspicious)
@@ -234,13 +245,33 @@ def cmd_item(a) -> None:
     print("\nFlip: " + (f"buy order {fmt_price(f[0].buy_at)} -> sell offer {fmt_price(f[0].sell_at)} = "
                          f"{fmt_price(f[0].profit_unit)}/unit ({f[0].margin_pct:.2f}%) after tax"
                          if f else "no profitable spread right now"))
-    recipes = [r for r in load_recipes(a.refresh) if r["output"] == pid]
-    for mode in (("order", "offer"), ("instant", "instant")):
-        for x in scan.compute_crafts(products, names, recipes, tax=a.tax_eff, share=a.share / 100,
-                                     capital=a.capital, buy_mode=mode[0], sell_mode=mode[1]):
-            print(f"Craft ({mode[0]}/{mode[1]}): {x.ingredients} -> cost {fmt(x.cost)}, "
-                  f"revenue {fmt(x.revenue)}, profit {fmt(x.profit_craft)} ({x.roi_pct:.1f}%)")
+    unl = load_unlocks(a.unlocks, a.all_unlocked)
+    for r in [r for r in load_recipes(a.refresh) if r["output"] == pid]:
+        miss = unl.missing(r)
+        status = f"LOCKED, needs {fmt_reqs(miss)}" if miss else (
+            f"unlocked ({fmt_reqs(r.get('requires'))})" if r.get("requires") else "no requirement")
+        print(f"Recipe [{status}]")
+        for mode in (("order", "offer"), ("instant", "instant")):
+            for x in scan.compute_crafts(products, names, [r], tax=a.tax_eff, share=a.share / 100,
+                                         capital=a.capital, buy_mode=mode[0], sell_mode=mode[1]):
+                print(f"  Craft ({mode[0]}/{mode[1]}): {x.ingredients} -> cost {fmt(x.cost)}, "
+                      f"revenue {fmt(x.revenue)}, profit {fmt(x.profit_craft)} ({x.roi_pct:.1f}%)")
     print(f"\nPrice trend: python bazaar_analyser.py trend {pid}")
+
+
+def cmd_unlocks(a) -> None:
+    products, updated = load_bazaar(a.refresh)
+    names, _ = load_items(a.refresh)
+    unl = load_unlocks(a.unlocks, a.all_unlocked)
+    allowed, locked = split_recipes(load_recipes(a.refresh), unl)
+    header(updated, a)
+    print(f"Unlocks from {unl.source}: {len(allowed)} recipes craftable, {len(locked)} locked.\n")
+    rows = unlock_value(products, names, locked, unl, tax=a.tax_eff, share=a.share / 100, capital=a.capital)
+    print_table(["#", "You need", "Best craft it opens", "Est profit/day", "Recipes"],
+                [[str(i + 1), trunc(g["needs"], 44), trunc(g["best"], 32), fmt(g["profit_day"]), str(g["recipes"])]
+                 for i, g in enumerate(rows[: a.top])], right_from=3)
+    print("\nEst profit/day is the quick-scan figure (order->offer, top of book). Edit unlocks.json with what you "
+          "have,\nthen plan/crafts only use recipes you can make.")
 
 
 # ------------------------------------------------------------------ argparse
@@ -256,11 +287,15 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--share", type=float, default=5, help="%% of each item's market flow you expect to win (default 5)")
     g.add_argument("--refresh", action="store_true", help="ignore caches and re-download")
     g.add_argument("--watch", type=int, default=0, metavar="SECONDS", help="re-run every N seconds (min 20)")
+    g.add_argument("--unlocks", default=None, metavar="FILE",
+                   help="your collections/slayers/reputation (default bazaar/unlocks.json)")
+    g.add_argument("--all-unlocked", action="store_true", help="ignore craft requirements")
 
     planning = argparse.ArgumentParser(add_help=False)
     g = planning.add_argument_group("planning")
     g.add_argument("--max-hours", type=float, default=12, help="longest acceptable cycle: buy fill + craft + sell fill (default 12)")
-    g.add_argument("--slots", type=int, default=14, help="concurrent Bazaar orders your account allows (default 14)")
+    g.add_argument("--slots", type=int, default=None,
+                   help="concurrent Bazaar orders (default 14 + 7 per --flipper level: 14/21/28)")
     g.add_argument("--risk", type=float, default=0.5, help="risk aversion: 0 = ignore volatility, 1 = cautious (default 0.5)")
     g.add_argument("--cycles-per-day", type=float, default=4, help="how often per day you'll re-run positions (default 4)")
     g.add_argument("--max-position", type=float, default=25, help="max %% of capital in one position (default 25)")
@@ -309,6 +344,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--show-suspicious", action="store_true")
     c.add_argument("--csv")
     c.set_defaults(func=cmd_crafts)
+
+    u = sub.add_parser("unlocks", parents=[common], help="which missing collections/slayers would earn most")
+    u.add_argument("--top", type=int, default=25)
+    u.set_defaults(func=cmd_unlocks)
 
     i = sub.add_parser("item", parents=[common], help="order book + flip/craft maths for one product")
     i.add_argument("product_id")

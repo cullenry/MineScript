@@ -51,6 +51,15 @@ Other free sources: `/v2/resources/skyblock/items` (names, `npc_sell_price`); Co
 Insta→Offer, Insta→Insta (rare arbitrage). Fill time ≈ qty ÷ (flow × your share); keep batches ≤1–2% of weekly flow.
 NPC sell price is a floor: if your cost is at or below it, the worst case is breaking even.
 
+## Craft requirements and account limits
+- To use the Bazaar you need SkyBlock Level 7.
+- Crafting a recipe needs its **collection tier** (e.g. Sand VII for Enchanted Glass) or a **slayer level** (e.g. Enderman 2 for Null
+  Ovoid). A few need Crimson Isle reputation. Forge recipes need Heart of the Mountain 2+.
+- Craft margins exist partly *because* recipes are locked, so the best ones are often the ones you can't make yet.
+  The analyser's `unlocks.json` handles this; see `bazaar/README.md`.
+- Bazaar Flipper (Community Shop) reportedly gives +7 order slots per level (14 → 21 → 28) and −0.125% tax per level.
+- Book combining (two tier-N books → tier N+1 on an anvil) needs no unlocks. It isn't in the analyser yet.
+
 ## Traps (why raw scans lie)
 Lowball-bait markets (5-coin bids on million-coin items) · ghost 1-item orders at the top of the book · dead or manipulated
 markets (>30% flip, >100% craft) · spikes (live price >2σ above the 7d mean) · transient margins (only exist right now) ·

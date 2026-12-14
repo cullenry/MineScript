@@ -6,6 +6,7 @@ Usage (in-game chat):
   \\bazaar item enchanted_coal   -> best prices, volumes, flip + recipe maths for one item
   \\bazaar trend enchanted_coal  -> 7-day price trend
   \\bazaar flips                 -> top quick flips
+  \\bazaar unlocks               -> which collections/slayers would open the best crafts (edit bazaar/unlocks.json)
   \\bazaar help
 
 The analyser code lives in the MineScript workspace (bazaar/). This script just runs it and formats the output for chat.
@@ -22,6 +23,7 @@ import minescript as m  # noqa: E402
 
 TAG = "§6[Bazaar]§r"
 TOP = 8          # rows shown in chat
+UNL = None       # bz.unlocks, set by load_libs()
 
 
 def say(text: str) -> None:
@@ -30,7 +32,9 @@ def say(text: str) -> None:
 
 def load_libs():
     try:
-        from bz import cli, data, engine, fmt, history, planner, scan  # noqa: F401
+        from bz import cli, data, engine, fmt, history, planner, scan, unlocks  # noqa: F401
+        global UNL
+        UNL = unlocks
         return cli, data, engine, fmt, history, planner, scan
     except ImportError as e:
         say(f"{TAG} §cCan't load the analyser from {ANALYSER_PATH}: {e}")
@@ -62,7 +66,9 @@ def cmd_plan(args, libs):
     products, _ = data.load_bazaar()
     names, npc = data.load_items()
     ctx = engine.Context(products, names, npc, {}, engine.Settings(tax=tax))
-    opps = engine.enumerate_opportunities(products, data.load_recipes())
+    unl = UNL.load_unlocks()
+    recipes, locked = UNL.split_recipes(data.load_recipes(), unl)
+    opps = engine.enumerate_opportunities(products, recipes)
     opps, ctx = planner.with_trends(ctx, opps, [capital])
     plan, _ = planner.build_plan(ctx, opps, capital)
     s = ctx.settings
@@ -79,6 +85,7 @@ def cmd_plan(args, libs):
         say(f"§e{i}. §f{p.name} §a+{fmt.fmt(p.daily_profit(s))}/day §7| {fmt.fmt(p.cost)} in, "
             f"§a+{p.roi:.0%}§7 per {fmt.fmt_hours(p.hours)}{flags}")
         say(f"   §7{short_steps(p, names, fmt)}")
+    say(f"§8{len(locked)} recipes skipped as locked ({unl.source}); \\bazaar unlocks shows the best ones to get.")
     say("§8§bOrder§8/§bOffer§8 = queue at best price, §dInsta§8 = instant. Optimistic estimates; re-run before trading.")
 
 
@@ -108,12 +115,16 @@ def cmd_item(args, libs):
             f"§a+{fmt.fmt_price(f[0].profit_unit)}/u §7({f[0].margin_pct:.1f}% after tax)")
     else:
         say("  §7Flip: §cno profitable spread right now")
-    recipes = [r for r in data.load_recipes() if r["output"] == pid]
-    for buy, sell in (("order", "offer"), ("instant", "instant")):
-        for c in scan.compute_crafts(products, names, recipes, tax=tax, share=0.05, capital=10e6,
-                                     buy_mode=buy, sell_mode=sell):
-            say(f"  §7Craft ({buy}->{sell}): §f{c.ingredients} §7cost §f{fmt.fmt(c.cost)} §7-> §a+{fmt.fmt(c.profit_craft)} "
-                f"§7({c.roi_pct:.1f}%)")
+    unl = UNL.load_unlocks()
+    for r in [r for r in data.load_recipes() if r["output"] == pid]:
+        miss = unl.missing(r)
+        status = (f"§cLOCKED: needs {UNL.fmt_reqs(miss)}" if miss else
+                  f"§aunlocked" + (f" §8({UNL.fmt_reqs(r['requires'])})" if r.get("requires") else ""))
+        for buy, sell in (("order", "offer"), ("instant", "instant")):
+            for c in scan.compute_crafts(products, names, [r], tax=tax, share=0.05, capital=10e6,
+                                         buy_mode=buy, sell_mode=sell):
+                say(f"  §7Craft ({buy}->{sell}): §f{c.ingredients} §7cost §f{fmt.fmt(c.cost)} §7-> "
+                    f"§a+{fmt.fmt(c.profit_craft)} §7({c.roi_pct:.1f}%) {status}")
 
 
 def cmd_trend(args, libs):
@@ -150,16 +161,32 @@ def cmd_flips(args, libs):
             f"§a+{fmt.fmt_price(f.profit_unit)} §7({f.margin_pct:.1f}%) vol/day §f{fmt.fmt(f.daily_units)}")
 
 
+def cmd_unlocks(args, libs):
+    cli, data, engine, fmt, history, planner, scan = libs
+    tax, _ = tax_and_mayor(data)
+    products, _ = data.load_bazaar()
+    names, _ = data.load_items()
+    unl = UNL.load_unlocks()
+    allowed, locked = UNL.split_recipes(data.load_recipes(), unl)
+    rows = UNL.unlock_value(products, names, locked, unl, tax=tax, share=0.05, capital=10e6)
+    say(f"{TAG} §f{len(allowed)} recipes craftable, {len(locked)} locked §7({unl.source}). Best unlocks to get:")
+    for i, g in enumerate(rows[:TOP], 1):
+        say(f"§e{i}. §f{g['needs']} §7-> {g['best']} §a~{fmt.fmt(g['profit_day'])}/day")
+    say("§8Edit bazaar/unlocks.json in the MineScript folder with what you have.")
+
+
 def cmd_help(args, libs):
     say(f"{TAG} §fCommands:")
     for line in ("\\bazaar plan [capital]  §7best positions + exact orders (default 10m)",
                  "\\bazaar item <id>  §7prices, volumes, flip & recipe maths",
                  "\\bazaar trend <id>  §77-day price trend",
-                 "\\bazaar flips  §7quick top flips"):
+                 "\\bazaar flips  §7quick top flips",
+                 "\\bazaar unlocks  §7which collections/slayers would earn most"):
         say("  §e" + line)
 
 
-COMMANDS = {"plan": cmd_plan, "item": cmd_item, "trend": cmd_trend, "flips": cmd_flips, "help": cmd_help}
+COMMANDS = {"plan": cmd_plan, "item": cmd_item, "trend": cmd_trend, "flips": cmd_flips, "unlocks": cmd_unlocks,
+            "help": cmd_help}
 
 
 def main(argv):
