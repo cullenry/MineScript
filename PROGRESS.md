@@ -33,7 +33,7 @@ Each entry records the date, what changed, decisions made, and what's next.
   - Data: Hypixel public Bazaar API and items API, and the NEU repo for crafting recipes (cached in `bazaar/.cache/`).
   - Margins over 30% and craft ROI over 100% are hidden by default, because live data showed they're dead or manipulated markets.
   - 14 offline unit tests in `bazaar/test_bazaar_analyser.py` (run with `python -m unittest` from `bazaar/`).
-- Ideas for later: an in-game Minescript companion (chat alerts on "[Bazaar] ... filled!", `\\bz` showing top flips in chat);
+- Ideas for later: an in-game Minescript companion (chat alerts on "[Bazaar] ... filled!", `\bz` showing top flips in chat);
   multi-level crafts (e.g. sugar cane -> enchanted sugar -> enchanted sugar cane); forge recipes; price history and trends.
 
 ## 2026-12-14: profile moved to 26.4
