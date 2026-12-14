@@ -26,6 +26,12 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: `\bazaar` in-game command
+- `scripts/bazaar.py` (deployed): runs the analyser from `bazaar/` (absolute path; override with env `BZ_ANALYSER_PATH`)
+  and prints to chat. Subcommands: plan [capital] (default), item <id or name>, trend <id>, flips, help. `\bazaar 50m` = plan 50m.
+- Tested outside the game with a fake `minescript` module (echo -> print); every subcommand works. Not yet run in-game by the user.
+- The user's GPT-made bazaar GUI runs client-side on their local server (not in this repo).
+
 ## 2026-12-14: planner test pass + fixes
 - Ran the unit tests (26 OK) and the live commands at 1m/10m/500m with `--max-hours 4`, `--risk 1` and `--tax 5`.
 - Fixed: competition counted every order on a side. It now counts only orders within 1% of the best price (`book.near_top_orders`, crowd=10).
