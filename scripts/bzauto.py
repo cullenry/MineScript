@@ -585,18 +585,28 @@ class Trader:
         return True
 
     def claim_all(self, s):
-        """Click every order of ours that has something to claim. Returns (screen, claimed anything)."""
+        """Click every order of ours that has something to claim. Returns (screen, claimed anything).
+        Claiming a finished order removes it and the list shifts, so the list is re-read before every click."""
         claimed = False
+        tried = set()
         for _ in range(30):
-            mine = [o for o in self.T.parse_orders(s.slots) if o.to_claim and self.is_ours(o)]
+            mine = [o for o in self.T.parse_orders(s.slots)
+                    if o.to_claim and self.is_ours(o) and (o.side, o.name, o.price) not in tried]
             if not mine:
                 return s, claimed
             o = mine[0]
             if self.dry:
                 say(f"§7DRY: would claim {o.side} {o.name}")
                 return s, claimed
-            s2 = self.click(next(sl for sl in s.slots if sl.index == o.slot), nav=False)
-            claimed = True
+            tried.add((o.side, o.name, o.price))
+            slot = next(sl for sl in s.slots if sl.index == o.slot)
+            try:
+                self.click(slot, nav=False)
+                claimed = True
+            except RuntimeError as e:          # the list moved under us: read it again
+                log(f"claim: {e}; re-reading the list")
+            self.sleep(random.uniform(0.6, 0.9))
+            s2 = self.gui.screen()
             if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
                 # clicked into the order's own menu instead of claiming: go back to the list
                 s2 = self.open_manage()
