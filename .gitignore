@@ -4,3 +4,4 @@ __pycache__/
 *.log
 bazaar/.cache/
 bazaar/*.csv
+bazaar/hypixel_key.txt

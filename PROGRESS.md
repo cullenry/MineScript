@@ -26,6 +26,14 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: import unlocks from Hypixel
+- The user chose an API import over hand-editing. `import-unlocks <player> [profile] --key K`: Mojang name->uuid, then /v2/skyblock/profiles,
+  then collections (co-op total counts vs tier thresholds, max with unlocked_coll_tiers), skills (for "Requires: Enchanting N"),
+  slayers (XP thresholds + claimed_levels), and Mage/Barbarian rep. Rewrites unlocks.json. The key goes in bazaar/hypixel_key.txt (git-ignored) or env HYPIXEL_API_KEY.
+- The user's player is r1zzyd1zzy, profile Kiwi (SkyBlock lvl 89). SkyCrypt pages are Cloudflare-blocked for scripts.
+- WAITING ON: the user's API key, then run the import and re-check `unlocks` / `plan`. Name matching: 91/102 requirement names match API
+  collection names; dungeon boss collections (Bonzo, Livid...) aren't imported.
+
 ## 2026-12-14: craft requirements (unlocks)
 - The user pointed out that crafts need collection/slayer levels. Recipes now carry `requires`, parsed from NEU `crafttext` ("Requires: Sand VII",
   "Requires: Wolf Slayer 5"), `slayer_req` (EMAN_2) and `reputation_req` (MAGE:500). The cache was renamed to recipes_v2.json.

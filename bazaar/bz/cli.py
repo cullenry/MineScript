@@ -8,7 +8,7 @@ import time
 
 from . import scan
 from .data import load_bazaar, load_items, load_mayor, load_recipes
-from .unlocks import fmt_reqs, load_unlocks, split_recipes, unlock_value
+from .unlocks import fmt_reqs, import_unlocks, load_unlocks, read_key, split_recipes, unlock_value
 from .engine import Context, Settings, enumerate_opportunities
 from .fmt import fmt, fmt_hours, fmt_price, parse_amount, pct, print_table, trunc, write_csv
 from .history import compute_trend, fetch_week
@@ -274,6 +274,22 @@ def cmd_unlocks(a) -> None:
           "have,\nthen plan/crafts only use recipes you can make.")
 
 
+def cmd_import(a) -> None:
+    key = read_key(a.key)
+    if not key:
+        print("Need a Hypixel API key: get one at https://developer.hypixel.net, then run once with --key YOUR_KEY "
+              "(saved to bazaar/hypixel_key.txt, git-ignored).")
+        return
+    out, warnings = import_unlocks(a.player, a.profile, key)
+    for w in warnings:
+        print("WARNING:", w)
+    sl = ", ".join(f"{k} {v}" for k, v in out["slayers"].items())
+    got = sum(1 for v in out["collections"].values() if v > 0)
+    print(f"Imported {a.player} / {out['_imported']['profile']}: {got} collections/skills above 0; slayers: {sl}; "
+          f"rep: Mage {out['reputation']['Mage']:,}, Barbarian {out['reputation']['Barbarian']:,}")
+    print("Saved to unlocks.json. Next: python bazaar_analyser.py unlocks   (or plan --capital 10m)")
+
+
 # ------------------------------------------------------------------ argparse
 
 def build_parser() -> argparse.ArgumentParser:
@@ -348,6 +364,12 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("unlocks", parents=[common], help="which missing collections/slayers would earn most")
     u.add_argument("--top", type=int, default=25)
     u.set_defaults(func=cmd_unlocks)
+
+    im = sub.add_parser("import-unlocks", parents=[common], help="fill unlocks.json from your Hypixel profile (needs an API key)")
+    im.add_argument("player")
+    im.add_argument("profile", nargs="?", default=None, help="profile name, e.g. Kiwi (default: selected profile)")
+    im.add_argument("--key", default=None, help="Hypixel API key (saved for next time)")
+    im.set_defaults(func=cmd_import)
 
     i = sub.add_parser("item", parents=[common], help="order book + flip/craft maths for one product")
     i.add_argument("product_id")

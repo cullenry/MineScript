@@ -263,6 +263,33 @@ class RequirementTest(unittest.TestCase):
         self.assertEqual(unlocks.fmt_reqs(u.missing(ovoid)), "Enderman Slayer 2")
         self.assertEqual(unlocks.fmt_req(["collection", "Sand", 7]), "Sand VII")
 
+    def test_import_from_profile(self):
+        coll = {"collections": {"MINING": {"items": {
+            "SAND": {"name": "Sand", "tiers": [{"tier": t, "amountRequired": 100 * t} for t in range(1, 10)]},
+            "RAW_FISH:2": {"name": "Raw Salmon", "tiers": [{"tier": 1, "amountRequired": 20}]}}}}}
+        skills = {"skills": {"ENCHANTING": {"name": "Enchanting",
+                                            "levels": [{"level": l, "totalExpRequired": 50 * l} for l in range(1, 61)]}}}
+        profile = {"members": {
+            "me": {"collection": {"SAND": 450},
+                   "player_data": {"unlocked_coll_tiers": ["RAW_FISH:2_1", "SAND_-1"],
+                                   "experience": {"SKILL_ENCHANTING": 520}},
+                   "slayer": {"slayer_bosses": {"enderman": {"xp": 1600, "claimed_levels": {"level_1": True}},
+                                                "zombie": {"xp": 0, "claimed_levels": {"level_7_special": True}}}},
+                   "nether_island_player_data": {"mages_reputation": 3000.5}},
+            "coop": {"collection": {"SAND": 300}}}}          # co-op counts add up: 750 -> Sand VII
+        fields, warnings = unlocks.unlocks_from_profile(profile, "me", coll, skills)
+        self.assertEqual(warnings, [])
+        self.assertEqual(fields["collections"]["Sand"], 7)
+        self.assertEqual(fields["collections"]["Raw Salmon"], 1)
+        self.assertEqual(fields["collections"]["Enchanting"], 10)
+        self.assertEqual(fields["slayers"]["Enderman"], 4)        # 1,600 xp passes the 1,500 threshold
+        self.assertEqual(fields["slayers"]["Zombie"], 7)          # from claimed levels
+        self.assertEqual(fields["reputation"]["Mage"], 3000)
+        u = unlocks.Unlocks(collections=unlocks._lower_keys(fields["collections"]),
+                            slayers=unlocks._lower_keys(fields["slayers"]))
+        self.assertTrue(u.allows({"requires": [["collection", "Sand", 7], ["collection", "Salmon", 1]]}))
+        self.assertFalse(u.allows({"requires": [["collection", "Sand", 8]]}))
+
     def test_unlocks_file_is_valid(self):
         u = unlocks.load_unlocks()          # the shipped bazaar/unlocks.json must parse
         self.assertFalse(u.all_unlocked)

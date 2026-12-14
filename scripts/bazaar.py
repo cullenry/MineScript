@@ -175,18 +175,36 @@ def cmd_unlocks(args, libs):
     say("§8Edit bazaar/unlocks.json in the MineScript folder with what you have.")
 
 
+def cmd_import(args, libs):
+    if not args:
+        say(f"{TAG} §cUsage: \\bazaar import <player> [profile]")
+        return
+    key = UNL.read_key()
+    if not key:
+        say(f"{TAG} §cNo Hypixel API key yet. Run once on your PC: python bazaar_analyser.py import-unlocks "
+            f"<player> <profile> --key YOUR_KEY")
+        return
+    say(f"{TAG} §7Importing {args[0]}...")
+    out, warnings = UNL.import_unlocks(args[0], args[1] if len(args) > 1 else None, key)
+    for w in warnings:
+        say(f"§e{w}")
+    sl = ", ".join(f"{k} {v}" for k, v in out["slayers"].items())
+    say(f"{TAG} §aImported {out['_imported']['profile']}§7: slayers {sl}. Now try \\bazaar unlocks")
+
+
 def cmd_help(args, libs):
     say(f"{TAG} §fCommands:")
     for line in ("\\bazaar plan [capital]  §7best positions + exact orders (default 10m)",
                  "\\bazaar item <id>  §7prices, volumes, flip & recipe maths",
                  "\\bazaar trend <id>  §77-day price trend",
                  "\\bazaar flips  §7quick top flips",
-                 "\\bazaar unlocks  §7which collections/slayers would earn most"):
+                 "\\bazaar unlocks  §7which collections/slayers would earn most",
+                 "\\bazaar import <player> [profile]  §7refresh unlocks from Hypixel"):
         say("  §e" + line)
 
 
 COMMANDS = {"plan": cmd_plan, "item": cmd_item, "trend": cmd_trend, "flips": cmd_flips, "unlocks": cmd_unlocks,
-            "help": cmd_help}
+            "import": cmd_import, "help": cmd_help}
 
 
 def main(argv):

@@ -49,7 +49,15 @@ Most recipes need something unlocked first:
 
 These come from the NEU repo (`crafttext`, `slayer_req`, `reputation_req`) and are stored on every recipe as `requires`.
 
-Edit `unlocks.json` with what you have:
+**Import them automatically** (best):
+1. Get a Hypixel API key at https://developer.hypixel.net.
+2. Run `python bazaar_analyser.py import-unlocks <player> <profile> --key YOUR_KEY`.
+   The key is saved to the git-ignored `hypixel_key.txt`, so later runs need just `import-unlocks <player> <profile>`.
+   In-game you can run `\bazaar import <player> <profile>`.
+3. The import reads your co-op collection counts and unlocked tiers, skill XP, slayer XP and claimed levels, and Mage/Barbarian rep.
+   The profile's Collections and Skills API settings must be on.
+
+Or edit `unlocks.json` by hand:
 - per-collection tiers, slayer levels and reputation;
 - `default_collection_tier` and `default_slayer_level` for anything you don't list.
 

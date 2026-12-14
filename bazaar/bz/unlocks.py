@@ -6,6 +6,9 @@ Recipes carry `requires` lists (parsed from the NEU repo, see data.parse_require
 from __future__ import annotations
 
 import json
+import os
+import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,8 +16,23 @@ DEFAULT_PATH = Path(__file__).resolve().parent.parent / "unlocks.json"
 ROMAN_OUT = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV"]
 
 
+KEY_FILE = Path(__file__).resolve().parent.parent / "hypixel_key.txt"     # git-ignored
+SLAYER_BOSSES = {"zombie": "Zombie", "spider": "Spider", "wolf": "Wolf", "enderman": "Enderman",
+                 "blaze": "Blaze", "vampire": "Vampire"}
+SLAYER_XP = {"zombie": [5, 15, 200, 1000, 5000, 20000, 100000, 400000, 1000000],
+             "spider": [5, 25, 200, 1000, 5000, 20000, 100000, 400000, 1000000],
+             "wolf": [10, 30, 250, 1500, 5000, 20000, 100000, 400000, 1000000],
+             "enderman": [10, 30, 250, 1500, 5000, 20000, 100000, 400000, 1000000],
+             "blaze": [10, 30, 250, 1500, 5000, 20000, 100000, 400000, 1000000],
+             "vampire": [20, 75, 240, 840, 2400]}
+
+
+def norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
 def _lower_keys(d) -> dict[str, int]:
-    return {str(k).strip().lower(): int(v) for k, v in (d or {}).items() if not str(k).startswith("_")}
+    return {norm(k): int(v) for k, v in (d or {}).items() if not str(k).startswith("_")}
 
 
 @dataclass
@@ -29,9 +47,12 @@ class Unlocks:
     source: str = "defaults"
 
     def have(self, kind: str, name: str) -> int:
-        key = name.lower()
+        key = norm(name)
         if kind == "collection":
-            return self.collections.get(key, self.default_collection)
+            for k in (key, "raw" + key, key.removeprefix("raw")):      # "Salmon" vs "Raw Salmon"
+                if k in self.collections:
+                    return self.collections[k]
+            return self.default_collection
         if kind == "slayer":
             return self.slayers.get(key, self.default_slayer)
         if kind == "reputation":
@@ -112,3 +133,99 @@ def unlock_value(products, names, locked: list[dict], unlocks: Unlocks, *, tax: 
         if c.est_profit_day > g["profit_day"]:
             g["profit_day"], g["best"] = c.est_profit_day, c.name
     return sorted(groups.values(), key=lambda g: g["profit_day"], reverse=True)
+
+
+# ---------------------------------------------------------------- import from the Hypixel API
+
+def read_key(key: str | None = None) -> str | None:
+    """--key (saved to hypixel_key.txt for next time) > HYPIXEL_API_KEY env var > hypixel_key.txt."""
+    if key:
+        KEY_FILE.write_text(key.strip(), encoding="utf-8")
+        return key.strip()
+    if os.environ.get("HYPIXEL_API_KEY"):
+        return os.environ["HYPIXEL_API_KEY"].strip()
+    return KEY_FILE.read_text(encoding="utf-8").strip() if KEY_FILE.exists() else None
+
+
+def _get_json(url: str, key: str | None = None) -> dict:
+    import urllib.request
+    from .data import USER_AGENT
+    headers = {"User-Agent": USER_AGENT}
+    if key:
+        headers["API-Key"] = key
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as r:
+        return json.loads(r.read())
+
+
+def player_uuid(name: str) -> str:
+    return _get_json(f"https://api.mojang.com/users/profiles/minecraft/{name}")["id"]
+
+
+def _tier_from(amount: float, tiers: list[dict]) -> int:
+    return max([t["tier"] for t in tiers if amount >= t["amountRequired"]], default=0)
+
+
+def unlocks_from_profile(profile: dict, uuid: str, coll_res: dict, skill_res: dict) -> tuple[dict, list[str]]:
+    """Hypixel profile JSON -> unlocks.json fields. Returns (fields, warnings)."""
+    warnings: list[str] = []
+    members = profile.get("members") or {}
+    me = members.get(uuid) or {}
+    # collections: co-op total counts -> tiers, and the tiers the game says are unlocked; take the higher
+    totals: dict[str, float] = {}
+    for m in members.values():
+        for cid, n in (m.get("collection") or {}).items():
+            totals[cid] = totals.get(cid, 0) + n
+    if not totals:
+        warnings.append("No collection data: the Collections API setting is probably off for this profile.")
+    unlocked: dict[str, int] = {}
+    for entry in (me.get("player_data") or {}).get("unlocked_coll_tiers") or []:
+        cid, _, t = entry.rpartition("_")
+        if t.lstrip("-").isdigit() and int(t) > 0:
+            unlocked[cid] = max(unlocked.get(cid, 0), int(t))
+    collections: dict[str, int] = {}
+    for cat in coll_res["collections"].values():
+        for cid, info in cat["items"].items():
+            collections[info["name"]] = max(_tier_from(totals.get(cid, 0), info["tiers"]), unlocked.get(cid, 0))
+    # skills (a few recipes say "Requires: Enchanting 10"): stored alongside collections, same lookup
+    exp = (me.get("player_data") or {}).get("experience") or {}
+    if not exp:
+        warnings.append("No skill data: the Skills API setting is probably off.")
+    for sid, info in skill_res["skills"].items():
+        xp = exp.get(f"SKILL_{sid}", 0)
+        collections[info["name"]] = max([l["level"] for l in info["levels"] if xp >= l["totalExpRequired"]], default=0)
+    # slayers: highest of XP thresholds and claimed levels
+    slayers = {}
+    bosses = (me.get("slayer") or {}).get("slayer_bosses") or {}
+    for boss, label in SLAYER_BOSSES.items():
+        b = bosses.get(boss) or {}
+        by_xp = sum(1 for need in SLAYER_XP[boss] if b.get("xp", 0) >= need)
+        claimed = [int(m.group(1)) for k in (b.get("claimed_levels") or {}) if (m := re.match(r"level_(\d+)", k))]
+        slayers[label] = max([by_xp] + claimed)
+    nether = me.get("nether_island_player_data") or {}
+    reputation = {"Mage": int(nether.get("mages_reputation", 0)), "Barbarian": int(nether.get("barbarians_reputation", 0))}
+    return {"collections": dict(sorted(collections.items())), "slayers": slayers, "reputation": reputation}, warnings
+
+
+def import_unlocks(player: str, profile_name: str | None, key: str, path: Path = DEFAULT_PATH) -> tuple[dict, list[str]]:
+    """Fetch the player's SkyBlock profile and rewrite unlocks.json from it."""
+    uuid = player_uuid(player)
+    data = _get_json(f"https://api.hypixel.net/v2/skyblock/profiles?uuid={uuid}", key)
+    profiles = data.get("profiles") or []
+    if not profiles:
+        raise RuntimeError(f"No SkyBlock profiles for {player}.")
+    if profile_name:
+        chosen = next((p for p in profiles if p.get("cute_name", "").lower() == profile_name.lower()), None)
+        if chosen is None:
+            raise RuntimeError(f"No profile '{profile_name}'. Profiles: {', '.join(p.get('cute_name', '?') for p in profiles)}")
+    else:
+        chosen = next((p for p in profiles if p.get("selected")), profiles[0])
+    coll_res = _get_json("https://api.hypixel.net/v2/resources/skyblock/collections")
+    skill_res = _get_json("https://api.hypixel.net/v2/resources/skyblock/skills")
+    fields, warnings = unlocks_from_profile(chosen, uuid, coll_res, skill_res)
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    out = {"_help": old.get("_help", []),
+           "_imported": {"player": player, "profile": chosen.get("cute_name"), "at": time.strftime("%Y-%m-%d %H:%M")},
+           "all_unlocked": False, "default_collection_tier": 0, "default_slayer_level": 0,
+           "allow_unknown_requirements": bool(old.get("allow_unknown_requirements", False)), **fields}
+    path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    return out, warnings
