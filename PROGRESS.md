@@ -26,6 +26,12 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: account-aware defaults
+- The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
+  bazaar_flipper (from community_upgrades; Kiwi has none, so 1.25% tax / 14 slots), cookie_buff (off, so trade at the Hub Bazaar),
+  SkyBlock level 89, 4 co-op members.
+- CLI --capital/--flipper default to these; `\bazaar` with no amount plans for your coins. 31 tests pass.
+
 ## 2026-12-14: import unlocks from Hypixel
 - The user chose an API import over hand-editing. `import-unlocks <player> [profile] --key K`: Mojang name->uuid, then /v2/skyblock/profiles,
   then collections (co-op total counts vs tier thresholds, max with unlocked_coll_tiers), skills (for "Requires: Enchanting N"),

@@ -269,8 +269,11 @@ class RequirementTest(unittest.TestCase):
             "RAW_FISH:2": {"name": "Raw Salmon", "tiers": [{"tier": 1, "amountRequired": 20}]}}}}}
         skills = {"skills": {"ENCHANTING": {"name": "Enchanting",
                                             "levels": [{"level": l, "totalExpRequired": 50 * l} for l in range(1, 61)]}}}
-        profile = {"members": {
-            "me": {"collection": {"SAND": 450},
+        profile = {"banking": {"balance": 1_000_000},
+                   "community_upgrades": {"upgrade_states": [{"upgrade": "minion_slots", "tier": 3}]},
+                   "members": {
+            "me": {"collection": {"SAND": 450}, "currencies": {"coin_purse": 50_000},
+                   "profile": {"bank_account": 2_000_000, "cookie_buff_active": True}, "leveling": {"experience": 8913},
                    "player_data": {"unlocked_coll_tiers": ["RAW_FISH:2_1", "SAND_-1"],
                                    "experience": {"SKILL_ENCHANTING": 520}},
                    "slayer": {"slayer_bosses": {"enderman": {"xp": 1600, "claimed_levels": {"level_1": True}},
@@ -285,6 +288,10 @@ class RequirementTest(unittest.TestCase):
         self.assertEqual(fields["slayers"]["Enderman"], 4)        # 1,600 xp passes the 1,500 threshold
         self.assertEqual(fields["slayers"]["Zombie"], 7)          # from claimed levels
         self.assertEqual(fields["reputation"]["Mage"], 3000)
+        self.assertEqual(fields["account"]["coins"], 3_050_000)    # purse + personal bank + co-op bank
+        self.assertEqual(fields["account"]["bazaar_flipper"], 0)
+        self.assertTrue(fields["account"]["cookie_buff"])
+        self.assertEqual(fields["account"]["skyblock_level"], 89)
         u = unlocks.Unlocks(collections=unlocks._lower_keys(fields["collections"]),
                             slayers=unlocks._lower_keys(fields["slayers"]))
         self.assertTrue(u.allows({"requires": [["collection", "Sand", 7], ["collection", "Salmon", 1]]}))

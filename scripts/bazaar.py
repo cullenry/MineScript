@@ -1,7 +1,7 @@
 """\\bazaar: the Bazaar analyser in chat (read-only; reads Hypixel's public Bazaar API).
 
 Usage (in-game chat):
-  \\bazaar                       -> plan for 10m
+  \\bazaar                       -> plan for your coins (purse + bank from the last import; else 10m)
   \\bazaar plan 50m              -> best positions for a 50m bankroll, with the exact orders to place
   \\bazaar item enchanted_coal   -> best prices, volumes, flip + recipe maths for one item
   \\bazaar trend enchanted_coal  -> 7-day price trend
@@ -41,7 +41,13 @@ def load_libs():
         raise SystemExit(1)
 
 
-def tax_and_mayor(data, base_pct=1.25):
+def account():
+    return UNL.load_unlocks().account if UNL else {}
+
+
+def tax_and_mayor(data, base_pct=None):
+    if base_pct is None:     # Bazaar Flipper: -0.125% per level
+        base_pct = 1.25 - 0.125 * int(account().get("bazaar_flipper", 0))
     mayor = data.load_mayor()
     mult = mayor.tax_multiplier if mayor else 1.0
     label = f"{base_pct * mult:g}%" + (f", {mayor.name}" if mayor else "") + (" §c(DERPY x4!)§7" if mult > 1 else "")
@@ -60,12 +66,13 @@ def short_steps(p, names, fmt) -> str:
 
 def cmd_plan(args, libs):
     cli, data, engine, fmt, history, planner, scan = libs
-    capital = fmt.parse_amount(args[0]) if args else 10e6
+    capital = fmt.parse_amount(args[0]) if args else float(account().get("coins") or 10e6)
     say(f"{TAG} §7Planning for §f{fmt.fmt(capital)}§7... (~5-10s)")
     tax, tax_label = tax_and_mayor(data)
     products, _ = data.load_bazaar()
     names, npc = data.load_items()
-    ctx = engine.Context(products, names, npc, {}, engine.Settings(tax=tax))
+    slots = 14 + 7 * int(account().get("bazaar_flipper", 0))
+    ctx = engine.Context(products, names, npc, {}, engine.Settings(tax=tax, slots=slots))
     unl = UNL.load_unlocks()
     recipes, locked = UNL.split_recipes(data.load_recipes(), unl)
     opps = engine.enumerate_opportunities(products, recipes)
@@ -85,6 +92,8 @@ def cmd_plan(args, libs):
         say(f"§e{i}. §f{p.name} §a+{fmt.fmt(p.daily_profit(s))}/day §7| {fmt.fmt(p.cost)} in, "
             f"§a+{p.roi:.0%}§7 per {fmt.fmt_hours(p.hours)}{flags}")
         say(f"   §7{short_steps(p, names, fmt)}")
+    if account() and not account().get("cookie_buff", True):
+        say("§8No Booster Cookie: trade at the Hub Bazaar in person.")
     say(f"§8{len(locked)} recipes skipped as locked ({unl.source}); \\bazaar unlocks shows the best ones to get.")
     say("§8§bOrder§8/§bOffer§8 = queue at best price, §dInsta§8 = instant. Optimistic estimates; re-run before trading.")
 
@@ -194,7 +203,7 @@ def cmd_import(args, libs):
 
 def cmd_help(args, libs):
     say(f"{TAG} §fCommands:")
-    for line in ("\\bazaar plan [capital]  §7best positions + exact orders (default 10m)",
+    for line in ("\\bazaar plan [capital]  §7best positions + exact orders (default: your coins)",
                  "\\bazaar item <id>  §7prices, volumes, flip & recipe maths",
                  "\\bazaar trend <id>  §77-day price trend",
                  "\\bazaar flips  §7quick top flips",

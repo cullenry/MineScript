@@ -44,6 +44,7 @@ class Unlocks:
     collections: dict[str, int] = field(default_factory=dict)
     slayers: dict[str, int] = field(default_factory=dict)
     reputation: dict[str, int] = field(default_factory=dict)
+    account: dict = field(default_factory=dict)       # coins, bazaar_flipper, cookie_buff... from the import
     source: str = "defaults"
 
     def have(self, kind: str, name: str) -> int:
@@ -90,6 +91,7 @@ def load_unlocks(path: str | Path | None = None, all_unlocked: bool = False) -> 
                    collections=_lower_keys(d.get("collections")),
                    slayers=_lower_keys(d.get("slayers")),
                    reputation=_lower_keys(d.get("reputation")),
+                   account=d.get("account") or {},
                    source=p.name)
 
 
@@ -203,7 +205,21 @@ def unlocks_from_profile(profile: dict, uuid: str, coll_res: dict, skill_res: di
         slayers[label] = max([by_xp] + claimed)
     nether = me.get("nether_island_player_data") or {}
     reputation = {"Mage": int(nether.get("mages_reputation", 0)), "Barbarian": int(nether.get("barbarians_reputation", 0))}
-    return {"collections": dict(sorted(collections.items())), "slayers": slayers, "reputation": reputation}, warnings
+    # account: spendable coins (purse + personal bank + co-op bank if visible), Bazaar Flipper tier, cookie
+    prof = me.get("profile") or {}
+    purse = float((me.get("currencies") or {}).get("coin_purse", 0))
+    bank = float(prof.get("bank_account", 0)) + float((profile.get("banking") or {}).get("balance", 0) or 0)
+    upgrades = (profile.get("community_upgrades") or {}).get("upgrade_states") or []
+    flipper = max([u.get("tier", 0) for u in upgrades if "bazaar" in str(u.get("upgrade", "")).lower()
+                   or "flipper" in str(u.get("upgrade", "")).lower()], default=0)
+    account = {"coins": round(purse + bank), "purse": round(purse), "bank": round(bank),
+               "bazaar_flipper": min(flipper, 2), "cookie_buff": bool(prof.get("cookie_buff_active", False)),
+               "skyblock_level": int((me.get("leveling") or {}).get("experience", 0)) // 100,
+               "coop_members": len(members)}
+    if (profile.get("banking") or {}).get("balance") is None and len(members) > 1:
+        warnings.append("Co-op bank not visible (Banking API off?); counted purse + personal bank only.")
+    return {"collections": dict(sorted(collections.items())), "slayers": slayers, "reputation": reputation,
+            "account": account}, warnings
 
 
 def import_unlocks(player: str, profile_name: str | None, key: str, path: Path = DEFAULT_PATH) -> tuple[dict, list[str]]:

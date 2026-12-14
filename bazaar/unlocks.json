@@ -9,7 +9,7 @@
   "_imported": {
     "player": "r1zzyd1zzy",
     "profile": "Kiwi",
-    "at": "2026-12-14 21:20"
+    "at": "2026-12-14 21:22"
   },
   "all_unlocked": false,
   "default_collection_tier": 0,
@@ -131,5 +131,14 @@
   "reputation": {
     "Mage": 0,
     "Barbarian": 0
+  },
+  "account": {
+    "coins": 76334571,
+    "purse": 91253,
+    "bank": 76243318,
+    "bazaar_flipper": 0,
+    "cookie_buff": false,
+    "skyblock_level": 89,
+    "coop_members": 4
   }
 }

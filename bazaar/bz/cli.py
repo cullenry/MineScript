@@ -19,6 +19,17 @@ FLIPPER_TAX = {0: 1.25, 1: 1.125, 2: 1.0}
 
 # ------------------------------------------------------------------ shared setup
 
+def account_defaults(a) -> None:
+    """Fill --capital / --flipper from the account saved by import-unlocks when not given."""
+    acct = load_unlocks(a.unlocks).account
+    if a.capital is None:
+        a.capital = float(acct.get("coins") or parse_amount("300m"))
+    if a.flipper is None:
+        a.flipper = int(acct.get("bazaar_flipper", 0))
+    if acct and not acct.get("cookie_buff", True) and a.cmd in ("plan", "grow"):
+        print("(no Booster Cookie active: you'll need to trade at the Hub Bazaar in person)", file=sys.stderr)
+
+
 def resolve_tax(a) -> None:
     base = a.tax if a.tax is not None else FLIPPER_TAX[a.flipper]
     a.mayor = None if a.no_mayor else load_mayor(a.refresh)
@@ -283,6 +294,9 @@ def cmd_import(a) -> None:
     out, warnings = import_unlocks(a.player, a.profile, key)
     for w in warnings:
         print("WARNING:", w)
+    ac = out["account"]
+    print(f"Account: {fmt(ac['coins'])} coins (purse {fmt(ac['purse'])}, bank {fmt(ac['bank'])}), Bazaar Flipper "
+          f"{ac['bazaar_flipper']}, cookie {'on' if ac['cookie_buff'] else 'off'}, SkyBlock level {ac['skyblock_level']}")
     sl = ", ".join(f"{k} {v}" for k, v in out["slayers"].items())
     got = sum(1 for v in out["collections"].values() if v > 0)
     print(f"Imported {a.player} / {out['_imported']['profile']}: {got} collections/skills above 0; slayers: {sl}; "
@@ -295,9 +309,10 @@ def cmd_import(a) -> None:
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     g = common.add_argument_group("money & account")
-    g.add_argument("--capital", type=parse_amount, default=parse_amount("300m"), help="your bankroll, e.g. 10m (default 300m)")
-    g.add_argument("--flipper", type=int, choices=[0, 1, 2], default=0,
-                   help="Bazaar Flipper upgrade level -> tax 1.25%% / 1.125%% / 1%% (default 0)")
+    g.add_argument("--capital", type=parse_amount, default=None,
+                   help="your bankroll, e.g. 10m (default: your coins from the last import-unlocks, else 300m)")
+    g.add_argument("--flipper", type=int, choices=[0, 1, 2], default=None,
+                   help="Bazaar Flipper upgrade level -> tax 1.25%% / 1.125%% / 1%% (default: from import, else 0)")
     g.add_argument("--tax", type=float, default=None, help="override base tax %% (mayor multiplier still applies)")
     g.add_argument("--no-mayor", action="store_true", help="don't check the current mayor (Derpy = 4x tax)")
     g.add_argument("--share", type=float, default=5, help="%% of each item's market flow you expect to win (default 5)")
@@ -381,6 +396,7 @@ def main(argv=None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     a = build_parser().parse_args(argv)
+    account_defaults(a)
     resolve_tax(a)
     if not a.watch:
         a.func(a)
