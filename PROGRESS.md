@@ -53,6 +53,8 @@ Each entry records the date, what changed, decisions made, and what's next.
   'Sell Inventory Now' was parsed as a SELL order (BUY/SELL match is now case-sensitive); search results are matched by SkyBlock id (shard names differ).
 - 21:49 dry run OK end to end: NPC reopen works (the NPC is a player entity), two buy flows reached confirm and backed out. Shard names fixed
   ("Taurus Shard"). Still untested live: claiming (lore wording unknown), the sell-offer screens, cancel/relist. Next: `\bzauto run 1m` with >=1m in purse.
+- The user has 20m in purse but wants at most 1m traded. The cap now covers open buys + held/listed stock (at cost) + this cycle's buys;
+  orders shrink to fit and the confirm step refuses anything over the cap. `\bzauto run` without an amount refuses to start. 51 tests pass.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
