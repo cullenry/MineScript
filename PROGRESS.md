@@ -76,6 +76,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   23:04:3x run so the next start replays its claims (Ench Redstone 742, Ench Pork 118 (21 listed), Flaming Spider
   Shard 7, Voracious Spider Shard 5). First sell offer worked (21 Ench Pork @1,328.2). Claim loop now re-reads the
   list before each click (it shifts when an order finishes).
+- PLAN (agreed with user): 1) make selling reliable (buy -> claim -> sell -> profit, from trader.log); 2) then add
+  crafting for simple crafting-grid recipes (needs a \bzauto record of the craft menus; no minion/forge/anvil
+  recipes). The trader currently passes no recipes to the planner, so it only flips.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
