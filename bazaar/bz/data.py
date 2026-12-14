@@ -1,0 +1,212 @@
+"""Fetching + caching + parsing: Bazaar prices, item names/NPC prices, recipes, current mayor."""
+from __future__ import annotations
+
+import io
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BAZAAR_URL = "https://api.hypixel.net/v2/skyblock/bazaar"
+ITEMS_URL = "https://api.hypixel.net/v2/resources/skyblock/items"
+ELECTION_URL = "https://api.hypixel.net/v2/resources/skyblock/election"
+NEU_ZIP_URL = "https://codeload.github.com/NotEnoughUpdates/NotEnoughUpdates-REPO/zip/refs/heads/master"
+USER_AGENT = "bazaar-analyser/2.0"
+CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
+TICK = 0.1          # smallest Bazaar price step
+DAY_S = 86400
+
+
+def http_get(url: str, timeout: int = 60, retries: int = 2) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 502, 503, 504) and attempt < retries:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError("unreachable")
+
+
+def cached_json(name: str, max_age_s: float, producer, refresh: bool = False):
+    """producer() output cached in .cache/<name>; falls back to a stale cache if fetching fails."""
+    path = CACHE_DIR / name
+    fresh = path.exists() and time.time() - path.stat().st_mtime < max_age_s
+    if fresh and not refresh:
+        return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = producer()
+    except Exception as e:
+        if path.exists():
+            print(f"warning: couldn't refresh {name} ({e}); using cached copy", file=sys.stderr)
+            return json.loads(path.read_text(encoding="utf-8"))
+        raise
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return data
+
+
+# ------------------------------------------------------------------ bazaar
+
+@dataclass
+class Product:
+    id: str
+    bid: float | None       # highest buy order  = what an instant-sell gets you
+    ask: float | None       # lowest sell offer  = what an instant-buy costs you
+    bid_orders: int         # number of active buy orders (competition when buying by order)
+    ask_orders: int         # number of active sell offers (competition when selling by offer)
+    sold_week: int          # units instant-SOLD in 7d   -> the flow that fills BUY ORDERS
+    bought_week: int        # units instant-BOUGHT in 7d -> the flow that fills SELL OFFERS
+    bids: list = field(default_factory=list, repr=False)   # buy-order levels, best (highest) first
+    asks: list = field(default_factory=list, repr=False)   # sell-offer levels, best (lowest) first
+
+
+def parse_bazaar(raw: dict) -> dict[str, Product]:
+    # Hypixel's naming is inverted from the trader's view:
+    #   sell_summary = BUY ORDERS, buy_summary = SELL OFFERS;
+    #   quick_status.sell* describe buy orders / instant sells, buy* describe sell offers / instant buys.
+    if not raw.get("success"):
+        raise RuntimeError(f"Bazaar API returned failure: {raw.get('cause', raw)}")
+    out = {}
+    for pid, p in raw["products"].items():
+        qs = p.get("quick_status") or {}
+        bids = p.get("sell_summary") or []
+        asks = p.get("buy_summary") or []
+        out[pid] = Product(
+            id=pid,
+            bid=bids[0]["pricePerUnit"] if bids else None,
+            ask=asks[0]["pricePerUnit"] if asks else None,
+            bid_orders=int(qs.get("sellOrders", 0)),
+            ask_orders=int(qs.get("buyOrders", 0)),
+            sold_week=int(qs.get("sellMovingWeek", 0)),
+            bought_week=int(qs.get("buyMovingWeek", 0)),
+            bids=bids,
+            asks=asks,
+        )
+    return out
+
+
+def load_bazaar(refresh: bool = False) -> tuple[dict[str, Product], float]:
+    raw = cached_json("bazaar.json", 20, lambda: json.loads(http_get(BAZAAR_URL)), refresh)
+    return parse_bazaar(raw), raw.get("lastUpdated", 0) / 1000
+
+
+# ------------------------------------------------------------------ items
+
+_COLOR = re.compile("§.")
+
+
+class NameMap(dict):
+    """Item names; IDs missing from the API become title case (SHARD_POWER_DRAGON -> Shard Power Dragon)."""
+    def get(self, key, default=None):
+        return super().get(key) or key.replace("_", " ").title()
+
+
+def load_items(refresh: bool = False) -> tuple[NameMap, dict[str, float]]:
+    """-> (names, npc_sell_price by id)."""
+    def produce():
+        items = json.loads(http_get(ITEMS_URL)).get("items", [])
+        return {
+            "names": {i["id"]: _COLOR.sub("", i.get("name", i["id"])) for i in items if "id" in i},
+            "npc": {i["id"]: i["npc_sell_price"] for i in items if i.get("npc_sell_price")},
+        }
+    try:
+        d = cached_json("items.json", DAY_S, produce, refresh)
+        return NameMap(d["names"]), d["npc"]
+    except Exception as e:
+        print(f"warning: no item metadata ({e}); showing IDs, no NPC floors", file=sys.stderr)
+        return NameMap(), {}
+
+
+# ------------------------------------------------------------------ mayor (tax multiplier)
+
+@dataclass
+class Mayor:
+    name: str
+    perks: list[str]
+    tax_multiplier: float
+
+
+def load_mayor(refresh: bool = False) -> Mayor | None:
+    """Current mayor. Derpy's 'QUAD TAXES!!!' perk multiplies Bazaar tax by 4."""
+    try:
+        e = cached_json("election.json", 3600, lambda: json.loads(http_get(ELECTION_URL)), refresh)
+    except Exception as ex:
+        print(f"warning: couldn't read current mayor ({ex}); assuming normal tax", file=sys.stderr)
+        return None
+    return mayor_from_election(e)
+
+
+def mayor_from_election(e: dict) -> Mayor:
+    m = e.get("mayor") or {}
+    perks = [p.get("name", "") for p in m.get("perks", []) if isinstance(p, dict)]
+    minister = m.get("minister") or {}
+    if isinstance(minister.get("perk"), dict):
+        perks.append(minister["perk"].get("name", ""))
+    quad = m.get("name", "").lower() == "derpy" or any("quad tax" in p.lower() for p in perks)
+    return Mayor(m.get("name", "?"), perks, 4.0 if quad else 1.0)
+
+
+# ------------------------------------------------------------------ recipes (NEU repo)
+
+def parse_cell(cell: str) -> tuple[str, int] | None:
+    if not cell:
+        return None
+    item, _, qty = cell.rpartition(":")
+    if not item:            # no ":count" suffix
+        item, qty = qty, "1"
+    try:
+        return item, int(float(qty))
+    except ValueError:
+        return None
+
+
+def parse_recipes_from_zip(zip_bytes: bytes) -> list[dict]:
+    """Crafting-table recipes from the NEU repo zip: [{output, count, ingredients{id: qty}}]."""
+    recipes, seen = [], set()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+        for name in z.namelist():
+            if "/items/" not in name or not name.endswith(".json"):
+                continue
+            try:
+                d = json.loads(z.read(name))
+            except ValueError:
+                continue
+            iid = d.get("internalname")
+            candidates = []
+            if isinstance(d.get("recipe"), dict):
+                candidates.append(dict(d["recipe"], type="crafting"))
+            candidates += [r for r in d.get("recipes") or [] if isinstance(r, dict)]
+            for r in candidates:
+                if r.get("type", "crafting") != "crafting":
+                    continue
+                ings: dict[str, int] = {}
+                for row in "ABC":
+                    for col in "123":
+                        parsed = parse_cell(r.get(row + col, ""))
+                        if parsed:
+                            ings[parsed[0]] = ings.get(parsed[0], 0) + parsed[1]
+                output = r.get("overrideOutputId") or iid
+                if not ings or not output or output in ings:
+                    continue
+                count = int(r.get("count") or 1)
+                key = (output, count, tuple(sorted(ings.items())))
+                if key not in seen:
+                    seen.add(key)
+                    recipes.append({"output": output, "count": count, "ingredients": ings})
+    return recipes
+
+
+def load_recipes(refresh: bool = False) -> list[dict]:
+    def produce():
+        print("(downloading recipe data, ~23 MB; cached for 7 days)", file=sys.stderr)
+        return parse_recipes_from_zip(http_get(NEU_ZIP_URL, 180))
+    return cached_json("recipes.json", 7 * DAY_S, produce, refresh)

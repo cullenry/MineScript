@@ -1,10 +1,10 @@
-"""Unit tests for the Bazaar maths (offline, synthetic data). Run: python -m unittest -v  (from bazaar/)"""
+"""Unit tests for the Bazaar maths (offline, synthetic data). Run from bazaar/:  python -m unittest -v"""
 import io
 import json
 import unittest
 import zipfile
 
-import bazaar_analyser as ba
+from bz import book, data, engine, fmt, history, planner, scan
 
 
 def raw_product(bid, ask, sold_week=70_000, bought_week=70_000):
@@ -16,7 +16,7 @@ def raw_product(bid, ask, sold_week=70_000, bought_week=70_000):
 
 
 def products(**kw):
-    return ba.parse_bazaar({"success": True, "products": {k: raw_product(*v) for k, v in kw.items()}})
+    return data.parse_bazaar({"success": True, "products": {k: raw_product(*v) for k, v in kw.items()}})
 
 
 class ParseTest(unittest.TestCase):
@@ -28,12 +28,12 @@ class ParseTest(unittest.TestCase):
 
     def test_failure_raises(self):
         with self.assertRaises(RuntimeError):
-            ba.parse_bazaar({"success": False, "cause": "nope"})
+            data.parse_bazaar({"success": False, "cause": "nope"})
 
 
 class FlipTest(unittest.TestCase):
     def test_profit_after_tax(self):
-        f = ba.compute_flips(products(X=(100.0, 110.0)), {}, tax=0.0125, share=0.05, capital=1e9)[0]
+        f = scan.compute_flips(products(X=(100.0, 110.0)), {}, tax=0.0125, share=0.05, capital=1e9)[0]
         self.assertAlmostEqual(f.buy_at, 100.1)
         self.assertAlmostEqual(f.sell_at, 109.9)
         self.assertAlmostEqual(f.profit_unit, 109.9 * 0.9875 - 100.1)
@@ -42,21 +42,21 @@ class FlipTest(unittest.TestCase):
         self.assertAlmostEqual(f.est_profit_day, 500 * f.profit_unit)
 
     def test_capital_caps_units(self):
-        f = ba.compute_flips(products(X=(100.0, 110.0)), {}, tax=0, share=1, capital=1001)[0]
+        f = scan.compute_flips(products(X=(100.0, 110.0)), {}, tax=0, share=1, capital=1001)[0]
         self.assertAlmostEqual(f.est_units_day, 1001 / 100.1)
 
     def test_volume_is_slowest_leg(self):
-        f = ba.compute_flips(products(X=(100.0, 110.0, 7_000, 700_000)), {}, tax=0, share=1, capital=1e12)[0]
+        f = scan.compute_flips(products(X=(100.0, 110.0, 7_000, 700_000)), {}, tax=0, share=1, capital=1e12)[0]
         self.assertAlmostEqual(f.daily_units, 1_000)
 
     def test_unprofitable_and_one_sided_skipped(self):
         ps = products(TIGHT=(100.0, 101.0), NOBID=(None, 50.0), NOASK=(50.0, None))
-        self.assertEqual(ba.compute_flips(ps, {}, tax=0.0125, share=1, capital=1e9), [])
+        self.assertEqual(scan.compute_flips(ps, {}, tax=0.0125, share=1, capital=1e9), [])
 
     def test_suspicious_hidden_when_asked(self):
         ps = products(WIDE=(10.0, 100.0))
-        self.assertEqual(len(ba.compute_flips(ps, {}, tax=0, share=1, capital=1e9)), 1)
-        self.assertEqual(ba.compute_flips(ps, {}, tax=0, share=1, capital=1e9, show_suspicious=False), [])
+        self.assertEqual(len(scan.compute_flips(ps, {}, tax=0, share=1, capital=1e9)), 1)
+        self.assertEqual(scan.compute_flips(ps, {}, tax=0, share=1, capital=1e9, show_suspicious=False), [])
 
 
 class CraftTest(unittest.TestCase):
@@ -64,7 +64,7 @@ class CraftTest(unittest.TestCase):
 
     def test_order_offer_profit(self):
         ps = products(ITEM=(10.0, 11.0), BLOCK=(1700.0, 2000.0))
-        c = ba.compute_crafts(ps, {}, self.RECIPE, tax=0.0125, share=1, capital=1e12)[0]
+        c = scan.compute_crafts(ps, {}, self.RECIPE, tax=0.0125, share=1, capital=1e12)[0]
         self.assertAlmostEqual(c.cost, 160 * 10.1)
         self.assertAlmostEqual(c.revenue, 1999.9 * 0.9875)
         self.assertAlmostEqual(c.profit_craft, c.revenue - c.cost)
@@ -74,19 +74,19 @@ class CraftTest(unittest.TestCase):
 
     def test_instant_modes(self):
         ps = products(ITEM=(10.0, 11.0), BLOCK=(1900.0, 2000.0))
-        c = ba.compute_crafts(ps, {}, self.RECIPE, tax=0, share=1, capital=1e12, buy_mode="instant", sell_mode="instant")[0]
+        c = scan.compute_crafts(ps, {}, self.RECIPE, tax=0, share=1, capital=1e12, buy_mode="instant", sell_mode="instant")[0]
         self.assertAlmostEqual(c.cost, 1760.0)
         self.assertAlmostEqual(c.revenue, 1900.0)
 
     def test_output_count_multiplies_revenue(self):
         ps = products(ITEM=(10.0, 11.0), NUGGET=(2.0, 3.0))
         r = [{"output": "NUGGET", "count": 9, "ingredients": {"ITEM": 1}}]
-        c = ba.compute_crafts(ps, {}, r, tax=0, share=1, capital=1e12)[0]
+        c = scan.compute_crafts(ps, {}, r, tax=0, share=1, capital=1e12)[0]
         self.assertAlmostEqual(c.revenue, 2.9 * 9)
 
     def test_missing_ingredient_skipped(self):
         ps = products(BLOCK=(1700.0, 2000.0))
-        self.assertEqual(ba.compute_crafts(ps, {}, self.RECIPE, tax=0, share=1, capital=1e12), [])
+        self.assertEqual(scan.compute_crafts(ps, {}, self.RECIPE, tax=0, share=1, capital=1e12), [])
 
 
 class RecipeParseTest(unittest.TestCase):
@@ -99,7 +99,7 @@ class RecipeParseTest(unittest.TestCase):
                 {"type": "crafting", "count": 9, "A1": "Y:1", "B1": "Z"},
                 {"type": "forge", "A1": "Q:5"}]}))
             z.writestr("repo/README.md", "x")
-        rs = sorted(ba.parse_recipes_from_zip(buf.getvalue()), key=lambda r: r["output"])
+        rs = sorted(data.parse_recipes_from_zip(buf.getvalue()), key=lambda r: r["output"])
         self.assertEqual(rs, [
             {"output": "A", "count": 1, "ingredients": {"X": 160}},
             {"output": "B", "count": 9, "ingredients": {"Y": 1, "Z": 1}},
@@ -108,16 +108,120 @@ class RecipeParseTest(unittest.TestCase):
 
 class FormatTest(unittest.TestCase):
     def test_amounts(self):
-        self.assertEqual(ba.parse_amount("300m"), 300e6)
-        self.assertEqual(ba.parse_amount("1.5b"), 1.5e9)
-        self.assertEqual(ba.parse_amount("250k"), 250e3)
-        self.assertEqual(ba.fmt(1_234_567), "1.23m")
-        self.assertEqual(ba.fmt_price(1348.85), "1,348.8")
+        self.assertEqual(fmt.parse_amount("300m"), 300e6)
+        self.assertEqual(fmt.parse_amount("1.5b"), 1.5e9)
+        self.assertEqual(fmt.parse_amount("250k"), 250e3)
+        self.assertEqual(fmt.fmt(1_234_567), "1.23m")
+        self.assertEqual(fmt.fmt_price(1348.85), "1,348.8")
 
     def test_name_fallback(self):
-        names = ba.NameMap({"A": "Apple"})
+        names = data.NameMap({"A": "Apple"})
         self.assertEqual(names.get("A"), "Apple")
         self.assertEqual(names.get("SHARD_POWER_DRAGON"), "Shard Power Dragon")
+
+
+# ---------------------------------------------------------------- order book
+
+class BookTest(unittest.TestCase):
+    LEVELS = [{"amount": 10, "pricePerUnit": 100.0, "orders": 1}, {"amount": 5, "pricePerUnit": 110.0, "orders": 1}]
+
+    def test_walk_spills_into_worse_levels(self):
+        self.assertEqual(book.walk(self.LEVELS, 12), 10 * 100 + 2 * 110)
+        self.assertIsNone(book.walk(self.LEVELS, 20))      # deeper than the visible book
+
+    def test_true_top_skips_ghost_orders(self):
+        ghost = [{"amount": 1, "pricePerUnit": 500.0, "orders": 1}] + self.LEVELS
+        self.assertEqual(book.true_top(ghost, 1), 500.0)
+        self.assertEqual(book.true_top(ghost, 5), 100.0)   # the 1-item bait isn't the real top
+
+
+# ---------------------------------------------------------------- trends
+
+class TrendTest(unittest.TestCase):
+    def test_linfit_exact(self):
+        b, a, r2 = history.linfit([0, 1, 2, 3], [1, 3, 5, 7])
+        self.assertAlmostEqual(b, 2)
+        self.assertAlmostEqual(a, 1)
+        self.assertAlmostEqual(r2, 1)
+
+    def test_rising_series(self):
+        pts = [{"timestamp": f"2026-12-{1 + d:02d}T00:00:00", "buy": 100 * 1.02 ** d, "sell": 95 * 1.02 ** d,
+                "buyMovingWeek": 1000 + 100 * d, "sellMovingWeek": 1000} for d in range(7)]
+        tr = history.compute_trend(list(reversed(pts)))      # Coflnet sends newest first
+        self.assertAlmostEqual(tr.ask.slope_pct_day, 2.0, places=6)
+        self.assertGreater(tr.ask.r2, 0.999)
+        self.assertGreater(tr.ask.z, 1)                       # latest is above the window mean
+        self.assertAlmostEqual(tr.demand_change_pct, 60.0)
+        self.assertIsNone(history.compute_trend(pts[:3]))     # too few points
+
+
+# ---------------------------------------------------------------- engine
+
+def ctx_for(products_, recipes=(), **settings):
+    s = engine.Settings(use_trends=False, **settings)
+    return engine.Context(products_, data.NameMap(), {}, {}, s)
+
+
+class EngineTest(unittest.TestCase):
+    def test_flip_sizing_and_pricing(self):
+        # bid 1000 / ask 1100; 700k units/week each way -> 4,166/h; 5% share, no rivals (crowd huge)
+        ps = products(X=(1000.0, 1100.0, 700_000, 700_000))
+        c = ctx_for(ps, crowd=1e12, max_week_frac=1.0)
+        o = engine.Opportunity("flip", "X", 1, (("X", 1),), "order", "offer")
+        p = engine.size(o, c, capital_cap=1_000_000)
+        self.assertEqual(p.n, 999)                            # capital-bound: 1e6 / 1000.1
+        self.assertAlmostEqual(p.buy_prices["X"], 1000.1)
+        self.assertAlmostEqual(p.sell_price, 1099.9)
+        self.assertAlmostEqual(p.profit, 999 * (1099.9 * 0.9875 - 1000.1))
+        self.assertEqual(p.slots, 2)
+
+    def test_lowball_bait_market_rejected(self):
+        # buy orders at 5 coins on an item selling for 1m: almost no real coin flow at our buy price
+        ps = products(BAIT=(5.0, 1_000_000.0, 700, 700))
+        o = engine.Opportunity("flip", "BAIT", 1, (("BAIT", 1),), "order", "offer")
+        self.assertIsNone(engine.size(o, ctx_for(ps), capital_cap=1e9))
+
+    def test_competition_slows_fills(self):
+        fast = engine._rate_per_hour(168_000, 0.05, competitors=0, crowd=30)
+        slow = engine._rate_per_hour(168_000, 0.05, competitors=30, crowd=30)
+        self.assertAlmostEqual(fast, 50.0)
+        self.assertAlmostEqual(slow, 25.0)
+
+    def test_craft_routes_enumerated(self):
+        ps = products(ITEM=(10.0, 11.0), BLOCK=(1700.0, 2000.0))
+        opps = engine.enumerate_opportunities(ps, [{"output": "BLOCK", "count": 1, "ingredients": {"ITEM": 160}}])
+        routes = sorted(o.route for o in opps if o.kind == "craft")
+        self.assertEqual(routes, ["Insta->Insta", "Insta->Offer", "Order->Insta", "Order->Offer"])
+
+    def test_suspicious_roi_not_viable(self):
+        ps = products(X=(100.0, 200.0, 7_000_000, 7_000_000))
+        c = ctx_for(ps, crowd=1e12)
+        o = engine.Opportunity("flip", "X", 1, (("X", 1),), "order", "offer")
+        p = engine.size(o, c, capital_cap=1e6)
+        self.assertGreater(p.profit / p.cost, 0.30)
+        self.assertFalse(engine.viable(p, c.settings))
+        c.settings.allow_suspicious = True
+        self.assertTrue(engine.viable(p, c.settings))
+        self.assertIn("SUSPICIOUS", p.flags)
+
+
+class PlannerTest(unittest.TestCase):
+    def test_plan_respects_capital_and_slots(self):
+        ps = products(**{f"I{k}": (1000.0, 1100.0, 7_000_000, 7_000_000) for k in range(10)})
+        c = ctx_for(ps, crowd=1e12, slots=6)
+        opps = engine.enumerate_opportunities(ps, [])
+        plan, _ = planner.build_plan(c, opps, capital=4_000_000)
+        self.assertLessEqual(sum(p.cost for p in plan), 4_000_000)
+        self.assertLessEqual(sum(p.slots for p in plan), 6)          # 2 slots per flip -> max 3 positions
+        self.assertEqual(len({p.opp.output for p in plan}), len(plan))
+
+
+class MayorTest(unittest.TestCase):
+    def test_derpy_quadruples_tax(self):
+        self.assertEqual(data.mayor_from_election({"mayor": {"name": "Derpy", "perks": []}}).tax_multiplier, 4.0)
+        e = {"mayor": {"name": "Marina", "perks": [{"name": "Fishing Festival"}], "minister": {"perk": {"name": "QUAD TAXES!!!"}}}}
+        self.assertEqual(data.mayor_from_election(e).tax_multiplier, 4.0)
+        self.assertEqual(data.mayor_from_election({"mayor": {"name": "Marina", "perks": []}}).tax_multiplier, 1.0)
 
 
 if __name__ == "__main__":

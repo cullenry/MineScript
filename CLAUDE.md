@@ -44,10 +44,11 @@ docs/
   mappings.md               Fabric/NeoForge name mappings, \install_mappings
   site-overview.md          minescript.net: install, downloads, featured scripts, links, community
   quick-reference.md        condensed cheat sheet of the API + gotchas (start here)
+  bazaar-how-it-works.md    Bazaar mechanics, API field meanings (the sides are inverted!), tax, limits, traps
 scripts/                    the user's Minescript scripts (deployable; flat; file name = in-game command)
 templates/                  starting points for new scripts (python + pyjinn)
 archive/                    old variants and backups; NOT deployed
-bazaar/                     standalone Hypixel Bazaar margin analyser (plain Python, NOT a Minescript script). See bazaar/README.md
+bazaar/                     standalone read-only Hypixel Bazaar planner (plain Python, NOT Minescript): plan/grow/trend/item/flips/crafts. See bazaar/README.md
 tools/deploy.ps1            copy scripts/ → game minescript folder (won't overwrite newer game copies unless -Force)
 tools/pull.ps1              copy game minescript folder → scripts/ (pick up scripts edited in-game)
 .vscode/settings.json       points Pylance at the installed minescript.py for autocomplete

@@ -1,48 +1,87 @@
-# Bazaar margin analyser
+# Bazaar analyser
 
-A read-only Hypixel SkyBlock Bazaar analysis tool. It's a plain Python 3 script that uses only the standard library.
-It needs **no API key, no Minecraft and no account**. It never places orders. It only reads public prices and does the maths.
+A read-only Hypixel SkyBlock Bazaar planner. It's plain Python 3 using only the standard library. It needs **no API key, no Minecraft
+and no account**, and it never places orders. It reads public data and tells you what to trade, how much, and how long each step should take.
+
+Background on how the Bazaar works: `../docs/bazaar-how-it-works.md`.
 
 ## Commands (run from this folder)
 
 ```powershell
-python bazaar_analyser.py flips                         # best buy-order -> sell-offer flips
-python bazaar_analyser.py flips --capital 300m --top 40 --sort margin
-python bazaar_analyser.py flips --search gemstone --csv flips.csv
-python bazaar_analyser.py crafts                        # buy ingredients by order, craft, sell by offer
-python bazaar_analyser.py crafts --buy instant --sell instant   # fast/instant craft flips
-python bazaar_analyser.py item ENCHANTED_DIAMOND        # order book + flip + recipe maths for one item
-python bazaar_analyser.py flips --watch 60              # live view, refreshes every 60s
-python -m unittest -v                                   # offline tests of the maths
+python bazaar_analyser.py plan  --capital 10m                    # best portfolio for your bankroll + exact orders
+python bazaar_analyser.py grow  --capital 10m --target 300m      # compounding simulation / time to target
+python bazaar_analyser.py trend ENCHANTED_COAL                   # 7-day price trend, volatility, spike score
+python bazaar_analyser.py item  ENCHANTED_DIAMOND                # order book + flip/recipe maths for one item
+python bazaar_analyser.py flips | crafts                         # quick unsized market scans
+python -m unittest -v                                            # offline tests (25)
 ```
 
-Common options: `--capital 300m` (default 300m), `--tax 1.25` (%; lower it if you have the Bazaar Flipper upgrade),
-`--share 5` (% of daily volume you expect to capture), `--show-suspicious`, `--refresh`.
+Common options:
+- `--capital 10m`
+- `--flipper 0|1|2`: tax 1.25 / 1.125 / 1%.
+- `--tax X`: overrides the base tax.
+- `--no-mayor`: skips the Derpy 4× check.
+- `--share 5`: % of an item's flow you'd win with no rivals.
+- `--refresh`
+- `--watch 60`
 
-## How the numbers work
+Planning options (plan/grow):
+- `--max-hours 12`: longest acceptable cycle.
+- `--slots 14`: your order limit.
+- `--cycles-per-day 4`
+- `--risk 0.5`: 0 = ignore volatility.
+- `--max-position 25`: % of capital in one position.
+- `--min-roi 2`
+- `--min-daily-coins 5m`: real-flow floor per leg.
+- `--show-suspicious`
+- `--no-trends`
+- `--alternatives 5`
+- `--csv`
 
-- **Bid** = highest buy order (what an instant-sell gets). **Ask** = lowest sell offer (what an instant-buy costs).
-  Hypixel's API names these the other way round (`sell_summary` holds the buy orders); the tool handles this.
-- **Flip:** buy order at `bid + 0.1`, sell offer at `ask - 0.1`. Profit/unit = `sell × (1 - tax) - buy`.
-- **Vol/day** = `min(7-day instant-sold, 7-day instant-bought) / 7`. Both legs have to fill, so the slower one limits you.
-- **Est profit/day** = `min(Vol/day × share, capital / price) × profit/unit`. Treat it as a rough ceiling: undercutting,
-  order limits and price moves all reduce it.
-- **Crafts:** cost = Σ ingredient qty × price (bid + 0.1 for orders, ask for instant); revenue = product price × (1 - tax) × output count.
-  Crafts/day is limited by the slowest ingredient or by the product's volume.
-- **Hidden by default:** flips with margin > 30% and crafts with ROI > 100%. These are almost always dead or manipulated markets,
-  or bad recipe data. Use `--show-suspicious` to see them.
-- **Orders** column = number of competing orders on both sides (higher = more undercutting).
+## How `plan` decides
 
-## Data sources and caching (`.cache/`, git-ignored)
+1. **Opportunities:** every order flip, plus four routes (Order/Insta → Offer/Insta) for each crafting recipe whose
+   ingredients and product all trade on the Bazaar (about 328 recipes).
+2. **Sizing** (`engine.size`): the largest batch that fits ALL of these limits:
+   - the capital cap;
+   - a fill time within `--max-hours`. Fill rate = the side's flow × share × crowd/(crowd + competing orders),
+     using the CORRECT flow: buy orders fill from `sellMovingWeek`, sell offers from `buyMovingWeek`;
+   - ≤2% of weekly flow per leg;
+   - ≤50% of visible depth for instant legs;
+   - inventory handling time (35×64 items per load, about 20 s each).
 
-| Data | Source | Refreshed |
-|---|---|---|
-| Prices and volumes | `https://api.hypixel.net/v2/skyblock/bazaar` | every run (20s cache) |
-| Item names | `https://api.hypixel.net/v2/resources/skyblock/items` | every 24h |
-| Crafting recipes | NotEnoughUpdates-REPO (GitHub zip, ~23 MB) | every 7 days |
+   Several batch sizes are tried per item.
+3. **Pricing:** instant legs walk the order book (slippage). Queued legs use the *true* top ±0.1: tiny "ghost" levels holding
+   less than 10% of your quantity are skipped. Tax applies to sales only.
+4. **Reality checks:**
+   - every leg needs ≥5m coins/day of real flow at our price (this kills lowball-bait markets);
+   - flips over 30% or crafts over 100% per cycle count as suspicious;
+   - `FALLING` items are dropped.
+5. **Trends** (Coflnet 7-day history, fetched only for the shortlist):
+   - value = the lower of today's margin and the 7-day-median margin (`TRANSIENT` when today's is more than 2× the norm);
+   - `SPIKE` (today's price is more than 2σ above its mean) prices the sale at the median;
+   - the drift is the slope × fit R²;
+   - the risk charge is volatility × √horizon, capped by the NPC floor (`NPC-SAFE` when the floor ≥ cost).
+6. **Allocation** (`planner.build_plan`):
+   - rank products by daily profit per share of the scarcest resource (capital, order slots, sell-offer value);
+   - for each product, take the batch size with the highest daily profit that still fits;
+   - one position per product, and never two positions buying the same ingredient by order.
+7. **Growth** (`grow`): re-plans every day with the new capital and banks that day's risk-adjusted profit. It uses today's market for every
+   day, so it shows how the strategy scales, not a forecast.
 
-Only crafting-table recipes are used (no forge, NPC shop or drops). Many need a collection unlock. NEU data is community-maintained,
-so double-check a recipe in-game before committing big money.
+Treat the numbers as **optimistic ceilings**. Real fills, undercutting, price moves, recipe unlocks and your own time will cut them.
+Re-run `plan` every session.
 
-If you ever hit API rate limits or want authenticated endpoints, you can get a key from the Hypixel developer dashboard.
-This tool doesn't need one.
+## Code layout (`bz/`)
+
+| Module | Role |
+|---|---|
+| `data.py` | HTTP + caching, Bazaar parsing (side-inversion handled), item names + NPC prices, mayor/Derpy, NEU recipes |
+| `book.py` | depth walking (`walk`) and ghost-resistant top of book (`true_top`) |
+| `history.py` | Coflnet history → `Trend` (slope, R², volatility, z-score, 24h change, demand/supply change) |
+| `engine.py` | `Settings`, `Opportunity` enumeration, `size()` (pricing, timing, trends, risk, flags), `viable()` |
+| `planner.py` | variants, resource-aware allocation, shortlist → trends two-pass, growth simulation |
+| `scan.py` | quick top-of-book `flips`/`crafts` scans |
+| `cli.py` | argparse + output |
+
+Cache: `.cache/` (git-ignored). Bazaar data is cached for 20 s, items 24 h, recipes 7 days, history 30 min, mayor 1 h.

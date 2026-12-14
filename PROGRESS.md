@@ -27,6 +27,19 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: Bazaar planner v2 (plan / grow / trend)
+- The user wanted the analyser to account for volume and demand, current and future trends, and a given bankroll (e.g. 10m), and to find the fastest *viable* growth.
+  They pasted two Gemini specs. We used their facts (tax tiers, Derpy 4×, limits, NPC floor, ghost orders, inventory maths) as
+  configurable settings. Gemini had the volume sides backwards: buy orders fill from sellMovingWeek, sell offers from buyMovingWeek.
+- Deliberately NOT built: Gemini's in-game execution state machine (auto-placing and relisting orders through the /bz GUI). The user only asked for analysis.
+- Rewrote `bazaar/` into the `bz/` package: depth walking, ghost-order filter, Coflnet 7-day trends, competition-aware fill
+  rates, inventory handling time, a real-flow floor (kills lowball-bait markets), typical-vs-snapshot margins,
+  resource-aware allocation (capital, order slots, offer value), and a compounding `grow` simulation. 25 tests.
+- Live result on 2026-12-14: 10m plan ≈ 7m/day expected; growth levels off near 25m/day; "300m in ~14 days" is an optimistic ceiling.
+- Doc: "How the Hypixel SkyBlock Bazaar works" https://claude.ai/artifact/B6n8RHyLWFvrDMKryWL6GQ (local copy: docs/bazaar-how-it-works.md).
+- Ideas next: backtest the planner against Coflnet history (would the margins have held?); recipe-unlock list so locked crafts
+  can be excluded; multi-step craft chains; an in-game `\bz` Minescript command that shows the plan in chat.
+
 ## 2026-12-14: Bazaar margin analyser
 - The user chose a read-only Bazaar margin analyser over automated flipping or AH sniping.
 - Built `bazaar/bazaar_analyser.py` with `flips`, `crafts` and `item` commands, plus `--watch` and `--csv`. Standard library only; no API key needed.

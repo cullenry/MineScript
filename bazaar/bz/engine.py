@@ -1,0 +1,337 @@
+"""Opportunity model: enumerate flips/craft routes, size a batch to capital + market limits, price it, score it.
+
+Vocabulary
+  bid  = highest buy order;  ask = lowest sell offer.
+  buy legs:  "order"   -> place a buy order at (real top bid + 0.1); fills from other players' INSTANT SELLS (sold_week)
+             "instant" -> eat sell offers from the cheapest up (depth-weighted price), fills now
+  sell legs: "offer"   -> place a sell offer at (real top ask - 0.1); fills from other players' INSTANT BUYS (bought_week)
+             "instant" -> dump into buy orders from the highest down (depth-weighted), fills now
+  Tax applies only to selling (offers and instant sells), never to buying.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from .book import depth, true_top, walk
+from .data import TICK, Product
+from .history import Trend
+
+
+@dataclass
+class Settings:
+    tax: float = 0.0125              # effective sell tax (base x mayor multiplier)
+    share: float = 0.05              # fraction of an item's market flow you'd win with no competition...
+    crowd: float = 30.0              # ...shrunk by crowd/(crowd + competing orders): 30 rivals halves it, 300 -> /11
+    max_hours: float = 12.0          # a cycle (fill buys + craft + fill sells) must fit in this
+    max_week_frac: float = 0.02      # each leg's quantity <= this fraction of its weekly flow (don't move the market)
+    max_order_units: int = 71_680    # Hypixel cap per order (bigger legs need several orders/slots)
+    slots: int = 14                  # concurrent Bazaar orders allowed on your account
+    max_offer_value: float = 1e9     # total value of active sell offers allowed
+    max_position_frac: float = 0.25  # no single position may use more than this share of capital
+    risk_aversion: float = 0.5       # coins of profit given up per coin of 1-sigma price risk
+    min_roi: float = 0.02            # ignore positions returning less than this per cycle (noise/undercut buffer)
+    craft_hours: float = 0.15        # fixed hands-on time per craft batch (open menus, relist)
+    inventory_units: int = 35 * 64   # items one inventory-load can claim (35 free slots x 64)
+    secs_per_load: float = 20.0      # your time to claim + craft one inventory-load
+    flip_hours: float = 0.1          # hands-on time per flip (claim + flip order)
+    ghost_frac: float = 0.10         # a level must hold >= this share of your qty to count as the real top of book
+    max_cycles_per_day: float = 4.0  # how many times a day you realistically re-run a position
+    upside_cap: float = 0.05         # never count on more than +5% price drift
+    spike_z: float = 2.0             # live price this many std-devs above its 7d mean = spike
+    crash_slope: float = -3.0        # %/day downtrend (with decent fit) that counts as crashing
+    default_vol: float = 0.15        # assumed daily volatility when there's no history
+    min_leg_coins_day: float = 5e6   # every leg needs this much real daily coin flow at OUR price (kills lowball-bait markets)
+    max_flip_roi: float = 0.30       # flips above this per cycle are almost always broken/manipulated markets
+    max_craft_roi: float = 1.00      # crafts above this are almost always bad recipe data or dead markets
+    allow_suspicious: bool = False
+    use_trends: bool = True
+
+
+@dataclass(frozen=True)
+class Opportunity:
+    kind: str                        # "flip" | "craft"
+    output: str
+    count: int                       # output units per craft (1 for flips)
+    inputs: tuple                    # ((id, qty_per_craft), ...)
+    buy: str                         # "order" | "instant"
+    sell: str                        # "offer" | "instant"
+
+    @property
+    def route(self) -> str:
+        return f"{'Order' if self.buy == 'order' else 'Insta'}->{'Offer' if self.sell == 'offer' else 'Insta'}"
+
+
+@dataclass
+class Position:
+    opp: Opportunity
+    name: str
+    n: int                           # crafts (flips: units)
+    units_out: int
+    buy_prices: dict                 # input id -> avg price per unit you pay
+    sell_price: float                # per output unit before tax
+    cost: float
+    revenue: float                   # after tax, at today's realistic price
+    profit: float
+    exp_profit: float                # after trend drift
+    risk: float                      # 1-sigma coin risk over the holding period (capped by NPC floor)
+    score: float                     # exp_profit - risk_aversion * risk   (what we rank and plan with)
+    buy_hours: float
+    sell_hours: float
+    hours: float
+    slots: int
+    offer_value: float
+    flags: list = field(default_factory=list)
+
+    @property
+    def roi(self) -> float:          # risk-adjusted return per cycle
+        return self.score / self.cost if self.cost else 0.0
+
+    def cycles_per_day(self, s: Settings) -> float:
+        return min(24.0 / self.hours, s.max_cycles_per_day)
+
+    def daily_roi(self, s: Settings) -> float:
+        return self.roi * self.cycles_per_day(s)
+
+    def daily_profit(self, s: Settings) -> float:
+        return self.score * self.cycles_per_day(s)
+
+
+def enumerate_opportunities(products: dict[str, Product], recipes: list[dict]) -> list[Opportunity]:
+    opps = [Opportunity("flip", p.id, 1, ((p.id, 1),), "order", "offer")
+            for p in products.values() if p.bid and p.ask]
+    seen = set()
+    for r in recipes:
+        ings = tuple(sorted(r["ingredients"].items()))
+        if r["output"] not in products or any(i not in products for i, _ in ings):
+            continue
+        key = (r["output"], r["count"], ings)
+        if key in seen:
+            continue
+        seen.add(key)
+        for buy in ("order", "instant"):
+            for sell in ("offer", "instant"):
+                opps.append(Opportunity("craft", r["output"], r["count"], ings, buy, sell))
+    return opps
+
+
+@dataclass
+class Context:
+    products: dict
+    names: dict
+    npc: dict
+    trends: dict
+    settings: Settings
+
+
+def _rate_per_hour(units_week: int, share: float, competitors: int = 0, crowd: float = 30.0) -> float:
+    """Units/hour that would fill YOUR order: the side's flow x your share, diluted by how many rivals queue there."""
+    return units_week / 168.0 * share * crowd / (crowd + max(0, competitors))
+
+
+def _price(opp: Opportunity, ctx: Context, n: int):
+    """Prices for a batch of n crafts. -> (buy_prices, cost, sell_price_before_tax, flags) or None."""
+    s, P = ctx.settings, ctx.products
+    out = P[opp.output]
+    units_out = n * opp.count
+    buy_prices, cost, flags = {}, 0.0, []
+    for iid, q in opp.inputs:
+        p, qty = P[iid], n * q
+        if opp.buy == "order":
+            top = true_top(p.bids, s.ghost_frac * qty)
+            if top is None:
+                return None
+            price = top + TICK
+        else:
+            total = walk(p.asks, qty)
+            if total is None:
+                return None
+            price = total / qty
+        buy_prices[iid] = price
+        cost += price * qty
+    if opp.sell == "offer":
+        top = true_top(out.asks, s.ghost_frac * units_out)
+        if top is None:
+            return None
+        sell = top - TICK
+        tr = ctx.trends.get(out.id) if s.use_trends else None
+        if tr is not None and tr.z_live("ask", out.ask or sell) > s.spike_z:
+            flags.append("SPIKE")                      # today's ask is far above normal: assume it reverts
+            sell = min(sell, tr.ask.median)
+    else:
+        total = walk(out.bids, units_out)
+        if total is None:
+            return None
+        sell = total / units_out
+    if opp.kind == "flip" and sell <= buy_prices[opp.output]:
+        return None
+    return buy_prices, cost, sell, flags
+
+
+def _typical_profit(opp: Opportunity, ctx: Context, n: int, units_out: int) -> float | None:
+    """Profit of this batch at 7-day MEDIAN prices (None if any leg lacks history)."""
+    T = ctx.trends
+    cost = 0.0
+    for iid, q in opp.inputs:
+        tr = T.get(iid)
+        if tr is None:
+            return None
+        cost += (tr.bid.median + TICK if opp.buy == "order" else tr.ask.median) * n * q
+    tr = T.get(opp.output)
+    if tr is None:
+        return None
+    sell = tr.ask.median - TICK if opp.sell == "offer" else tr.bid.median
+    return sell * units_out * (1 - ctx.settings.tax) - cost
+
+
+def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
+    """Largest batch that fits the capital cap AND the market (fill time, % of weekly flow, visible depth)."""
+    s, P = ctx.settings, ctx.products
+    out = P[opp.output]
+    ins = [(P[i], q) for i, q in opp.inputs]
+    if capital_cap <= 0:
+        return None
+
+    # rough unit cost at top of book
+    est = 0.0
+    for p, q in ins:
+        px = (p.bid + TICK) if opp.buy == "order" and p.bid else p.ask
+        if not px:
+            return None
+        est += px * q
+    if est <= 0:
+        return None
+
+    # hours per craft for each leg, from the flow that fills it
+    buy_h_per = 0.0
+    if opp.buy == "order":
+        for p, q in ins:
+            rate = _rate_per_hour(p.sold_week, s.share, p.bid_orders, s.crowd)
+            if rate <= 0:
+                return None
+            buy_h_per = max(buy_h_per, q / rate)
+    sell_h_per = 0.0
+    if opp.sell == "offer":
+        rate = _rate_per_hour(out.bought_week, s.share, out.ask_orders, s.crowd)
+        if rate <= 0:
+            return None
+        sell_h_per = opp.count / rate
+    def hands_on_for(n_: int) -> float:
+        if opp.kind != "craft":
+            return s.flip_hours
+        loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / s.inventory_units)
+        return s.craft_hours + loads * s.secs_per_load / 3600
+    per_craft_hands = (sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load / 3600
+                       if opp.kind == "craft" else 0.0)
+    hands_on = hands_on_for(1)
+
+    caps = [capital_cap / est]
+    if buy_h_per + sell_h_per + per_craft_hands > 0:
+        caps.append((s.max_hours - hands_on) / (buy_h_per + sell_h_per + per_craft_hands))
+    for p, q in ins:
+        flow = p.sold_week if opp.buy == "order" else p.bought_week
+        caps.append(s.max_week_frac * flow / q)
+        if opp.buy == "instant":
+            caps.append(0.5 * depth(p.asks) / q)
+    out_flow = out.bought_week if opp.sell == "offer" else out.sold_week
+    caps.append(s.max_week_frac * out_flow / opp.count)
+    if opp.sell == "instant":
+        caps.append(0.5 * depth(out.bids) / opp.count)
+    n = int(min(caps))
+
+    priced = None
+    for _ in range(6):                     # depth-walking can raise the cost; shrink until it fits
+        if n < 1:
+            return None
+        priced = _price(opp, ctx, n)
+        if priced is None:
+            n //= 2
+            continue
+        if priced[1] > capital_cap:
+            n = int(n * capital_cap / priced[1] * 0.98)
+            continue
+        break
+    else:
+        return None
+    if priced is None or n < 1:
+        return None
+    buy_prices, cost, sell, flags = priced
+    units_out = n * opp.count
+
+    # real-market check: the flow that fills each leg, valued at the price we'd trade at
+    for p, _ in ins:
+        flow = p.sold_week if opp.buy == "order" else p.bought_week
+        if flow / 7 * buy_prices[p.id] < s.min_leg_coins_day:
+            return None
+    out_flow = out.bought_week if opp.sell == "offer" else out.sold_week
+    if out_flow / 7 * sell < s.min_leg_coins_day:
+        return None
+    revenue = sell * units_out * (1 - s.tax)
+    profit = revenue - cost
+
+    # ---- snapshot vs typical: value the position at the LOWER of today's margin and its 7-day-median margin.
+    # A margin that only exists right now gets competed away (or was a blip), so we don't bank on it.
+    haircut = 0.0
+    if s.use_trends:
+        typ = _typical_profit(opp, ctx, n, units_out)
+        if typ is not None and typ < profit:
+            haircut = profit - typ
+            if typ < 0.5 * profit:
+                flags.append("TRANSIENT")
+
+    hands_on = hands_on_for(n)
+    buy_hours = n * buy_h_per
+    sell_hours = n * sell_h_per
+    hours = buy_hours + sell_hours + hands_on
+
+    # ---- trend drift + risk on what we're exposed to: the output's price until it's sold
+    side = "ask" if opp.sell == "offer" else "bid"
+    horizon_days = (buy_hours + (sell_hours / 2 if opp.sell == "offer" else 0) + hands_on) / 24
+    tr: Trend | None = ctx.trends.get(out.id) if s.use_trends else None
+    if tr is not None:
+        st = tr.side(side)
+        drift = st.slope_pct_day / 100 * horizon_days * st.r2
+        drift = max(-0.5, min(s.upside_cap, drift))
+        vol = st.vol_pct_day / 100
+        if st.slope_pct_day <= s.crash_slope and st.r2 >= 0.4:
+            flags.append("FALLING")
+        if st.slope_pct_day >= -s.crash_slope and st.r2 >= 0.4:
+            flags.append("RISING")
+        if vol > 0.15:
+            flags.append("VOLATILE")
+        if tr.demand_change_pct < -30:
+            flags.append("DEMAND-DOWN")
+    else:
+        drift, vol = 0.0, s.default_vol
+        if s.use_trends:
+            flags.append("NO-HISTORY")
+    exp_revenue = revenue * (1 + drift)
+    risk = exp_revenue * vol * math.sqrt(max(horizon_days, 1 / 24))
+    npc = ctx.npc.get(out.id)
+    if npc:
+        floor = npc * units_out                      # NPC sales aren't taxed
+        risk = min(risk, max(0.0, exp_revenue - floor))
+        if floor >= cost:
+            flags.append("NPC-SAFE")                  # worst case: sell to NPC at no loss
+    exp_profit = exp_revenue - cost - haircut
+    score = exp_profit - s.risk_aversion * risk
+
+    slots = sum(math.ceil(n * q / s.max_order_units) for _, q in opp.inputs) if opp.buy == "order" else 0
+    if opp.sell == "offer":
+        slots += math.ceil(units_out / s.max_order_units)
+    offer_value = sell * units_out if opp.sell == "offer" else 0.0
+
+    return Position(opp, ctx.names.get(out.id, out.id), n, units_out, buy_prices, sell, cost, revenue, profit,
+                    exp_profit, risk, score, buy_hours, sell_hours, hours, slots, offer_value, flags)
+
+
+def viable(pos: Position | None, s: Settings) -> bool:
+    if pos is None or pos.score <= 0 or pos.roi < s.min_roi or "FALLING" in pos.flags:
+        return False
+    cap = s.max_flip_roi if pos.opp.kind == "flip" else s.max_craft_roi
+    if pos.profit / pos.cost > cap:
+        if not s.allow_suspicious:
+            return False
+        if "SUSPICIOUS" not in pos.flags:
+            pos.flags.append("SUSPICIOUS")
+    return True
