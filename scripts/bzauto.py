@@ -36,6 +36,7 @@ STOP_KEY = 269              # GLFW_KEY_END
 WORKSPACE = os.environ.get("BZ_ANALYSER_PATH", r"C:\Users\ryanc\Documents\MineScript\bazaar")
 RECORD_FILE = os.path.join(WORKSPACE, "gui_record.txt")
 LOG_FILE = os.path.join(WORKSPACE, "trader.log")
+GAME_LOG = os.path.join(os.path.dirname(os.getcwd()), "logs", "latest.log")   # cwd = <profile>/minescript
 CYCLE_SECONDS = 90          # pause between cycles
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
@@ -137,6 +138,9 @@ class Trader:
         self.tax = 0.0125
         self.no_coins_until = 0.0
         self.warned = set()
+        self.log_pos = None
+        self.me = m.player_name() if hasattr(m, "player_name") else ""
+        self.read_game_log()
 
     # ---------------- events / pacing
     def pump(self):
@@ -151,6 +155,28 @@ class Trader:
             pass
         if self.gui.key_down(STOP_KEY):
             raise Stop()
+        for line in self.read_game_log():
+            self.on_chat(line)
+
+    def read_game_log(self):
+        """Hypixel's [Bazaar] chat doesn't reach Minescript's chat listener (seen 2026-12-14), so tail latest.log."""
+        path = GAME_LOG
+        try:
+            size = os.path.getsize(path)
+            if self.log_pos is None or size < self.log_pos:
+                self.log_pos = size
+                return []
+            with open(path, "rb") as f:
+                f.seek(self.log_pos)
+                chunk = f.read()
+            self.log_pos += len(chunk)
+        except OSError:
+            return []
+        out = []
+        for raw in chunk.decode("utf-8", "replace").splitlines():
+            if "[CHAT] [Bazaar]" in raw:
+                out.append(raw.split("[CHAT] ", 1)[1])
+        return out
 
     def sleep(self, secs: float):
         end = time.time() + secs
@@ -396,6 +422,8 @@ class Trader:
     def is_ours(self, o) -> bool:
         pid = self.pid_of(o.name)
         if not pid or pid not in self.ledger.items:
+            return False
+        if self.me and any(l.startswith("By:") and self.me not in l for l in o.raw):
             return False
         it = self.ledger.items[pid]
         return bool(it.buy_started) if o.side == "BUY" else bool(it.listed or it.lot.qty)

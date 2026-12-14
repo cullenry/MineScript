@@ -1,4 +1,4 @@
-# PROGRESS / session log
+﻿# PROGRESS / session log
 
 Newest entry at the top. Every AI session: read this first, and append an entry before finishing.
 Each entry records the date, what changed, decisions made, and what's next.
