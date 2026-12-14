@@ -247,6 +247,8 @@ class Trader:
         """Back to the Bazaar home screen via 'Go Back' buttons. Closing the menu would mean clicking the NPC again."""
         for _ in range(8):
             s = self.gui.screen()
+            if s is None:       # Hypixel closes the old menu for a moment while it opens the next one
+                s = self.gui.wait_for(lambda x: x is not None, 2.0)
             if s is None or self.is_home(s):
                 return s
             if s.kind != "container":
@@ -261,7 +263,7 @@ class Trader:
         return None
 
     def open_bazaar(self):
-        s = self.gui.screen()
+        s = self.gui.screen() or self.gui.wait_for(lambda x: x is not None, 1.5)
         if s is not None and not self.is_home(s):
             s = self.leave()
         if self.is_home(s):
@@ -275,7 +277,14 @@ class Trader:
                     say("§cNo Booster Cookie and no Bazaar NPC within 6 blocks. Stand next to the Bazaar NPC.")
                     raise Stop()
                 x, y, z = npc[0].position
+                me = m.player().position
+                log("NPC candidates: " + "; ".join(
+                    f"{bzgui.clean(e.name)!r} {e.type} at {tuple(round(v, 1) for v in e.position)}" for e in npc[:5])
+                    + f" | me at {tuple(round(v, 1) for v in me)}")
                 m.player_look_at(x, y - 0.8, z)        # name tag floats above the NPC body
+                self.sleep(0.3)
+                tgt = m.player_get_targeted_entity(6)
+                log(f"NPC attempt {attempt + 1}: looking at {bzgui.clean(tgt.name) + ' ' + tgt.type if tgt else 'nothing'}")
                 self.sleep(0.4)
                 m.player_press_use(True)
                 self.sleep(0.15)
