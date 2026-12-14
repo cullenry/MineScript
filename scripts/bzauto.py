@@ -316,15 +316,26 @@ class Trader:
 
     # ---------------- NPC (only when the Bazaar isn't open at all)
     def find_npc(self):
-        """The Bazaar NPC body: Hypixel NPCs are player entities standing under a 'Bazaar' name-tag armor stand."""
+        """The Bazaar NPC body: Hypixel NPCs are player entities standing exactly under a 'Bazaar' name-tag
+        armor stand. Real players can stand close to it too, so take the body nearest the tag (and, once known,
+        the same NPC name as before)."""
         tags = [e for e in m.entities(max_distance=8, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
         if not tags:
             return None, None
         tx, ty, tz = tags[0].position
         me = m.player_name()
-        bodies = [e for e in m.players(max_distance=8, sort="nearest")
-                  if e.name != me and abs(e.position[0] - tx) < 1.2 and abs(e.position[2] - tz) < 1.2]
-        return tags[0], (bodies[0] if bodies else None)
+        bodies = []
+        for e in m.players(max_distance=8, sort="nearest"):
+            d = math.hypot(e.position[0] - tx, e.position[2] - tz)
+            if e.name != me and d < 1.2:
+                bodies.append((e.name != getattr(self, "npc_name", None), d, e))
+        if not bodies:
+            return tags[0], None
+        bodies.sort(key=lambda b: (b[0], b[1]))
+        body = bodies[0][2]
+        if bodies[0][1] < 0.3:
+            self.npc_name = body.name
+        return tags[0], body
 
     def smooth_look(self, x, y, z):
         """Turn the camera to (x, y, z) along a smooth curve, like a wrist moving a mouse.
