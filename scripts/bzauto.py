@@ -214,16 +214,31 @@ class Trader:
         self.ledger.save()
 
     # ---------------- GUI primitives
-    def click(self, slot, wait=True):
+    def click(self, slot, wait=True, nav=True):
+        """Click a slot once the menu really shows it. nav=True: the click opens another menu, so wait until the
+        title changes (Hypixel updates contents before it switches menus; a second click too early lands on
+        the next menu). nav=False (claiming): wait for any change in the contents."""
         if slot is None:
             raise RuntimeError("button not found on " + repr(getattr(self.gui.screen(), "title", None)))
-        before = self.gui.screen()
         self.sleep(random.uniform(*CLICK_DELAY))
-        log(f"click {slot.index} {slot.name!r} on {before.title if before else None!r}")
+
+        def shows(x):
+            return x is not None and any(sl.index == slot.index and sl.name == slot.name for sl in x.slots)
+
+        cur = self.gui.screen()
+        if not shows(cur):
+            cur = self.gui.wait_for(shows, 3.0)
+            if cur is None:
+                raise RuntimeError(f"button {slot.name!r} is no longer on screen")
+        log(f"click {slot.index} {slot.name!r} on {cur.title!r}")
         self.gui.click(slot.index)
         if not wait:
             return None
-        s = self.gui.wait_change(before, SCREEN_TIMEOUT)
+        if nav:
+            key = (cur.kind, cur.title)
+            s = self.gui.wait_for(lambda x: x is not None and (x.kind, x.title) != key, SCREEN_TIMEOUT)
+        else:
+            s = self.gui.wait_change(cur, SCREEN_TIMEOUT)
         self.pump()
         return s
 
@@ -500,7 +515,7 @@ class Trader:
             if self.dry:
                 say(f"§7DRY: would claim {o.side} {o.name}")
                 return s
-            s2 = self.click(next(sl for sl in s.slots if sl.index == o.slot))
+            s2 = self.click(next(sl for sl in s.slots if sl.index == o.slot), nav=False)
             if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
                 # clicked into the order's own menu instead of claiming: go back to the list
                 s2 = self.open_manage()

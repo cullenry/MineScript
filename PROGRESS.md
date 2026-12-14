@@ -59,6 +59,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   and leave() closed the menu when the home screen was still loading (no Search button yet). Now: leave() waits for home or a Go Back and doesn't close;
   the NPC is the player entity under the tag; smooth_look() eases the turn with a curved path and fading tremor (no player_look_at);
   it skips turning if already looking at the NPC. Not yet tested in-game.
+- 23:00 dry run: the full pass worked (NPC turn landed first try, it stayed in the Bazaar, 2 buys reached confirm, shard search OK). One race:
+  a second Go Back fired before the menu switched and landed in 'Consumables'. click() now checks the button is still on screen and waits for
+  the title to change (nav=False for claims). Next: `\\bzauto run 1m` live.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
