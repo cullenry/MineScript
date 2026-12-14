@@ -77,7 +77,7 @@ def _lore_value(lore: list, *keys: str) -> str | None:
 
 def parse_order(slot: int, name: str, lore: list) -> OrderInfo | None:
     """One item of the 'manage orders' screen. Names look like 'BUY Enchanted Coal' / 'SELL Enchanted Coal'."""
-    m = re.match(r"^(BUY|SELL)\s+(.+)$", name.strip(), re.I)
+    m = re.match(r"^(BUY|SELL)\s+(.+)$", name.strip())     # case-sensitive: "Sell Inventory Now" is a button
     if not m:
         return None
     side, pname = m.group(1).upper(), m.group(2).strip()

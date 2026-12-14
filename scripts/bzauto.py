@@ -236,29 +236,55 @@ class Trader:
     def fail(self, what, s):
         log(f"FAILED {what}\n{describe(s)}")
         say(f"§c{what} §7(screen: {s.title if s else 'none'}; details in trader.log)")
+        self.leave()
+        return None
+
+    @staticmethod
+    def is_home(s):
+        return find(s, "search") is not None and find(s, "manage_orders") is not None
+
+    def leave(self):
+        """Back to the Bazaar home screen via 'Go Back' buttons. Closing the menu would mean clicking the NPC again."""
+        for _ in range(8):
+            s = self.gui.screen()
+            if s is None or self.is_home(s):
+                return s
+            if s.kind != "container":
+                break
+            backs = [sl for sl in s.slots if sl.name.lower() == "go back"]
+            back = next((sl for sl in backs if any("bazaar" in l.lower() for l in sl.lore)), None) or \
+                (backs[0] if backs else None)
+            if not back:
+                break
+            self.click(back)
         self.close()
         return None
 
     def open_bazaar(self):
         s = self.gui.screen()
-        if find(s, "manage_orders"):
+        if s is not None and not self.is_home(s):
+            s = self.leave()
+        if self.is_home(s):
             return s
-        self.close()
-        if self.use_cmd:
-            m.execute("/bz")
-        else:
-            npc = [e for e in m.entities(max_distance=6, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
-            if not npc:
-                say("§cNo Booster Cookie and no Bazaar NPC within 6 blocks. Stand next to the Bazaar NPC.")
-                raise Stop()
-            x, y, z = npc[0].position
-            m.player_look_at(x, y - 0.8, z)        # name tag floats above the NPC body
-            self.sleep(0.2)
-            m.player_press_use(True)
-            self.sleep(0.1)
-            m.player_press_use(False)
-        s = self.wait(lambda s: find(s, "manage_orders") is not None)
-        return s or self.fail("couldn't open the Bazaar", self.gui.screen())
+        for attempt in range(3):
+            if self.use_cmd:
+                m.execute("/bz")
+            else:
+                npc = [e for e in m.entities(max_distance=6, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
+                if not npc:
+                    say("§cNo Booster Cookie and no Bazaar NPC within 6 blocks. Stand next to the Bazaar NPC.")
+                    raise Stop()
+                x, y, z = npc[0].position
+                m.player_look_at(x, y - 0.8, z)        # name tag floats above the NPC body
+                self.sleep(0.4)
+                m.player_press_use(True)
+                self.sleep(0.15)
+                m.player_press_use(False)
+            s = self.wait(self.is_home, 4)
+            if s:
+                return s
+            self.sleep(1.0)
+        return self.fail("couldn't open the Bazaar", self.gui.screen())
 
     def open_manage(self):
         s = self.open_bazaar()
@@ -271,6 +297,15 @@ class Trader:
 
     def open_product(self, pid):
         name = bzgui.clean(self.names.get(pid))
+
+        def target(s):
+            """The product page, or the search-result slot for this product (matched by SkyBlock id, then name)."""
+            if s is None or s.kind != "container":
+                return None
+            if find(s, "create_buy"):
+                return "page"
+            return next((sl for sl in s.slots if sl.sb_id == pid), None) or s.find(name, exact=True)
+
         if self.use_cmd:
             self.close()
             m.execute(f"/bz {name}")
@@ -278,17 +313,15 @@ class Trader:
             s = self.open_bazaar()
             if not s:
                 return None
-            btn = find(s, "search")
-            if not btn:
-                return self.fail("no Search button", s)
-            self.click(btn)
+            self.click(find(s, "search"))
             if not self.wait(lambda s: s is not None and s.kind == "sign"):
                 return self.fail("search sign didn't open", self.gui.screen())
             self.sleep(random.uniform(*CLICK_DELAY))
             self.gui.fill_sign(name[:15])          # sign lines hold ~15 characters
-        s = self.wait(lambda s: find(s, "create_buy") or (s and s.kind == "container" and s.find(name, exact=True)))
-        if s and not find(s, "create_buy"):
-            s = self.click(s.find(name, exact=True))
+        s = self.wait(target)
+        t = target(s)
+        if t is not None and t != "page":
+            self.click(t)
             s = self.wait(lambda s: find(s, "create_buy") is not None)
         return s or self.fail(f"couldn't open the product page for {name}", self.gui.screen())
 
@@ -334,7 +367,7 @@ class Trader:
             return self.fail(f"{name} margin gone at {seen:,.1f}; skipped", s)
         if self.dry:
             say(f"§7DRY: would buy §f{qty:,} {name} §7@ {seen:,.1f}")
-            self.close()
+            self.leave()
             return True
         self.click(find_btn(s, "confirm_buy"), wait=False)
         self.sleep(1.0)
@@ -342,7 +375,7 @@ class Trader:
         it.buy_started = it.buy_started or time.time()
         self.ledger.save()
         say(f"§aBuy order§7: §f{qty:,} {name} §7@ {seen:,.1f}", VERBOSE)
-        self.close()
+        self.leave()
         return True
 
     def place_sell(self, pid, floor):
@@ -365,14 +398,14 @@ class Trader:
             return self.fail(f"{name} sell price {seen:,.1f} is under our floor {floor:,.1f}; holding", s)
         if self.dry:
             say(f"§7DRY: would list §f{name} §7@ {seen:,.1f}")
-            self.close()
+            self.leave()
             return True
         self.click(find_btn(s, "confirm_sell"), wait=False)
         self.sleep(1.0)
         self.ledger.get(pid).listed = time.time()
         self.ledger.save()
         say(f"§aSell offer§7: §f{name} §7@ {seen:,.1f}", VERBOSE)
-        self.close()
+        self.leave()
         return True
 
     def cancel(self, o):
@@ -489,7 +522,7 @@ class Trader:
                         self.ledger.get(pid).buy_started = 0.0
                         self.ledger.get(pid).blocked_until = time.time() + 3600
                     say(f"§e{d.action}§7 {o.side} {o.name}: {d.reason}", VERBOSE)
-        self.close()
+        self.leave()
 
         # 2) list stock we bought
         inv = self.inventory_counts()

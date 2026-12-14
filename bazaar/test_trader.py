@@ -26,6 +26,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual((o.side, o.name, o.amount, o.filled, o.price, o.to_claim), ("BUY", "Enchanted Coal", 64, 32, 186.1, True))
         self.assertEqual(o.remaining, 32)
         self.assertIsNone(T.parse_order(1, "Go Back", []))
+        self.assertIsNone(T.parse_order(47, "Sell Inventory Now", []))
 
     def test_chat(self):
         e = T.parse_chat("§6[Bazaar] §7Claimed §a64x Enchanted Coal §7worth §611,910.4 coins §7bought for 186.1 each!")

@@ -75,7 +75,8 @@ class FakeBazaar:
     def product(self):
         return bzgui.Screen("container", "x", f"Coal ➜ {self.NAME}", 2, [
             S(10, "Buy Instantly", 1, ""), S(11, "Sell Instantly", 1, ""),
-            S(15, "Create Buy Order", 1, ""), S(16, "Create Sell Offer", 1, "")])
+            S(15, "Create Buy Order", 1, ""), S(16, "Create Sell Offer", 1, ""),
+            S(31, "Go Back", 1, "", ["To Bazaar"]), S(32, "Manage Orders", 1, "")])
 
     def manage(self):
         slots = []
@@ -84,8 +85,9 @@ class FakeBazaar:
                     f"Price per unit: {o['price']:,.1f} coins"]
             if o["filled"] > o["claimed"]:
                 lore.append("Click to claim!")
-            slots.append(S(10 + i, f"{o['side']} {self.NAME}", 1, "", lore))
-        return bzgui.Screen("container", "x", "Your Bazaar Orders", 3, slots)
+            slots.append(S(10 + i, f"{o['side']} {self.NAME}", 1, "", lore + ["", "By: [VIP] me"]))
+        slots.append(S(30, "Go Back", 1, "", ["To Bazaar"]))
+        return bzgui.Screen("container", "x", "Co-op Bazaar Orders", 3, slots)
 
     # --- gui API used by bzauto
     def screen(self):
@@ -120,7 +122,9 @@ class FakeBazaar:
     def click(self, idx, button=0, shift=False):
         s = self.screen_
         name = next(sl.name for sl in s.slots if sl.index == idx)
-        if name == "Manage Orders":
+        if name == "Go Back":
+            self.screen_ = self.main()
+        elif name == "Manage Orders":
             self.screen_ = self.manage()
         elif name == "Create Buy Order":
             self.screen_ = bzgui.Screen("container", "x", "How many do you want?", 4, [

@@ -48,6 +48,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   Hypixel [Bazaar] chat does NOT reach the EventQueue chat listener, so bzauto tails logs/latest.log. Co-op members' orders are skipped.
   Not yet seen: the sell-offer screens and the filled/claim lore. Next: `\bzauto dry`, then read bazaar/trader.log.
 
+- 21:50 first dry run: a full buy flow worked (Search -> result -> Create Buy Order -> Custom Amount 1110 -> Top Order +0.1 -> confirm, price checked).
+  Fixed: it closed the menu after each action and then failed to re-click the NPC, so it now walks back with 'Go Back' (leave()) and retries the NPC 3x;
+  'Sell Inventory Now' was parsed as a SELL order (BUY/SELL match is now case-sensitive); search results are matched by SkyBlock id (shard names differ).
+
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
   bazaar_flipper (from community_upgrades; Kiwi has none, so 1.25% tax / 14 slots), cookie_buff (off, so trade at the Hub Bazaar),
