@@ -189,7 +189,8 @@ def make_trader(bz, tmp, dry=False):
         "quick_status": {"sellOrders": 2, "buyOrders": 2, "sellMovingWeek": 5_000_000, "buyMovingWeek": 5_000_000}}}})
     names = data.NameMap({"ENCHANTED_COAL": FakeBazaar.NAME})
     events = FakeEQ()
-    with mock.patch.object(data, "load_items", return_value=(names, {})):
+    with mock.patch.object(data, "load_items", return_value=(names, {})), \
+            mock.patch.object(bzauto.Trader, "refresh_market", lambda self: None):
         t = bzauto.Trader(bz, events, dry, None)
     t.ledger = trader.Ledger(os.path.join(tmp, "state.json"))
     t.use_cmd = True
@@ -209,6 +210,7 @@ class SimTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
         self.m = mock.patch.object(bzauto.m, "execute", create=True)
         self.exec = self.m.start()
 
@@ -301,6 +303,44 @@ class SimTest(unittest.TestCase):
         t.pick_flips = lambda cap, free: []
         t.cycle()
         self.assertEqual(bz.orders[0]["claimed"], 0)
+
+    def test_does_not_outbid_itself(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        t.products["ENCHANTED_COAL"].bid = 100.1              # the top bid is now our own order
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        self.assertEqual([o["price"] for o in bz.orders], [100.1])
+
+    def test_one_missed_read_does_not_forget_an_order(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        it = t.ledger.get("ENCHANTED_COAL")
+        it.buy_started -= 60
+        saved, bz.orders = bz.orders, []                   # one bad read: the order isn't listed
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        self.assertTrue(it.buy_started)                    # still counted as open
+        t.cycle()
+        self.assertFalse(it.buy_started)                   # gone two cycles in a row: finished
+
+    def test_game_log_resumes_after_restart(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        line = "[23:06:52] [Render thread/INFO]: [System] [CHAT] [Bazaar] Claimed 64x Enchanted Coal worth 6,406 coins bought for 100.1 each!\n"
+        with open(bzauto.GAME_LOG, "w", encoding="utf-8") as f:
+            f.write("[23:00:00] [main/INFO]: start\n")
+        t = make_trader(bz, self.tmp)
+        t.pump()                                           # first read: start at the end, remember the spot
+        with open(bzauto.GAME_LOG, "a", encoding="utf-8") as f:
+            f.write(line)                                  # claimed while the trader was stopped
+        t2 = make_trader(bz, self.tmp)
+        t2.ledger = trader.Ledger(t.ledger.path)
+        t2.pump()
+        self.assertEqual(t2.ledger.get("ENCHANTED_COAL").lot.qty, 64)
 
 
 if __name__ == "__main__":

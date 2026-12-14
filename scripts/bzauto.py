@@ -37,7 +37,17 @@ STOP_KEY = 269              # GLFW_KEY_END
 WORKSPACE = os.environ.get("BZ_ANALYSER_PATH", r"C:\Users\ryanc\Documents\MineScript\bazaar")
 RECORD_FILE = os.path.join(WORKSPACE, "gui_record.txt")
 LOG_FILE = os.path.join(WORKSPACE, "trader.log")
-GAME_LOG = os.path.join(os.path.dirname(os.getcwd()), "logs", "latest.log")   # cwd = <profile>/minescript
+def _find_game_log():
+    """<profile>/logs/latest.log. The script sits in <profile>/minescript; the process cwd varies."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.path.join(os.path.dirname(here), "logs", "latest.log"),
+             os.path.join(os.getcwd(), "logs", "latest.log"),
+             os.path.join(os.path.dirname(os.getcwd()), "logs", "latest.log"),
+             os.path.join(os.environ.get("APPDATA", ""), "ModrinthApp", "profiles", "minescript", "logs", "latest.log")]
+    return next((c for c in cands if os.path.isfile(c)), cands[0])
+
+
+GAME_LOG = _find_game_log()
 CYCLE_SECONDS = 90          # pause between cycles
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
@@ -144,7 +154,8 @@ class Trader:
         self.last_orders = []
         self.cancelled = set()
         self.me = m.player_name() if hasattr(m, "player_name") else ""
-        self.read_game_log()
+        self.refresh_market()              # names + index before the first log read, so resumed lines map to products
+        self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
 
     # ---------------- events / pacing
     def pump(self):
@@ -163,19 +174,36 @@ class Trader:
             self.on_chat(line)
 
     def read_game_log(self):
-        """Hypixel's [Bazaar] chat doesn't reach Minescript's chat listener (seen 2026-12-14), so tail latest.log."""
-        path = GAME_LOG
+        """Hypixel's [Bazaar] chat doesn't reach Minescript's chat listener (seen 2026-12-14), so tail latest.log.
+        The read position is kept in the ledger, so claims made while the trader was stopped still count."""
         try:
-            size = os.path.getsize(path)
-            if self.log_pos is None or size < self.log_pos:
-                self.log_pos = size
-                return []
-            with open(path, "rb") as f:
+            size = os.path.getsize(GAME_LOG)
+            with open(GAME_LOG, "rb") as f:
+                head = f.readline(300).decode("utf-8", "replace")      # the first line identifies the file
+                if self.log_pos is None:
+                    gl = self.ledger.game_log
+                    self.log_pos = gl.get("pos", size) if gl.get("head") == head and gl.get("pos", 0) <= size else size
+                    log(f"game log {GAME_LOG} (resume at {self.log_pos:,} of {size:,})")
+                    self.ledger.game_log = {"head": head, "pos": self.log_pos}
+                    self.ledger.save()
+                    self.log_saved = time.time()
+                if size < self.log_pos:          # new game session: latest.log was rotated
+                    self.log_pos = 0
                 f.seek(self.log_pos)
                 chunk = f.read()
-            self.log_pos += len(chunk)
-        except OSError:
+        except OSError as e:
+            if "gamelog" not in self.warned:
+                self.warned.add("gamelog")
+                say(f"§cCan't read the game log ({e}); fills won't be tracked. Press END.")
             return []
+        cut = chunk.rfind(b"\n") + 1               # only whole lines
+        chunk = chunk[:cut]
+        self.log_pos += cut
+        if cut:
+            self.ledger.game_log = {"head": head, "pos": self.log_pos}
+            if time.time() - getattr(self, "log_saved", 0) > 10:
+                self.ledger.save()
+                self.log_saved = time.time()
         out = []
         for raw in chunk.decode("utf-8", "replace").splitlines():
             if "[CHAT] [Bazaar]" in raw:
@@ -334,14 +362,28 @@ class Trader:
             time.sleep(0.004)                                  # the call itself waits for the next frame
         self.pump()
 
+    BAZAAR_TITLES = ("bazaar", "how many do you want", "how much do you want", "confirm buy order",
+                     "confirm sell offer", "order options", "at what price", "edit sign")
+
+    def is_bazaar_screen(self, s):
+        """A Bazaar menu (or its sign). Anything else (a player's profile, the pets menu...) is a misclick."""
+        if s is None:
+            return False
+        t = s.title.lower()
+        return "➜" in s.title or s.kind == "sign" or any(k in t for k in self.BAZAAR_TITLES)
+
     def open_bazaar(self):
         s = self.gui.screen() or self.gui.wait_for(lambda x: x is not None, 1.5)
+        if s is not None and not self.is_bazaar_screen(s):
+            log(f"open_bazaar: wrong menu {s.title!r} open; closing it")
+            self.close()
+            s = None
         if s is not None and not self.is_home(s):
             s = self.leave()
         if self.is_home(s):
             return s
         log(f"open_bazaar: not in the Bazaar (screen {s.title if s else None!r}); reopening")
-        for attempt in range(3):
+        for attempt in range(6):
             if self.use_cmd:
                 m.execute("/bz")
             else:
@@ -349,20 +391,37 @@ class Trader:
                 if not tag:
                     say("§cNo Booster Cookie and no Bazaar NPC within 8 blocks. Stand next to the Bazaar NPC.")
                     raise Stop()
-                tgt = m.player_get_targeted_entity(4)
-                on_npc = tgt is not None and body is not None and tgt.name == body.name
-                if not on_npc:
+                # aim at the NPC; if someone stands in the way, try another spot on it (head, left, right)
+                spots = [(0, random.uniform(1.0, 1.5), 0), (0, random.uniform(1.6, 1.8), 0),
+                         (-0.3, random.uniform(0.9, 1.5), 0), (0.3, random.uniform(0.9, 1.5), 0)]
+                tgt = None
+                for i, (side, h, _) in enumerate(spots):
+                    tgt = m.player_get_targeted_entity(4)
+                    if tgt is not None and body is not None and tgt.name == body.name:
+                        break
                     bx, by, bz = body.position if body else tag.position
-                    self.smooth_look(bx + random.uniform(-0.15, 0.15), by + random.uniform(1.0, 1.5),
-                                     bz + random.uniform(-0.15, 0.15))
+                    px, _, pz = m.player().position
+                    d = math.hypot(bx - px, bz - pz) or 1.0
+                    ox, oz = -(bz - pz) / d * side, (bx - px) / d * side     # sideways, across the line of sight
+                    self.smooth_look(bx + ox + random.uniform(-0.1, 0.1), by + h, bz + oz + random.uniform(-0.1, 0.1))
                     self.sleep(random.uniform(0.1, 0.25))
                 tgt = m.player_get_targeted_entity(4)
                 log(f"NPC attempt {attempt + 1}: body {body.name if body else None!r}, "
                     f"looking at {bzgui.clean(tgt.name) + ' ' + tgt.type if tgt else 'nothing'}")
+                if body is not None and tgt is not None and tgt.name != body.name and "player" in tgt.type:
+                    log("someone is in the way; waiting for them to move")
+                    self.sleep(random.uniform(1.5, 3.0))
+                    continue
                 m.player_press_use(True)
                 self.sleep(random.uniform(0.06, 0.12))
                 m.player_press_use(False)
-            s = self.wait(self.is_home, 4)
+            s = self.wait(lambda x: x is not None, 4)
+            if s is not None and not self.is_bazaar_screen(s):
+                log(f"misclick opened {s.title!r}; closing and trying again")
+                self.close()
+                self.sleep(random.uniform(0.6, 1.2))
+                continue
+            s = self.wait(self.is_home, 3) if s is not None else None
             if s:
                 return s
             self.sleep(1.0)
@@ -515,23 +574,25 @@ class Trader:
         return True
 
     def claim_all(self, s):
-        """Click every order of ours that has something to claim. Returns the refreshed screen."""
+        """Click every order of ours that has something to claim. Returns (screen, claimed anything)."""
+        claimed = False
         for _ in range(30):
             mine = [o for o in self.T.parse_orders(s.slots) if o.to_claim and self.is_ours(o)]
             if not mine:
-                return s
+                return s, claimed
             o = mine[0]
             if self.dry:
                 say(f"§7DRY: would claim {o.side} {o.name}")
-                return s
+                return s, claimed
             s2 = self.click(next(sl for sl in s.slots if sl.index == o.slot), nav=False)
+            claimed = True
             if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
                 # clicked into the order's own menu instead of claiming: go back to the list
                 s2 = self.open_manage()
                 if not s2:
-                    return None
+                    return None, claimed
             s = s2
-        return s
+        return s, claimed
 
     # ---------------- bookkeeping
     def pid_of(self, name):
@@ -582,9 +643,15 @@ class Trader:
         s = self.open_manage()
         if not s:
             return
-        s = self.claim_all(s)
+        s, claimed = self.claim_all(s)
         if not s:
             return
+        if claimed:
+            # the list is rebuilt after claims and reads half-empty for a moment: reopen it for a clean read
+            self.sleep(1.0)
+            s = self.open_manage()
+            if not s:
+                return
         orders = self.T.parse_orders(s.slots)
         self.last_orders = orders
         log("ORDERS " + "; ".join(f"{o.side} {o.name} {o.filled}/{o.amount} @{o.price}" for o in orders))
@@ -592,12 +659,26 @@ class Trader:
         # reconcile: tracked orders that are no longer listed are finished
         open_buy = {self.pid_of(o.name) for o in orders if o.side == "BUY"}
         open_sell = {self.pid_of(o.name) for o in orders if o.side == "SELL"}
+        # (only after two cycles in a row without it: one misread must not make it buy the same item again)
         for pid, it in self.ledger.items.items():
-            if it.buy_started and pid not in open_buy and time.time() - it.buy_started > 20:
-                it.buy_started = 0.0
-            if it.listed and pid not in open_sell and time.time() - it.listed > 20:
-                it.listed = 0.0
+            for side, attr, open_set in (("BUY", "buy_started", open_buy), ("SELL", "listed", open_sell)):
+                k = (side, pid)
+                if getattr(it, attr) and pid not in open_set and time.time() - getattr(it, attr) > 20:
+                    self.miss[k] = self.miss.get(k, 0) + 1
+                    if self.miss[k] >= 2:
+                        setattr(it, attr, 0.0)
+                        self.miss.pop(k, None)
+                else:
+                    self.miss.pop(k, None)
         self.ledger.save()
+        best_buy, best_sell = {}, {}        # our own best price per item, so we never "outbid" ourselves
+        for o in orders:
+            if self.is_ours(o):
+                pid = self.pid_of(o.name)
+                if o.side == "BUY":
+                    best_buy[pid] = max(best_buy.get(pid, 0), o.price)
+                else:
+                    best_sell[pid] = min(best_sell.get(pid, float("inf")), o.price)
 
         # 1) manage our open orders
         rebuy = []
@@ -610,6 +691,10 @@ class Trader:
             prod = self.products.get(pid)
             f = self.T.decide_buy if o.side == "BUY" else self.T.decide_sell
             d = f(o, prod, self.tax, self.ledger, pid, self.ts)
+            if d.action == "relist" and prod and (
+                    (o.side == "BUY" and prod.bid <= best_buy.get(pid, 0) + 0.05) or
+                    (o.side == "SELL" and prod.ask >= best_sell.get(pid, float("inf")) - 0.05)):
+                d = self.T.Decision("keep", "the top order is our own")
             log(f"DECIDE {o.side} {o.name} @{o.price}: {d.action} ({d.reason})")
             if d.action in ("cancel", "relist"):
                 if self.cancel(o):

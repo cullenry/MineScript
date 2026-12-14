@@ -64,6 +64,14 @@ Each entry records the date, what changed, decisions made, and what's next.
   the title to change (nav=False for claims). Next: `\\bzauto run 1m` live.
 - The user found the turn stuttery. smooth_look() is now a clock-driven cubic Bezier (slight side bow) with minimum-jerk easing, one update
   per frame, no random shake (simulated: bell-shaped speed, max 5 deg/frame, max 0.35 deg/frame change).
+- 23:04 first LIVE run: buys placed fine, but (1) GAME_LOG path was wrong (cwd-based) so no [Bazaar] chat was
+  read: claims (145 Ench Redstone, 21 Ench Pork) never reached the ledger; (2) the orders list read right after
+  claiming was half-empty, the redstone order "vanished", reconcile cleared it and it bought redstone AGAIN (two
+  orders). Fixes: GAME_LOG found via __file__ + fallbacks; log read position persisted in the ledger (game_log
+  {head: first line, pos}) so claims while stopped count; after claiming, Manage Orders is reopened for a clean
+  read; an order must be missing 2 cycles in a row before it counts as finished; never "outbid" our own order.
+- Misclicks: a player in front of the NPC opened "Ayzen6's Profile". open_bazaar now closes any non-Bazaar menu
+  and retries (6 tries), aims at other spots of the NPC (head/left/right) and waits if a player is in the way.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),

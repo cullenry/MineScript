@@ -189,6 +189,7 @@ class Ledger:
         self.path = path
         self.items: dict[str, ItemState] = {}
         self.realised = 0.0
+        self.game_log: dict = {}          # {"head": first bytes of latest.log, "pos": bytes read}
         if os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
@@ -197,13 +198,15 @@ class Ledger:
                     lot = Lot(**d.pop("lot", {}))
                     self.items[pid] = ItemState(pid=pid, lot=lot, **{k: v for k, v in d.items() if k != "pid"})
                 self.realised = raw.get("realised", 0.0)
+                self.game_log = raw.get("game_log", {}) or {}
             except (ValueError, TypeError):
                 pass
 
     def save(self) -> None:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"items": {k: asdict(v) for k, v in self.items.items()}, "realised": self.realised}, f, indent=1)
+            json.dump({"items": {k: asdict(v) for k, v in self.items.items()}, "realised": self.realised,
+                       "game_log": self.game_log}, f, indent=1)
         os.replace(tmp, self.path)
 
     def get(self, pid: str) -> ItemState:
