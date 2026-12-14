@@ -47,6 +47,7 @@ docs/
 scripts/                    the user's Minescript scripts (deployable; flat; file name = in-game command)
 templates/                  starting points for new scripts (python + pyjinn)
 archive/                    old variants and backups; NOT deployed
+bazaar/                     standalone Hypixel Bazaar margin analyser (plain Python, NOT a Minescript script). See bazaar/README.md
 tools/deploy.ps1            copy scripts/ → game minescript folder (won't overwrite newer game copies unless -Force)
 tools/pull.ps1              copy game minescript folder → scripts/ (pick up scripts edited in-game)
 .vscode/settings.json       points Pylance at the installed minescript.py for autocomplete

@@ -27,6 +27,15 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: Bazaar margin analyser
+- The user chose a read-only Bazaar margin analyser over automated flipping or AH sniping.
+- Built `bazaar/bazaar_analyser.py` with `flips`, `crafts` and `item` commands, plus `--watch` and `--csv`. Standard library only; no API key needed.
+  - Data: Hypixel public Bazaar API and items API, and the NEU repo for crafting recipes (cached in `bazaar/.cache/`).
+  - Margins over 30% and craft ROI over 100% are hidden by default, because live data showed they're dead or manipulated markets.
+  - 14 offline unit tests in `bazaar/test_bazaar_analyser.py` (run with `python -m unittest` from `bazaar/`).
+- Ideas for later: an in-game Minescript companion (chat alerts on "[Bazaar] ... filled!", `\\bz` showing top flips in chat);
+  multi-level crafts (e.g. sugar cane -> enchanted sugar -> enchanted sugar cane); forge recipes; price history and trends.
+
 ## 2026-12-14: profile moved to 26.4
 - The user switched the `minescript` Modrinth profile to MC 26.4 (Fabric Loader 0.20.1). The mods folder still held 1.21.8 jars, so the user needs to update them in the Modrinth App.
 - On 26.x, mappings aren't needed, so `\install_mappings` was dropped from the tasks.
