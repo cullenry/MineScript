@@ -1,0 +1,8 @@
+{
+  // Autocomplete/type hints for `import minescript` and `import java` from the installed mod (5.0b9).
+  "python.analysis.extraPaths": [
+    "${env:APPDATA}/ModrinthApp/profiles/minescript/minescript/system/lib",
+    "${env:APPDATA}/ModrinthApp/profiles/minescript/minescript"
+  ],
+  "files.associations": { "*.pyj": "python" }
+}

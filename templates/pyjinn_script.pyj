@@ -1,0 +1,40 @@
+#!python
+# TEMPLATE (Pyjinn): one-line description.
+#
+# Usage: \template_name
+# Stop:  press END (or \killjob <id>)
+#
+# Pyjinn runs inside the game (fast, synced to ticks) but has NO Python stdlib:
+# no time/random/json(*)/threading, no generators, no `with`, no inheritance, no zip/map/sorted.
+# (*) small shims exist in minescript/system/pyj/. See docs/pyjinn.md.
+# Not yet tested in-game: confirm that removing all listeners ends the job.
+
+from minescript import *
+
+TAG = "§d[template]§r"
+STOP_KEY = 269  # GLFW_KEY_END
+
+listener_ids = []
+
+
+def stop():
+  for lid in listener_ids:
+    remove_event_listener(lid)
+  player_press_forward(False)
+  player_press_attack(False)
+  echo(f"{TAG} stopped.")
+
+
+def on_tick(event):
+  # Runs every game tick (20/s), synchronously on the game thread. Keep it cheap.
+  pass
+
+
+def on_key(event):
+  if event.key == STOP_KEY and event.action == 1:
+    stop()
+
+
+listener_ids.append(add_event_listener("tick", on_tick))
+listener_ids.append(add_event_listener("key", on_key))
+echo(f"{TAG} started. Press END to stop.")
