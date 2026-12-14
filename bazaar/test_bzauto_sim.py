@@ -1,0 +1,279 @@
+"""Offline simulation of scripts/bzauto.py against a fake Bazaar GUI (no game needed).
+Catches flow bugs (wrong button, missing waits, ledger mistakes). The menu texts mirror what the real
+Hypixel GUI shows; keep them in sync with bzauto.L when the labels change. Run from bazaar/: python -m unittest -v
+"""
+import os
+import queue
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+
+# ---- fake minescript / java modules (must exist before bzgui/bzauto import)
+fake_m = types.ModuleType("minescript")
+fake_m.EventType = types.SimpleNamespace(KEY="key", CHAT="chat")
+fake_m.echo = lambda *a: None
+fake_m.get_scoreboard = lambda: types.SimpleNamespace(entries=[types.SimpleNamespace(display_name="Purse: 1,000,000", name="")])
+fake_m.player_press_use = lambda on: None
+fake_m.entities = lambda **kw: []
+fake_m.player_look_at = lambda *a: None
+
+
+class FakeEQ:
+    def __init__(self):
+        self.q = queue.Queue()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def register_key_listener(self):
+        pass
+
+    def register_chat_listener(self):
+        pass
+
+    def get(self, block=True):
+        return self.q.get(block=False)
+
+
+fake_m.EventQueue = FakeEQ
+sys.modules.setdefault("minescript", fake_m)
+sys.modules.setdefault("java", types.ModuleType("java"))
+sys.path.insert(0, SCRIPTS)
+import bzgui   # noqa: E402
+import bzauto  # noqa: E402
+from bz import data, trader  # noqa: E402
+
+S = bzgui.Slot
+
+
+class FakeBazaar:
+    """A tiny model of Hypixel's /bz menus with one product."""
+    NAME = "Enchanted Coal"
+
+    def __init__(self, bid, ask):
+        self.bid, self.ask = bid, ask
+        self.screen_ = None
+        self.orders = []              # dicts: side, amount, filled, price, claimed
+        self.inv = []                 # list of (name, count)
+        self.chat = []
+        self.pending = {}
+
+    # --- screens
+    def main(self):
+        return bzgui.Screen("container", "x", "Bazaar ➜ Mining", 1, [
+            S(45, "Search", 1, ""), S(50, "Manage Orders", 1, "")])
+
+    def product(self):
+        return bzgui.Screen("container", "x", f"Coal ➜ {self.NAME}", 2, [
+            S(10, "Buy Instantly", 1, ""), S(11, "Sell Instantly", 1, ""),
+            S(15, "Create Buy Order", 1, ""), S(16, "Create Sell Offer", 1, "")])
+
+    def manage(self):
+        slots = []
+        for i, o in enumerate(self.orders):
+            lore = [f"Order amount: {o['amount']}x", f"Filled: {o['filled']}/{o['amount']}",
+                    f"Price per unit: {o['price']:,.1f} coins"]
+            if o["filled"] > o["claimed"]:
+                lore.append("Click to claim!")
+            slots.append(S(10 + i, f"{o['side']} {self.NAME}", 1, "", lore))
+        return bzgui.Screen("container", "x", "Your Bazaar Orders", 3, slots)
+
+    # --- gui API used by bzauto
+    def screen(self):
+        return self.screen_
+
+    def inventory(self):
+        return [S(9 + i, n, c, "ENCHANTED_COAL") for i, (n, c) in enumerate(self.inv)]
+
+    def key_down(self, code):
+        return False
+
+    def close(self):
+        self.screen_ = None
+
+    def wait_for(self, pred, timeout=5.0, poll=0.1):
+        s = self.screen_
+        return s if pred(s) else None
+
+    def wait_change(self, before, timeout=5.0):
+        return self.screen_
+
+    def fill_sign(self, text):
+        kind = self.pending.pop("sign")
+        if kind == "amount":
+            self.pending["amount"] = int(text)
+            self.screen_ = bzgui.Screen("container", "x", "How much do you want to pay?", 5, [
+                S(10, "Same as Top Order", 1, ""), S(12, "Top Order +0.1", 1, ""), S(16, "Custom Price", 1, "")])
+
+    def execute(self, cmd):
+        self.screen_ = self.product() if cmd.startswith("/bz ") else self.main()
+
+    def click(self, idx, button=0, shift=False):
+        s = self.screen_
+        name = next(sl.name for sl in s.slots if sl.index == idx)
+        if name == "Manage Orders":
+            self.screen_ = self.manage()
+        elif name == "Create Buy Order":
+            self.screen_ = bzgui.Screen("container", "x", "How many do you want?", 4, [
+                S(10, "Buy a stack!", 1, ""), S(16, "Custom Amount", 1, "")])
+        elif name == "Custom Amount":
+            self.pending["sign"] = "amount"
+            self.screen_ = bzgui.Screen("sign", "x", "")
+        elif name == "Top Order +0.1":
+            p = round(self.bid + 0.1, 1)
+            self.pending["price"] = p
+            self.screen_ = bzgui.Screen("container", "x", "Confirm Buy Order", 6, [
+                S(13, "Buy Order", 1, "", [f"Price per unit: {p:,.1f} coins", f"Order: {self.pending['amount']}x"])])
+        elif name == "Buy Order":
+            self.orders.append(dict(side="BUY", amount=self.pending["amount"], filled=0,
+                                    price=self.pending["price"], claimed=0))
+            self.chat.append(f"[Bazaar] Buy Order Setup! {self.pending['amount']}x {self.NAME} for 1 coins.")
+            self.screen_ = None
+        elif name == "Create Sell Offer":
+            self.screen_ = bzgui.Screen("container", "x", "At what price are you selling?", 7, [
+                S(10, "Same as Best Offer", 1, ""), S(12, "Best Offer -0.1", 1, "")])
+        elif name == "Best Offer -0.1":
+            p = round(self.ask - 0.1, 1)
+            self.pending["price"] = p
+            self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [
+                S(13, "Sell Offer", 1, "", [f"Price per unit: {p:,.1f} coins"])])
+        elif name == "Sell Offer":
+            qty = sum(c for n, c in self.inv)
+            self.inv = []
+            self.orders.append(dict(side="SELL", amount=qty, filled=0, price=self.pending["price"], claimed=0))
+            self.chat.append(f"[Bazaar] Sell Offer Setup! {qty}x {self.NAME} for 1 coins.")
+            self.screen_ = None
+        elif name.startswith(("BUY ", "SELL ")):
+            o = self.orders[idx - 10]
+            new = o["filled"] - o["claimed"]
+            if new > 0:
+                o["claimed"] = o["filled"]
+                if o["side"] == "BUY":
+                    self.inv.append((self.NAME, new))
+                    self.chat.append(f"[Bazaar] Claimed {new}x {self.NAME} worth {new * o['price']:,.1f} coins "
+                                     f"bought for {o['price']} each!")
+                else:
+                    self.chat.append(f"[Bazaar] Claimed {new * o['price'] * 0.9875:,.1f} coins from selling "
+                                     f"{new}x {self.NAME} at {o['price']} each!")
+                if o["claimed"] >= o["amount"]:
+                    self.orders.remove(o)
+                self.screen_ = self.manage()
+            else:
+                self.screen_ = bzgui.Screen("container", "x", "Order options", 9, [S(13, "Cancel Order", 1, "")])
+                self.pending["opt"] = o
+        elif name == "Cancel Order":
+            o = self.pending.pop("opt")
+            self.orders.remove(o)
+            self.chat.append("[Bazaar] Cancelled! Refunded 100 coins from cancelling Buy Order!")
+            self.screen_ = self.manage()
+
+
+def make_trader(bz, tmp, dry=False):
+    prods = data.parse_bazaar({"success": True, "products": {"ENCHANTED_COAL": {
+        "sell_summary": [{"amount": 5000, "pricePerUnit": bz.bid, "orders": 2}],
+        "buy_summary": [{"amount": 5000, "pricePerUnit": bz.ask, "orders": 2}],
+        "quick_status": {"sellOrders": 2, "buyOrders": 2, "sellMovingWeek": 5_000_000, "buyMovingWeek": 5_000_000}}}})
+    names = data.NameMap({"ENCHANTED_COAL": FakeBazaar.NAME})
+    events = FakeEQ()
+    with mock.patch.object(data, "load_items", return_value=(names, {})):
+        t = bzauto.Trader(bz, events, dry, None)
+    t.ledger = trader.Ledger(os.path.join(tmp, "state.json"))
+    t.use_cmd = True
+    t.refresh_market = lambda: (setattr(t, "products", prods), setattr(t, "name_idx", trader.name_index(names, prods)))
+    t.products = prods
+    t.name_idx = trader.name_index(names, prods)
+    t.sleep = lambda secs: flush(t, bz)
+    return t
+
+
+def flush(t, bz):
+    while bz.chat:
+        t.on_chat(bz.chat.pop(0))
+
+
+class SimTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+
+    def tearDown(self):
+        self.m.stop()
+
+    def test_full_flip(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", 640, 100.1))
+        self.assertEqual(bz.orders[0]["amount"], 640)
+        self.assertEqual(bz.orders[0]["price"], 100.1)
+        self.assertTrue(t.ledger.get("ENCHANTED_COAL").buy_started)
+
+        # the order fills; a cycle claims it and lists the coal
+        bz.orders[0]["filled"] = 640
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        flush(t, bz)
+        it = t.ledger.get("ENCHANTED_COAL")
+        self.assertEqual(it.lot.qty, 640)
+        self.assertAlmostEqual(it.lot.cost, 100.1)
+        sells = [o for o in bz.orders if o["side"] == "SELL"]
+        self.assertEqual(len(sells), 1)
+        self.assertEqual(sells[0]["price"], 109.9)
+
+        # the offer fills; next cycle claims the coins and books the profit
+        sells[0]["filled"] = 640
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual(t.ledger.get("ENCHANTED_COAL").lot.qty, 0)
+        self.assertGreater(t.ledger.realised, 0)
+        self.assertEqual(bz.orders, [])
+
+    def test_outbid_buy_is_relisted(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        bz.bid = 101.0                                     # someone outbids us
+        t.products["ENCHANTED_COAL"].bid = 101.0
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual(len(bz.orders), 1)
+        self.assertEqual(bz.orders[0]["price"], 101.1)
+
+    def test_dry_run_places_nothing(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp, dry=True)
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", 64, 100.1))
+        self.assertEqual(bz.orders, [])
+
+    def test_wrong_price_is_refused(self):
+        bz = FakeBazaar(bid=150.0, ask=170.0)              # in-game price far from what the API said
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        self.assertFalse(t.place_buy("ENCHANTED_COAL", 64, 100.1))
+        self.assertEqual(bz.orders, [])
+
+    def test_does_not_touch_foreign_orders(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        bz.orders.append(dict(side="BUY", amount=10, filled=10, price=50.0, claimed=0))  # the player's own
+        t = make_trader(bz, self.tmp)
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        self.assertEqual(bz.orders[0]["claimed"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

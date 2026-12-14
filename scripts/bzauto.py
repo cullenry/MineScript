@@ -1,0 +1,662 @@
+"""\\bzauto: Bazaar auto-trader. It runs order->offer flips through the /bz GUI on its own.
+
+Usage (in-game chat):
+  \\bzauto dry [capital]   -> full cycle, but stops at every confirm screen and never cancels: TEST THIS FIRST
+  \\bzauto run [capital]   -> trade for real. capital caps what it puts in (default: your purse). e.g. \\bzauto run 5m
+  \\bzauto status          -> what the trader owns (ledger) and realised profit
+  \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
+  \\bzauto screen          -> dump the open menu to the same file
+Stop: press END (or \\killjob <id>). Don't click in menus while it runs; it owns the GUI.
+
+Each cycle (every CYCLE_SECONDS):
+  1. opens Manage Orders, claims filled orders the trader placed (never touches orders you placed yourself)
+  2. outbid buy orders: cancel + re-place at top +0.1 if the flip is still worth it, else cancel
+     undercut sell offers: cancel + relist at best -0.1, unless that's below cost (+margin) -> waits
+  3. lists stock it bought (Create Sell Offer -> Best Offer -0.1), never below cost
+  4. fills free order slots with the planner's best flips (Create Buy Order -> amount -> Top Order +0.1)
+Every confirm screen is checked against the API price before clicking. Log: bazaar/trader.log
+Buy orders are paid from your PURSE (not the bank), so withdraw what you want it to trade with.
+Without a Booster Cookie /bz doesn't work: stand next to the Bazaar NPC in the Hub.
+"""
+import os
+import queue
+import random
+import sys
+import time
+import traceback
+
+import minescript as m
+from minescript import EventQueue, EventType
+
+import bzgui
+
+# --- CONFIG -----------------------------------------------------------------
+TAG = "§6[bzauto]§r"
+STOP_KEY = 269              # GLFW_KEY_END
+WORKSPACE = os.environ.get("BZ_ANALYSER_PATH", r"C:\Users\ryanc\Documents\MineScript\bazaar")
+RECORD_FILE = os.path.join(WORKSPACE, "gui_record.txt")
+LOG_FILE = os.path.join(WORKSPACE, "trader.log")
+CYCLE_SECONDS = 90          # pause between cycles
+CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
+SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
+USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.json; True/False to force
+SELL_ONLY_TRACKED = True    # Create Sell Offer lists ALL of an item in your inventory. If you hold more than the
+                            # trader bought, skip it rather than sell your own stock.
+VERBOSE = True              # chat line for every action (the log always has everything)
+
+# Menu labels (matched case-insensitively as substrings of item names / titles; colours stripped).
+# If a label is wrong on Hypixel, fix it here from gui_record.txt.
+L = {
+    "bazaar_title": ["Bazaar"],
+    "manage_orders": ["Manage Orders"],
+    "orders_title": ["Bazaar Orders", "Your Orders", "Orders"],
+    "search": ["Search"],
+    "create_buy": ["Create Buy Order"],
+    "create_sell": ["Create Sell Offer"],
+    "custom_amount": ["Custom Amount"],
+    "top_plus": ["Top Order +0.1", "Top Order + 0.1", "+0.1"],
+    "best_minus": ["Best Offer -0.1", "Best Offer - 0.1", "-0.1"],
+    "confirm_buy_title": ["Confirm Buy Order"],
+    "confirm_sell_title": ["Confirm Sell Offer"],
+    "confirm_buy": ["Buy Order"],         # the item to click on the "Confirm Buy Order" screen
+    "confirm_sell": ["Sell Offer"],
+    "cancel_order": ["Cancel Order", "Cancel Offer", "Cancel"],
+    "price_line": ["price per unit", "unit price", "per unit"],
+}
+# ----------------------------------------------------------------------------
+
+sys.path.insert(0, WORKSPACE)
+
+
+class Stop(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+
+
+def say(msg: str, chat: bool = True) -> None:
+    log(bzgui.clean(msg))
+    if chat:
+        m.echo(f"{TAG} {msg}")
+
+
+def describe(s) -> str:
+    if s is None:
+        return "(no screen)"
+    out = [f"SCREEN kind={s.kind} title={s.title!r} class={s.cls} container_id={s.container_id}"]
+    for sl in s.slots:
+        sid = f" id={sl.sb_id}" if sl.sb_id else ""
+        out.append(f"  [{sl.index:2}] {sl.name!r} x{sl.count}{sid}")
+        for line in sl.lore:
+            out.append(f"         | {line}")
+    return "\n".join(out)
+
+
+def scoreboard_lines() -> list:
+    try:
+        sb = m.get_scoreboard()
+    except Exception:
+        return []
+    if not sb:
+        return []
+    return [bzgui.clean(f"{e.display_name or ''} {e.name or ''}") for e in sb.entries]
+
+
+def title_has(s, key) -> bool:
+    return s is not None and any(t.lower() in s.title.lower() for t in L[key])
+
+
+def find(s, key, exact=False):
+    return s.find(*L[key], exact=exact) if s is not None and s.kind == "container" else None
+
+
+def find_btn(s, key):
+    """Exact label first (so 'Buy Order' doesn't hit 'Create Buy Order'), then substring."""
+    return find(s, key, exact=True) or find(s, key)
+
+
+# ============================================================ trader
+
+class Trader:
+    def __init__(self, gui: bzgui.Gui, events: EventQueue, dry: bool, cap: float | None):
+        from bz import data, engine, planner, trader, unlocks
+        self.gui, self.events, self.dry, self.cap = gui, events, dry, cap
+        self.data, self.engine, self.planner, self.T, self.U = data, engine, planner, trader, unlocks
+        self.ts = trader.TraderSettings()
+        self.ledger = trader.Ledger()
+        acct = unlocks.load_unlocks().account or {}
+        self.flipper = int(acct.get("bazaar_flipper", 0))
+        self.slots_max = 14 + 7 * self.flipper
+        self.use_cmd = bool(acct.get("cookie_buff", False)) if USE_BZ_COMMAND is None else USE_BZ_COMMAND
+        self.names, self.npc = data.load_items()
+        self.products = {}
+        self.name_idx = {}
+        self.tax = 0.0125
+        self.no_coins_until = 0.0
+        self.warned = set()
+
+    # ---------------- events / pacing
+    def pump(self):
+        try:
+            while True:
+                ev = self.events.get(block=False)
+                if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
+                    raise Stop()
+                if ev.type == EventType.CHAT:
+                    self.on_chat(ev.message)
+        except queue.Empty:
+            pass
+        if self.gui.key_down(STOP_KEY):
+            raise Stop()
+
+    def sleep(self, secs: float):
+        end = time.time() + secs
+        while True:
+            self.pump()
+            left = end - time.time()
+            if left <= 0:
+                return
+            time.sleep(min(0.1, left))
+
+    def on_chat(self, msg: str):
+        ev = self.T.parse_chat(msg)
+        if not ev:
+            return
+        log(f"CHAT {bzgui.clean(msg)}")
+        pid = self.name_idx.get(ev.name.lower()) if ev.name else None
+        now = time.time()
+        if ev.kind == "claimed_items" and pid and ev.qty:
+            self.ledger.bought(pid, ev.qty, ev.coins / ev.qty, now)
+        elif ev.kind == "claimed_coins" and pid:
+            self.ledger.sold(pid, ev.qty, ev.coins)
+        elif ev.kind == "buy_setup" and pid:
+            self.ledger.get(pid).buy_started = now
+        elif ev.kind == "sell_setup" and pid:
+            self.ledger.get(pid).listed = now
+        elif ev.kind == "no_coins":
+            self.no_coins_until = now + 600
+            say("§cNot enough coins in purse; pausing new orders for 10 min.")
+        elif ev.kind == "error":
+            say(f"§cBazaar: {ev.name}")
+        self.ledger.save()
+
+    # ---------------- GUI primitives
+    def click(self, slot, wait=True):
+        if slot is None:
+            raise RuntimeError("button not found on " + repr(getattr(self.gui.screen(), "title", None)))
+        before = self.gui.screen()
+        self.sleep(random.uniform(*CLICK_DELAY))
+        log(f"click {slot.index} {slot.name!r} on {before.title if before else None!r}")
+        self.gui.click(slot.index)
+        if not wait:
+            return None
+        s = self.gui.wait_change(before, SCREEN_TIMEOUT)
+        self.pump()
+        return s
+
+    def wait(self, pred, timeout=SCREEN_TIMEOUT):
+        s = self.gui.wait_for(pred, timeout)
+        self.pump()
+        return s
+
+    def close(self):
+        if self.gui.screen() is not None:
+            self.gui.close()
+            self.sleep(0.3)
+
+    def fail(self, what, s):
+        log(f"FAILED {what}\n{describe(s)}")
+        say(f"§c{what} §7(screen: {s.title if s else 'none'}; details in trader.log)")
+        self.close()
+        return None
+
+    def open_bazaar(self):
+        s = self.gui.screen()
+        if find(s, "manage_orders"):
+            return s
+        self.close()
+        if self.use_cmd:
+            m.execute("/bz")
+        else:
+            npc = [e for e in m.entities(max_distance=6, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
+            if not npc:
+                say("§cNo Booster Cookie and no Bazaar NPC within 6 blocks. Stand next to the Bazaar NPC.")
+                raise Stop()
+            x, y, z = npc[0].position
+            m.player_look_at(x, y - 0.8, z)        # name tag floats above the NPC body
+            self.sleep(0.2)
+            m.player_press_use(True)
+            self.sleep(0.1)
+            m.player_press_use(False)
+        s = self.wait(lambda s: find(s, "manage_orders") is not None)
+        return s or self.fail("couldn't open the Bazaar", self.gui.screen())
+
+    def open_manage(self):
+        s = self.open_bazaar()
+        if not s:
+            return None
+        s = self.click(find(s, "manage_orders"))
+        s = self.wait(lambda s: s is not None and s.kind == "container" and
+                      (title_has(s, "orders_title") or self.T.parse_orders(s.slots)))
+        return s or self.fail("couldn't open Manage Orders", self.gui.screen())
+
+    def open_product(self, pid):
+        name = bzgui.clean(self.names.get(pid))
+        if self.use_cmd:
+            self.close()
+            m.execute(f"/bz {name}")
+        else:
+            s = self.open_bazaar()
+            if not s:
+                return None
+            btn = find(s, "search")
+            if not btn:
+                return self.fail("no Search button", s)
+            self.click(btn)
+            if not self.wait(lambda s: s is not None and s.kind == "sign"):
+                return self.fail("search sign didn't open", self.gui.screen())
+            self.sleep(random.uniform(*CLICK_DELAY))
+            self.gui.fill_sign(name[:15])          # sign lines hold ~15 characters
+        s = self.wait(lambda s: find(s, "create_buy") or (s and s.kind == "container" and s.find(name, exact=True)))
+        if s and not find(s, "create_buy"):
+            s = self.click(s.find(name, exact=True))
+            s = self.wait(lambda s: find(s, "create_buy") is not None)
+        return s or self.fail(f"couldn't open the product page for {name}", self.gui.screen())
+
+    def confirm_price(self, s):
+        for sl in s.slots:
+            for line in sl.lore:
+                if any(k in line.lower() for k in L["price_line"]):
+                    v = self.T.parse_num(line.split(":", 1)[-1])
+                    if v:
+                        return v
+        return None
+
+    # ---------------- actions
+    def place_buy(self, pid, qty, expect):
+        name = self.names.get(pid)
+        s = self.open_product(pid)
+        if not s:
+            return False
+        self.click(find(s, "create_buy"))
+        s = self.wait(lambda s: find(s, "custom_amount") is not None)
+        btn = find(s, "custom_amount")
+        if not btn:
+            return self.fail("no Custom Amount button", s)
+        self.click(btn)
+        if not self.wait(lambda s: s is not None and s.kind == "sign"):
+            return self.fail("amount sign didn't open", self.gui.screen())
+        self.sleep(random.uniform(*CLICK_DELAY))
+        self.gui.fill_sign(str(int(qty)))
+        s = self.wait(lambda s: find(s, "top_plus") is not None)
+        if not s:
+            return self.fail("no 'Top Order +0.1' button after the amount", self.gui.screen())
+        s = self.click(find(s, "top_plus"))
+        s = self.wait(lambda s: title_has(s, "confirm_buy_title") and find_btn(s, "confirm_buy") is not None)
+        if not s:
+            return self.fail("no buy-order confirm screen", self.gui.screen())
+        seen = self.confirm_price(s)
+        if seen is None:
+            return self.fail("can't read the price on the confirm screen; skipped", s)
+        if not self.T.price_ok(seen, expect, self.ts):
+            return self.fail(f"buy price {seen:,.1f} is off the expected {expect:,.1f}; skipped {name}", s)
+        prod = self.products.get(pid)
+        if prod and prod.ask and self.T.flip_margin(seen, prod.ask - 0.1, self.tax) < self.ts.min_margin:
+            return self.fail(f"{name} margin gone at {seen:,.1f}; skipped", s)
+        if self.dry:
+            say(f"§7DRY: would buy §f{qty:,} {name} §7@ {seen:,.1f}")
+            self.close()
+            return True
+        self.click(find_btn(s, "confirm_buy"), wait=False)
+        self.sleep(1.0)
+        it = self.ledger.get(pid)
+        it.buy_started = it.buy_started or time.time()
+        self.ledger.save()
+        say(f"§aBuy order§7: §f{qty:,} {name} §7@ {seen:,.1f}", VERBOSE)
+        self.close()
+        return True
+
+    def place_sell(self, pid, floor):
+        name = self.names.get(pid)
+        s = self.open_product(pid)
+        if not s:
+            return False
+        s = self.click(find(s, "create_sell"))
+        s = self.wait(lambda s: find(s, "best_minus") is not None)
+        if not s:
+            return self.fail(f"no 'Best Offer -0.1' button for {name}", self.gui.screen())
+        s = self.click(find(s, "best_minus"))
+        s = self.wait(lambda s: title_has(s, "confirm_sell_title") and find_btn(s, "confirm_sell") is not None)
+        if not s:
+            return self.fail("no sell-offer confirm screen", self.gui.screen())
+        seen = self.confirm_price(s)
+        if seen is None:
+            return self.fail("can't read the price on the confirm screen; skipped", s)
+        if seen < floor:
+            return self.fail(f"{name} sell price {seen:,.1f} is under our floor {floor:,.1f}; holding", s)
+        if self.dry:
+            say(f"§7DRY: would list §f{name} §7@ {seen:,.1f}")
+            self.close()
+            return True
+        self.click(find_btn(s, "confirm_sell"), wait=False)
+        self.sleep(1.0)
+        self.ledger.get(pid).listed = time.time()
+        self.ledger.save()
+        say(f"§aSell offer§7: §f{name} §7@ {seen:,.1f}", VERBOSE)
+        self.close()
+        return True
+
+    def cancel(self, o):
+        if self.dry:
+            say(f"§7DRY: would cancel {o.side} {o.name} @ {o.price:,.1f}")
+            return True
+        s = self.open_manage()
+        if not s:
+            return False
+        cur = next((x for x in self.T.parse_orders(s.slots) if x.side == o.side and x.name == o.name
+                    and abs(x.price - o.price) < 0.05), None)
+        if not cur:
+            return self.fail(f"order {o.side} {o.name} not found to cancel", s)
+        s = self.click(next(sl for sl in s.slots if sl.index == cur.slot))
+        s = self.wait(lambda s: find(s, "cancel_order") is not None, 3) or s
+        btn = find(s, "cancel_order")
+        if not btn:
+            return self.fail("no Cancel button in the order menu", s)
+        self.click(btn)
+        self.sleep(0.8)
+        say(f"§eCancelled§7 {o.side} {o.name} @ {o.price:,.1f}", VERBOSE)
+        return True
+
+    def claim_all(self, s):
+        """Click every order of ours that has something to claim. Returns the refreshed screen."""
+        for _ in range(30):
+            mine = [o for o in self.T.parse_orders(s.slots) if o.to_claim and self.is_ours(o)]
+            if not mine:
+                return s
+            o = mine[0]
+            if self.dry:
+                say(f"§7DRY: would claim {o.side} {o.name}")
+                return s
+            s2 = self.click(next(sl for sl in s.slots if sl.index == o.slot))
+            if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
+                # clicked into the order's own menu instead of claiming: go back to the list
+                s2 = self.open_manage()
+                if not s2:
+                    return None
+            s = s2
+        return s
+
+    # ---------------- bookkeeping
+    def pid_of(self, name):
+        return self.name_idx.get(name.lower())
+
+    def is_ours(self, o) -> bool:
+        pid = self.pid_of(o.name)
+        if not pid or pid not in self.ledger.items:
+            return False
+        it = self.ledger.items[pid]
+        return bool(it.buy_started) if o.side == "BUY" else bool(it.listed or it.lot.qty)
+
+    def purse(self):
+        return self.T.parse_purse(scoreboard_lines())
+
+    def refresh_market(self):
+        self.products, _ = self.data.load_bazaar(refresh=True)
+        self.name_idx = self.T.name_index(self.names, self.products)
+        base = 1.25 - 0.125 * self.flipper
+        mayor = self.data.load_mayor()
+        self.tax = base * (mayor.tax_multiplier if mayor else 1.0) / 100
+
+    def inventory_counts(self):
+        counts = {}
+        for sl in self.gui.inventory():
+            pid = sl.sb_id if sl.sb_id in self.products else self.pid_of(sl.name)
+            if pid:
+                counts[pid] = counts.get(pid, 0) + sl.count
+        return counts
+
+    # ---------------- the cycle
+    def cycle(self):
+        self.refresh_market()
+        s = self.open_manage()
+        if not s:
+            return
+        s = self.claim_all(s)
+        if not s:
+            return
+        orders = self.T.parse_orders(s.slots)
+        log("ORDERS " + "; ".join(f"{o.side} {o.name} {o.filled}/{o.amount} @{o.price}" for o in orders))
+
+        # reconcile: tracked orders that are no longer listed are finished
+        open_buy = {self.pid_of(o.name) for o in orders if o.side == "BUY"}
+        open_sell = {self.pid_of(o.name) for o in orders if o.side == "SELL"}
+        for pid, it in self.ledger.items.items():
+            if it.buy_started and pid not in open_buy and time.time() - it.buy_started > 20:
+                it.buy_started = 0.0
+            if it.listed and pid not in open_sell and time.time() - it.listed > 20:
+                it.listed = 0.0
+        self.ledger.save()
+
+        # 1) manage our open orders
+        rebuy = []
+        n_orders = len(orders)
+        for o in orders:
+            if not self.is_ours(o):
+                continue
+            pid = self.pid_of(o.name)
+            prod = self.products.get(pid)
+            f = self.T.decide_buy if o.side == "BUY" else self.T.decide_sell
+            d = f(o, prod, self.tax, self.ledger, pid, self.ts)
+            log(f"DECIDE {o.side} {o.name} @{o.price}: {d.action} ({d.reason})")
+            if d.action in ("cancel", "relist"):
+                if self.cancel(o):
+                    n_orders -= 1
+                    self.ledger.note_relist(pid)
+                    if d.action == "relist" and o.side == "BUY" and o.remaining:
+                        rebuy.append((pid, o.remaining))
+                    if d.action == "cancel" and o.side == "BUY":
+                        self.ledger.get(pid).buy_started = 0.0
+                        self.ledger.get(pid).blocked_until = time.time() + 3600
+                    say(f"§e{d.action}§7 {o.side} {o.name}: {d.reason}", VERBOSE)
+        self.close()
+
+        # 2) list stock we bought
+        inv = self.inventory_counts()
+        for pid, it in list(self.ledger.items.items()):
+            have = inv.get(pid, 0)
+            if have <= 0 or it.lot.qty <= 0 or n_orders >= self.slots_max:
+                continue
+            if SELL_ONLY_TRACKED and have > it.lot.qty:
+                if pid not in self.warned:
+                    say(f"§eYou hold {have} {self.names.get(pid)} but the trader bought {it.lot.qty}; "
+                        f"not listing (it would sell yours too). Move the extra out of your inventory.")
+                    self.warned.add(pid)
+                continue
+            floor = self.T.sell_floor(it.lot, self.tax, self.ts)
+            prod = self.products.get(pid)
+            if prod and prod.ask and prod.ask - 0.1 < floor:
+                log(f"HOLD {pid}: best offer {prod.ask} - 0.1 < floor {floor:.1f}")
+                continue
+            if self.place_sell(pid, floor):
+                n_orders += 1
+
+        # 3) re-place outbid buys
+        for pid, qty in rebuy:
+            prod = self.products.get(pid)
+            if n_orders < self.slots_max and prod and prod.bid:
+                if self.place_buy(pid, qty, prod.bid + 0.1):
+                    n_orders += 1
+
+        # 4) new flips
+        free = self.slots_max - n_orders
+        if free <= 0 or time.time() < self.no_coins_until:
+            return
+        purse = self.purse()
+        committed = sum(o.remaining * o.price for o in orders if o.side == "BUY" and self.is_ours(o))
+        budget = (self.cap - committed) if self.cap else float("inf")
+        if purse is not None:
+            budget = min(budget, purse - self.ts.reserve_coins)
+        if budget == float("inf"):
+            say("§eCan't read your purse from the sidebar; give a capital: \\bzauto run 5m")
+            raise Stop()
+        if budget < 50_000:
+            log(f"budget {budget:,.0f} too small for new orders")
+            return
+        for p in self.pick_flips(budget, free)[: self.ts.max_new_per_cycle]:
+            pid = p.opp.output
+            prod = self.products[pid]
+            if self.place_buy(pid, p.n, prod.bid + 0.1):
+                free -= 1
+            if free <= 0:
+                break
+
+    def pick_flips(self, capital, free_slots):
+        e = self.engine
+        busy = {pid for pid, it in self.ledger.items.items()
+                if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
+        settings = e.Settings(tax=self.tax, slots=free_slots)
+        ctx = e.Context(self.products, self.names, self.npc, {}, settings)
+        opps = [o for o in e.enumerate_opportunities(self.products, []) if o.output not in busy]
+        opps, ctx = self.planner.with_trends(ctx, opps, [capital])
+        plan, _ = self.planner.build_plan(ctx, opps, capital)
+        plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)
+        log("PLAN " + "; ".join(f"{p.opp.output} n={p.n} cost={p.cost:,.0f}" for p in plan))
+        return plan
+
+
+# ============================================================ commands
+
+def cmd_trade(gui, args, dry):
+    from bz import fmt
+    cap = fmt.parse_amount(args[0]) if args else None
+    mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§cLIVE"
+    with EventQueue() as events:
+        events.register_key_listener()
+        events.register_chat_listener()
+        t = Trader(gui, events, dry, cap)
+        say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'} | {t.slots_max} slots | "
+            f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
+        n = 0
+        try:
+            while True:
+                n += 1
+                log(f"===== cycle {n} =====")
+                try:
+                    t.cycle()
+                except Stop:
+                    raise
+                except Exception as e:
+                    log(traceback.format_exc())
+                    say(f"§cCycle error: {e} §7(see trader.log; retrying next cycle)")
+                    t.close()
+                say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in {CYCLE_SECONDS}s.", VERBOSE)
+                if dry:
+                    say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
+                    break
+                t.sleep(CYCLE_SECONDS)
+        except Stop:
+            pass
+        finally:
+            try:
+                gui.close()
+            except Exception:
+                pass
+            m.player_press_use(False)
+            t.ledger.save()
+            say("stopped.")
+
+
+def cmd_status():
+    from bz import data, trader, fmt
+    names, _ = data.load_items()
+    led = trader.Ledger()
+    say(f"realised §f{fmt.fmt(led.realised)}")
+    for pid, it in led.items.items():
+        if it.lot.qty or it.buy_started or it.listed:
+            state = ("buying " if it.buy_started else "") + ("listed " if it.listed else "")
+            say(f"§f{names.get(pid)}§7: hold {it.lot.qty:,} @ {it.lot.cost:,.1f} {state}profit {fmt.fmt(it.profit)}")
+
+
+def cmd_record(gui):
+    with open(RECORD_FILE, "a", encoding="utf-8") as f:
+        def write(text):
+            f.write(text + "\n")
+            f.flush()
+
+        write(f"\n===== recording started {time.strftime('%Y-%m-%d %H:%M:%S')} =====")
+        write("SIDEBAR:\n  " + "\n  ".join(scoreboard_lines()))
+        write("INVENTORY:\n" + "\n".join(f"  [{s.index:2}] {s.name!r} x{s.count} id={s.sb_id}" for s in gui.inventory()))
+        m.echo(f"{TAG} §aRecording§7 menus + chat to {RECORD_FILE}. Press §fEND§7 to stop.")
+        last, n = None, 0
+        with EventQueue() as events:
+            events.register_key_listener()
+            events.register_chat_listener()
+            try:
+                while True:
+                    try:
+                        while True:
+                            ev = events.get(block=False)
+                            if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
+                                raise Stop()
+                            if ev.type == EventType.CHAT:
+                                write(f"{time.strftime('%H:%M:%S')} CHAT {ev.message}")
+                    except queue.Empty:
+                        pass
+                    if gui.key_down(STOP_KEY):
+                        raise Stop()
+                    try:
+                        s = gui.screen()
+                    except Exception as e:
+                        err = str(e).splitlines()[0]
+                        if err != last:
+                            write(f"(read error: {e})")
+                            m.echo(f"{TAG} §cread error: {err[:120]}")
+                            last = err
+                        time.sleep(1)
+                        continue
+                    sig = s.signature() if s else None
+                    if sig != last:
+                        last = sig
+                        write(f"{time.strftime('%H:%M:%S')} {describe(s)}")
+                        if s:
+                            n += 1
+                            m.echo(f"{TAG} §7recorded §f{s.title or s.kind}")
+                    time.sleep(0.2)
+            except Stop:
+                pass
+            finally:
+                write("INVENTORY at end:\n" + "\n".join(f"  [{s.index:2}] {s.name!r} x{s.count} id={s.sb_id}"
+                                                         for s in gui.inventory()))
+                write(f"===== recording stopped, {n} screens =====")
+                m.echo(f"{TAG} stopped; {n} screens saved.")
+
+
+def cmd_screen(gui):
+    text = describe(gui.screen())
+    with open(RECORD_FILE, "a", encoding="utf-8") as f:
+        f.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    print(text)
+
+
+def main(args):
+    cmd = args[0].lower() if args else "help"
+    rest = args[1:]
+    if cmd == "status":
+        return cmd_status()
+    gui = bzgui.Gui()
+    if cmd == "record":
+        cmd_record(gui)
+    elif cmd == "screen":
+        cmd_screen(gui)
+    elif cmd in ("run", "dry"):
+        cmd_trade(gui, rest, dry=(cmd == "dry"))
+    else:
+        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto status§7, "
+               f"§e\\bzauto record§7, §e\\bzauto screen")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

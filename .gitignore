@@ -5,3 +5,5 @@ __pycache__/
 bazaar/.cache/
 bazaar/*.csv
 bazaar/hypixel_key.txt
+bazaar/gui_record.txt
+bazaar/trader_state.json

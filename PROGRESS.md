@@ -26,6 +26,23 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-14: `\bzauto` auto-trader (built, NOT yet tested in-game)
+- The user asked for a full auto-trader on Hypixel's /bz (they chose that over an assistant). Flips only (buy order -> sell offer); crafts are not automated.
+- `scripts/bzgui.py`: library that embeds a Pyjinn script (one round trip per call) to read the open menu (title, slot names, lore, SkyBlock id),
+  click slots (`gameMode.handleContainerInput`, `ContainerInput.PICKUP`), fill sign line 1 (EditBox.setValue + onClose), and poll keys.
+  **MC 26.4 gotcha:** the open screen is `Minecraft.getInstance().gui.screen()`; `Minecraft.screen()` doesn't exist (first recording failed on that).
+  Minescript key events don't arrive while a menu is open, so END is also polled with `InputConstants.isKeyDown(269)`.
+- `scripts/bzauto.py`: `record` (logs every menu + chat to bazaar/gui_record.txt), `screen`, `dry [cap]`, `run [cap]`, `status`.
+  The cycle: Manage Orders -> claim our filled orders -> relist outbid buys / undercut sells (cooldown, max relists/h, cost floor, 24h stop-loss)
+  -> list the stock it bought -> open new flips from the planner. Every confirm screen's "Price per unit" is checked against the API.
+  It only touches orders it placed itself (ledger in bazaar/trader_state.json, git-ignored). Log: bazaar/trader.log.
+  No Booster Cookie (Kiwi has none) -> it right-clicks the nearest "Bazaar" NPC and uses Search + sign instead of `/bz <name>`.
+- `bazaar/bz/trader.py`: parsers (order lore, chat, purse), Ledger, decisions. Tests: test_trader.py (13) and test_bzauto_sim.py
+  (5, a fake Bazaar GUI). The whole suite (49) passes.
+- **All menu labels in bzauto.L and the chat regexes in trader.parse_chat are from memory.** NEXT: the user runs `\bzauto record`
+  (fixed version) and clicks through a buy order, Manage Orders -> cancel, and a sell offer. Then fix L / parse_chat / parse_order from
+  gui_record.txt (the first attempt only logged errors; ignore the 21:30 session), update the sim, then `\bzauto dry`, then `\bzauto run 1m`.
+
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
   bazaar_flipper (from community_upgrades; Kiwi has none, so 1.25% tax / 14 slots), cookie_buff (off, so trade at the Hub Bazaar),
