@@ -51,6 +51,8 @@ Each entry records the date, what changed, decisions made, and what's next.
 - 21:50 first dry run: a full buy flow worked (Search -> result -> Create Buy Order -> Custom Amount 1110 -> Top Order +0.1 -> confirm, price checked).
   Fixed: it closed the menu after each action and then failed to re-click the NPC, so it now walks back with 'Go Back' (leave()) and retries the NPC 3x;
   'Sell Inventory Now' was parsed as a SELL order (BUY/SELL match is now case-sensitive); search results are matched by SkyBlock id (shard names differ).
+- 21:49 dry run OK end to end: NPC reopen works (the NPC is a player entity), two buy flows reached confirm and backed out. Shard names fixed
+  ("Taurus Shard"). Still untested live: claiming (lore wording unknown), the sell-offer screens, cancel/relist. Next: `\bzauto run 1m` with >=1m in purse.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
