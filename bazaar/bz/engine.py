@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from .book import depth, true_top, walk
+from .book import depth, near_top_orders, true_top, walk
 from .data import TICK, Product
 from .history import Trend
 
@@ -22,7 +22,7 @@ from .history import Trend
 class Settings:
     tax: float = 0.0125              # effective sell tax (base x mayor multiplier)
     share: float = 0.05              # fraction of an item's market flow you'd win with no competition...
-    crowd: float = 30.0              # ...shrunk by crowd/(crowd + competing orders): 30 rivals halves it, 300 -> /11
+    crowd: float = 10.0              # ...shrunk by crowd/(crowd + rivals within 1% of the best price): 10 rivals halves it
     max_hours: float = 12.0          # a cycle (fill buys + craft + fill sells) must fit in this
     max_week_frac: float = 0.02      # each leg's quantity <= this fraction of its weekly flow (don't move the market)
     max_order_units: int = 71_680    # Hypixel cap per order (bigger legs need several orders/slots)
@@ -206,13 +206,13 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
     buy_h_per = 0.0
     if opp.buy == "order":
         for p, q in ins:
-            rate = _rate_per_hour(p.sold_week, s.share, p.bid_orders, s.crowd)
+            rate = _rate_per_hour(p.sold_week, s.share, near_top_orders(p.bids), s.crowd)
             if rate <= 0:
                 return None
             buy_h_per = max(buy_h_per, q / rate)
     sell_h_per = 0.0
     if opp.sell == "offer":
-        rate = _rate_per_hour(out.bought_week, s.share, out.ask_orders, s.crowd)
+        rate = _rate_per_hour(out.bought_week, s.share, near_top_orders(out.asks), s.crowd)
         if rate <= 0:
             return None
         sell_h_per = opp.count / rate

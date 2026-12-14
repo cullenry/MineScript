@@ -72,7 +72,9 @@ def shortlist_ids(ctx: Context, opps: list[Opportunity], capitals: list[float], 
     """Pass 1 (no trends, one size): the opportunities worth checking history for, and every item id they touch."""
     keep: dict[Opportunity, None] = {}
     for c in capitals:
-        for p in candidates(ctx, opps, c, variants=False)[:per_capital]:
+        cands = candidates(ctx, opps, c, variants=False)            # sorted by daily ROI (%)
+        by_coins = sorted(cands, key=lambda p: p.daily_profit(ctx.settings), reverse=True)
+        for p in cands[:per_capital] + by_coins[:per_capital]:      # small bankrolls want %, big ones want coins
             keep[p.opp] = None
     ids = {o.output for o in keep} | {i for o in keep for i, _ in o.inputs}
     return list(keep), ids

@@ -18,7 +18,7 @@ Scripts are written here, then copied into the game's `minescript` folder with `
 | Game scripts folder | `%APPDATA%\ModrinthApp\profiles\minescript\minescript` (this is where `\name` commands are looked up) |
 | Second profile with Minescript | `%APPDATA%\ModrinthApp\profiles\SkyBlock Enhanced - Modern Edition\minescript` |
 | Minecraft / loader | **26.4, Fabric Loader 0.20.1** (was 1.21.8 until 2026-12-14). Fabric API must be a 26.4 build. |
-| Minescript version | Target **5.1** (`minescript-fabric-26.4-5.1.jar`). Confirm with `system/version.txt`, which only updates after a launch. |
+| Minescript version | **5.1** (`minescript-fabric-26.4-5.1.jar`), confirmed by `system/version.txt` on 2026-12-14 |
 | Python used by the mod | `C:\Users\ryanc\AppData\Local\Programs\Python\Python313\python.exe` (3.13), set in the profile's `minescript/config.txt` |
 | Mappings | **Not needed on MC 26.x**, per the Minescript 5.0 changelog. Use official Mojang names in `JavaClass(...)`. (The old `system/mappings/1.21.8/` folder is unused.) |
 | Installed API source (ground truth for whatever is installed) | `<game scripts folder>/system/lib/minescript.py` (Python), `system/lib/java.py`, `system/pyj/minescript.py` (Pyjinn) |

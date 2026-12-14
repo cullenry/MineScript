@@ -129,6 +129,11 @@ class BookTest(unittest.TestCase):
         self.assertEqual(book.walk(self.LEVELS, 12), 10 * 100 + 2 * 110)
         self.assertIsNone(book.walk(self.LEVELS, 20))      # deeper than the visible book
 
+    def test_near_top_orders_counts_only_close_rivals(self):
+        levels = [{"amount": 5, "pricePerUnit": 100.0, "orders": 3}, {"amount": 5, "pricePerUnit": 100.5, "orders": 2},
+                  {"amount": 5, "pricePerUnit": 150.0, "orders": 40}]
+        self.assertEqual(book.near_top_orders(levels), 5)
+
     def test_true_top_skips_ghost_orders(self):
         ghost = [{"amount": 1, "pricePerUnit": 500.0, "orders": 1}] + self.LEVELS
         self.assertEqual(book.true_top(ghost, 1), 500.0)

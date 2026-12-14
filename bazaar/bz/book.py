@@ -34,3 +34,12 @@ def true_top(levels: list, min_cum: float) -> float | None:
         if cum >= min_cum:
             return l["pricePerUnit"]
     return levels[-1]["pricePerUnit"]
+
+
+def near_top_orders(levels: list, within: float = 0.01) -> int:
+    """Orders queued within `within` (1%) of the best price: the rivals you actually race for the next fill.
+    Orders deeper in the book don't compete with a best-price order."""
+    if not levels:
+        return 0
+    best = levels[0]["pricePerUnit"]
+    return int(sum(l["orders"] for l in levels if abs(l["pricePerUnit"] - best) <= abs(best) * within))

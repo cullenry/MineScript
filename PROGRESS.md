@@ -4,8 +4,7 @@ Newest entry at the top. Every AI session: read this first, and append an entry 
 Each entry records the date, what changed, decisions made, and what's next.
 
 ## Open tasks / known issues
-- [ ] **Profile switched to MC 26.4, but its mods are still 1.21.8 builds.** In the Modrinth App, update Minescript to
-      `5.1-fabric-26.4` and Fabric API to a 26.4 build. Then launch once and check `minescript/system/version.txt` says 5.1.
+- [x] Profile on MC 26.4 + Minescript 5.1 + Fabric API 26.4. The game launched and `system/version.txt` = 5.1 (2026-12-14).
 - [ ] After the first 26.4 launch: re-diff `system/lib/minescript.py` against `docs/minescript-api-v5.1.md`, and test each script (MC 26.x may change entity names and behaviour).
 - [ ] `farm.py` imports `from system.lib import minescript`. Switch it to `import minescript`.
 - [ ] Existing scripts use `except KeyboardInterrupt` for cleanup, which never runs in Minescript. Migrate them to the
@@ -26,6 +25,13 @@ Each entry records the date, what changed, decisions made, and what's next.
 | test.py | scratch |
 
 ---
+
+## 2026-12-14: planner test pass + fixes
+- Ran the unit tests (26 OK) and the live commands at 1m/10m/500m with `--max-hours 4`, `--risk 1` and `--tax 5`.
+- Fixed: competition counted every order on a side. It now counts only orders within 1% of the best price (`book.near_top_orders`, crowd=10).
+- Fixed: the trend shortlist only took the top items by % return, so big bankrolls missed liquid high-value flips. It now also takes the top by coin profit.
+- After the fixes: 1m ≈ 3m/day (99% deployed), 10m ≈ 12m/day, 500m ≈ 38m/day with 159m deployed (14 order slots is the limit).
+- The user has a GPT-made "bazaar-like interface" they want to run in MC. It's not on disk yet; review it before running.
 
 ## 2026-12-14: Bazaar planner v2 (plan / grow / trend)
 - The user wanted the analyser to account for volume and demand, current and future trends, and a given bankroll (e.g. 10m), and to find the fastest *viable* growth.
