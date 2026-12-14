@@ -6,6 +6,7 @@ import os
 import queue
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -341,6 +342,31 @@ class SimTest(unittest.TestCase):
         t2.ledger = trader.Ledger(t.ledger.path)
         t2.pump()
         self.assertEqual(t2.ledger.get("ENCHANTED_COAL").lot.qty, 64)
+
+    def test_finish_cancels_buys_and_buys_nothing(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        t.finish = True
+        big = types.SimpleNamespace(opp=types.SimpleNamespace(output="ENCHANTED_COAL"), n=50)
+        t.pick_flips = lambda cap, free: [big]
+        t.purse = lambda: 20_000_000
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])
+        self.assertTrue(t.finished())
+
+    def test_fill_message_wakes_the_wait(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        t = make_trader(bz, self.tmp)
+        t.ledger.get("ENCHANTED_COAL").buy_started = 1.0
+        t.on_chat("[Bazaar] Your Buy Order for 64x Enchanted Coal was filled!")
+        self.assertTrue(t.wake)
+        t0 = time.time()
+        t.idle(90)
+        self.assertLess(time.time() - t0, 1.0)              # (sleep is stubbed in the sim)
+        self.assertFalse(t.wake)
 
 
 if __name__ == "__main__":

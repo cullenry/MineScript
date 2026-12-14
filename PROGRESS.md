@@ -86,6 +86,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   ledger save, both clicking. Added a single-instance lock (bazaar/trader.lock = pid, checked with OpenProcess)
   and a retrying ledger save. First profits: realised 111.6k by 23:19. Enchanted Brown Mushroom was a normal
   planned flip (171 @560.3, filled in 8 s, listed @733.8).
+- Added `\bzauto finish` (no buying: cancels the trader's buy orders, sells what it holds, stops with the realised
+  profit once nothing is held or open) and fill wake-ups ("Your Buy Order/Sell Offer ... was filled!" lines have §
+  codes, now stripped before matching; a fill of a tracked item ends the 90 s wait after 3-8 s).
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),

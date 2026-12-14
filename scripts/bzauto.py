@@ -3,6 +3,7 @@
 Usage (in-game chat):
   \\bzauto dry [capital]   -> full cycle, but stops at every confirm screen and never cancels: TEST THIS FIRST
   \\bzauto run <capital>   -> trade for real, never tying up more than <capital> (orders + stock it holds). e.g. \\bzauto run 1m
+  \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
   \\bzauto screen          -> dump the open menu to the same file
@@ -138,6 +139,8 @@ class Trader:
     def __init__(self, gui: bzgui.Gui, events: EventQueue, dry: bool, cap: float | None):
         from bz import data, engine, planner, trader, unlocks
         self.gui, self.events, self.dry, self.cap = gui, events, dry, cap
+        self.finish = False                # finish mode: no buying at all, only sell what it holds
+        self.wake = False                  # an order of ours filled: start the next cycle early
         self.data, self.engine, self.planner, self.T, self.U = data, engine, planner, trader, unlocks
         self.ts = trader.TraderSettings()
         self.ledger = trader.Ledger()
@@ -208,6 +211,7 @@ class Trader:
                 self.log_saved = time.time()
         out = []
         for raw in chunk.decode("utf-8", "replace").splitlines():
+            raw = bzgui.clean(raw)                   # "was filled!" lines carry § colour codes
             if "[CHAT] [Bazaar]" in raw:
                 out.append(raw.split("[CHAT] ", 1)[1])
         return out
@@ -236,6 +240,8 @@ class Trader:
             self.ledger.get(pid).buy_started = now
         elif ev.kind == "sell_setup" and pid:
             self.ledger.get(pid).listed = now
+        elif ev.kind == "filled" and pid and pid in self.ledger.items:
+            self.wake = True
         elif ev.kind == "no_coins":
             self.no_coins_until = now + 600
             say("§cNot enough coins in purse; pausing new orders for 10 min.")
@@ -385,13 +391,20 @@ class Trader:
         end = time.time() + secs
         while True:
             left = end - time.time()
+            if self.wake:                            # react to a fill within a few seconds, like a person would
+                self.wake = False
+                say("§7An order filled; checking now.", VERBOSE)
+                self.sleep(random.uniform(3, 8))
+                return
             if left <= 0:
                 return
             if not ANTI_AFK or self.gui.screen() is not None:
                 self.sleep(min(left, 1.0))
                 continue
-            self.sleep(min(left, random.uniform(15, 35)))
-            if time.time() >= end - 3:
+            nap = time.time() + min(left, random.uniform(15, 35))
+            while time.time() < nap and not self.wake:
+                self.sleep(0.25)
+            if self.wake or time.time() >= end - 3:
                 continue
             yaw, pitch = m.player_orientation()
             self.turn_to(yaw + random.choice((-1, 1)) * random.uniform(4, 14),
@@ -742,6 +755,8 @@ class Trader:
             prod = self.products.get(pid)
             f = self.T.decide_buy if o.side == "BUY" else self.T.decide_sell
             d = f(o, prod, self.tax, self.ledger, pid, self.ts)
+            if self.finish and o.side == "BUY":
+                d = self.T.Decision("cancel", "finishing: no more buying")
             if d.action == "relist" and prod and (
                     (o.side == "BUY" and prod.bid <= best_buy.get(pid, 0) + 0.05) or
                     (o.side == "SELL" and prod.ask >= best_sell.get(pid, float("inf")) - 0.05)):
@@ -779,6 +794,9 @@ class Trader:
                 continue
             if self.place_sell(pid, floor):
                 n_orders += 1
+
+        if self.finish:
+            return
 
         # 3) re-place outbid buys
         for pid, qty in rebuy:
@@ -818,6 +836,10 @@ class Trader:
                 free -= 1
             if free <= 0:
                 break
+
+    def finished(self) -> bool:
+        """Finish mode is done when the trader holds nothing and has no order left open."""
+        return not any(it.lot.qty > 0 or it.listed or it.buy_started for it in self.ledger.items.values())
 
     def pick_flips(self, capital, free_slots):
         e = self.engine
@@ -879,28 +901,29 @@ def drop_lock():
         pass
 
 
-def cmd_trade(gui, args, dry):
+def cmd_trade(gui, args, dry, finish=False):
     from bz import fmt
     cap = fmt.parse_amount(args[0]) if args else None
-    if cap is None and not dry:
+    if cap is None and not dry and not finish:
         m.echo(f"{TAG} §cGive a cap so it never trades your whole purse, e.g. §f\\bzauto run 1m")
         return
     if not take_lock():
         m.echo(f"{TAG} §cAnother \\bzauto is already running. Stop it first (END, or §f\\killjob -1§c).")
         return
     try:
-        _trade(gui, cap, dry)
+        _trade(gui, cap, dry, finish)
     finally:
         drop_lock()
 
 
-def _trade(gui, cap, dry):
+def _trade(gui, cap, dry, finish=False):
     from bz import fmt
-    mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§cLIVE"
+    mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§bFINISH (no buying; selling what it holds)" if finish else "§cLIVE"
     with EventQueue() as events:
         events.register_key_listener()
         events.register_chat_listener()
         t = Trader(gui, events, dry, cap)
+        t.finish = finish
         say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'} | {t.slots_max} slots | "
             f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
         n = 0
@@ -919,6 +942,9 @@ def _trade(gui, cap, dry):
                 say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in {CYCLE_SECONDS}s.", VERBOSE)
                 if dry:
                     say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
+                    break
+                if t.finish and t.finished():
+                    say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
                     break
                 t.idle(CYCLE_SECONDS)
         except Stop:
@@ -1018,8 +1044,10 @@ def main(args):
         cmd_screen(gui)
     elif cmd in ("run", "dry"):
         cmd_trade(gui, rest, dry=(cmd == "dry"))
+    elif cmd == "finish":
+        cmd_trade(gui, rest, dry=False, finish=True)
     else:
-        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto status§7, "
+        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, "
                f"§e\\bzauto record§7, §e\\bzauto screen")
 
 
