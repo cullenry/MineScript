@@ -2,7 +2,7 @@
 
 Usage (in-game chat):
   \\bzauto dry [capital]   -> full cycle, but stops at every confirm screen and never cancels: TEST THIS FIRST
-  \\bzauto run [capital]   -> trade for real. capital caps what it puts in (default: your purse). e.g. \\bzauto run 5m
+  \\bzauto run <capital>   -> trade for real, never tying up more than <capital> (orders + stock it holds). e.g. \\bzauto run 1m
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
   \\bzauto screen          -> dump the open menu to the same file
@@ -139,6 +139,9 @@ class Trader:
         self.no_coins_until = 0.0
         self.warned = set()
         self.log_pos = None
+        self.spent_cycle = 0.0
+        self.last_orders = []
+        self.cancelled = set()
         self.me = m.player_name() if hasattr(m, "player_name") else ""
         self.read_game_log()
 
@@ -374,6 +377,9 @@ class Trader:
         prod = self.products.get(pid)
         if prod and prod.ask and self.T.flip_margin(seen, prod.ask - 0.1, self.tax) < self.ts.min_margin:
             return self.fail(f"{name} margin gone at {seen:,.1f}; skipped", s)
+        if self.cap and self.committed(self.last_orders, self.cancelled) + qty * seen > self.cap * 1.001:
+            return self.fail(f"{qty:,} {name} @ {seen:,.1f} would go over your cap; skipped", s)
+        self.spent_cycle += qty * seen
         if self.dry:
             say(f"§7DRY: would buy §f{qty:,} {name} §7@ {seen:,.1f}")
             self.leave()
@@ -492,7 +498,16 @@ class Trader:
         return counts
 
     # ---------------- the cycle
+    def committed(self, orders, cancelled=()):
+        """Coins tied up by the trader: its open buy orders + stock it holds or has listed (at cost) +
+        buys placed this cycle (not in the `orders` snapshot yet). The cap applies to this total."""
+        open_buys = sum(o.remaining * o.price for o in orders
+                        if o.side == "BUY" and o.slot not in cancelled and self.is_ours(o))
+        held = sum(it.lot.qty * it.lot.cost for it in self.ledger.items.values())
+        return open_buys + held + self.spent_cycle
+
     def cycle(self):
+        self.spent_cycle = 0.0
         self.refresh_market()
         s = self.open_manage()
         if not s:
@@ -501,6 +516,7 @@ class Trader:
         if not s:
             return
         orders = self.T.parse_orders(s.slots)
+        self.last_orders = orders
         log("ORDERS " + "; ".join(f"{o.side} {o.name} {o.filled}/{o.amount} @{o.price}" for o in orders))
 
         # reconcile: tracked orders that are no longer listed are finished
@@ -515,6 +531,7 @@ class Trader:
 
         # 1) manage our open orders
         rebuy = []
+        cancelled = self.cancelled = set()
         n_orders = len(orders)
         for o in orders:
             if not self.is_ours(o):
@@ -527,6 +544,7 @@ class Trader:
             if d.action in ("cancel", "relist"):
                 if self.cancel(o):
                     n_orders -= 1
+                    cancelled.add(o.slot)
                     self.ledger.note_relist(pid)
                     if d.action == "relist" and o.side == "BUY" and o.remaining:
                         rebuy.append((pid, o.remaining))
@@ -559,7 +577,9 @@ class Trader:
         # 3) re-place outbid buys
         for pid, qty in rebuy:
             prod = self.products.get(pid)
-            if n_orders < self.slots_max and prod and prod.bid:
+            if self.cap and self.committed(orders, cancelled) + qty * (prod.bid + 0.1) > self.cap:
+                qty = int((self.cap - self.committed(orders, cancelled)) / (prod.bid + 0.1))
+            if qty >= 1 and n_orders < self.slots_max and prod and prod.bid:
                 if self.place_buy(pid, qty, prod.bid + 0.1):
                     n_orders += 1
 
@@ -568,8 +588,10 @@ class Trader:
         if free <= 0 or time.time() < self.no_coins_until:
             return
         purse = self.purse()
-        committed = sum(o.remaining * o.price for o in orders if o.side == "BUY" and self.is_ours(o))
+        committed = self.committed(orders, cancelled)
         budget = (self.cap - committed) if self.cap else float("inf")
+        if self.cap:
+            say(f"§7In use: §f{committed:,.0f}§7 of your §f{self.cap:,.0f}§7 cap", VERBOSE)
         if purse is not None:
             budget = min(budget, purse - self.ts.reserve_coins)
         if budget == float("inf"):
@@ -578,10 +600,15 @@ class Trader:
         if budget < 50_000:
             log(f"budget {budget:,.0f} too small for new orders")
             return
+        start_spent = self.spent_cycle
         for p in self.pick_flips(budget, free)[: self.ts.max_new_per_cycle]:
             pid = p.opp.output
             prod = self.products[pid]
-            if self.place_buy(pid, p.n, prod.bid + 0.1):
+            left = budget - (self.spent_cycle - start_spent)
+            n = min(p.n, int(left / ((prod.bid + 0.1) * (1 + self.ts.price_tolerance))))
+            if n < 1:
+                break
+            if self.place_buy(pid, n, prod.bid + 0.1):
                 free -= 1
             if free <= 0:
                 break
@@ -605,6 +632,9 @@ class Trader:
 def cmd_trade(gui, args, dry):
     from bz import fmt
     cap = fmt.parse_amount(args[0]) if args else None
+    if cap is None and not dry:
+        m.echo(f"{TAG} §cGive a cap so it never trades your whole purse, e.g. §f\\bzauto run 1m")
+        return
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§cLIVE"
     with EventQueue() as events:
         events.register_key_listener()

@@ -270,6 +270,28 @@ class SimTest(unittest.TestCase):
         self.assertFalse(t.place_buy("ENCHANTED_COAL", 64, 100.1))
         self.assertEqual(bz.orders, [])
 
+    def test_cap_counts_held_stock(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.cap = 100_000
+        t.ledger.bought("ENCHANTED_COAL", 900, 100.0)        # 90k of stock already held
+        self.assertFalse(t.place_buy("ENCHANTED_COAL", 200, 100.1))   # 20k more would break the 100k cap
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", 90, 100.1))     # 9k fits
+        self.assertEqual([o["amount"] for o in bz.orders], [90])
+
+    def test_new_orders_shrink_to_fit_cap(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.cap = 50_000
+        big = types.SimpleNamespace(opp=types.SimpleNamespace(output="ENCHANTED_COAL"), n=5000)
+        t.pick_flips = lambda cap, free: [big]
+        t.purse = lambda: 20_000_000
+        t.cycle()
+        self.assertEqual(len(bz.orders), 1)
+        self.assertLessEqual(bz.orders[0]["amount"] * bz.orders[0]["price"], 50_000)
+
     def test_does_not_touch_foreign_orders(self):
         bz = FakeBazaar(bid=100.0, ask=110.0)
         self.exec.side_effect = bz.execute
