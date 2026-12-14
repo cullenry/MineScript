@@ -73,7 +73,7 @@ class Stop(Exception):
 
 
 def log(msg: str) -> None:
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
+    with open(LOG_FILE, "a", encoding="utf-8", errors="replace") as f:
         f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
 
 
@@ -581,7 +581,7 @@ def cmd_status():
 
 
 def cmd_record(gui):
-    with open(RECORD_FILE, "a", encoding="utf-8") as f:
+    with open(RECORD_FILE, "a", encoding="utf-8", errors="replace") as f:
         def write(text):
             f.write(text + "\n")
             f.flush()
@@ -602,7 +602,7 @@ def cmd_record(gui):
                             if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
                                 raise Stop()
                             if ev.type == EventType.CHAT:
-                                write(f"{time.strftime('%H:%M:%S')} CHAT {ev.message}")
+                                write(f"{time.strftime('%H:%M:%S')} CHAT {bzgui.fix_text(ev.message)}")
                     except queue.Empty:
                         pass
                     if gui.key_down(STOP_KEY):
@@ -636,7 +636,7 @@ def cmd_record(gui):
 
 def cmd_screen(gui):
     text = describe(gui.screen())
-    with open(RECORD_FILE, "a", encoding="utf-8") as f:
+    with open(RECORD_FILE, "a", encoding="utf-8", errors="replace") as f:
         f.write(f"\n{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
     print(text)
 

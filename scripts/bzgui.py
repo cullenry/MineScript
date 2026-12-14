@@ -122,8 +122,16 @@ def close():
 _COLOR = re.compile(r"§.")
 
 
+def fix_text(text: str) -> str:
+    """Java hands over UTF-16: emoji arrive as surrogate pairs (or lone halves). Rejoin pairs, replace strays."""
+    try:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError:
+        return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def clean(text: str) -> str:
-    return _COLOR.sub("", text or "").strip()
+    return _COLOR.sub("", fix_text(text or "")).strip()
 
 
 @dataclass
