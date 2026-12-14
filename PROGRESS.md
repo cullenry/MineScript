@@ -72,6 +72,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   read; an order must be missing 2 cycles in a row before it counts as finished; never "outbid" our own order.
 - Misclicks: a player in front of the NPC opened "Ayzen6's Profile". open_bazaar now closes any non-Bazaar menu
   and retries (6 tries), aims at other spots of the NPC (head/left/right) and waits if a player is in the way.
+- 23:13 user stopped with \killjob -1 (END didn't register, unknown why). Ledger repaired: game_log pos seeded to the
+  23:04:3x run so the next start replays its claims (Ench Redstone 742, Ench Pork 118 (21 listed), Flaming Spider
+  Shard 7, Voracious Spider Shard 5). First sell offer worked (21 Ench Pork @1,328.2). Claim loop now re-reads the
+  list before each click (it shifts when an order finishes).
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),
