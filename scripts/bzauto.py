@@ -475,6 +475,9 @@ class Trader:
 
     def refresh_market(self):
         self.products, _ = self.data.load_bazaar(refresh=True)
+        for pid in self.products:      # shards aren't in the items API; in-game they're "<Name> Shard"
+            if pid.startswith("SHARD_") and (pid not in self.names or self.names.get(pid).startswith("Shard ")):
+                self.names[pid] = pid[6:].replace("_", " ").title() + " Shard"
         self.name_idx = self.T.name_index(self.names, self.products)
         base = 1.25 - 0.125 * self.flipper
         mayor = self.data.load_mayor()
