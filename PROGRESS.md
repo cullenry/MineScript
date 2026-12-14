@@ -31,7 +31,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   then collections (co-op total counts vs tier thresholds, max with unlocked_coll_tiers), skills (for "Requires: Enchanting N"),
   slayers (XP thresholds + claimed_levels), and Mage/Barbarian rep. Rewrites unlocks.json. The key goes in bazaar/hypixel_key.txt (git-ignored) or env HYPIXEL_API_KEY.
 - The user's player is r1zzyd1zzy, profile Kiwi (SkyBlock lvl 89). SkyCrypt pages are Cloudflare-blocked for scripts.
-- WAITING ON: the user's API key, then run the import and re-check `unlocks` / `plan`. Name matching: 91/102 requirement names match API
+- DONE 21:20: imported Kiwi. Skills matched SkyCrypt; slayers Zombie 7, Spider 6, Wolf 7, Enderman 7; 1949 recipes craftable, 810 locked.
+  50m plan ≈ 24m/day (Null Ovoid, Revenant Viscera top). Best missing unlocks: Pufferfish VII, Sand VII, Fig Log VI, Lotus VI.
+  The key is in bazaar/hypixel_key.txt (git-ignored). Dev keys expire, so if the import gets a 403, ask the user for a new key. Name matching: 91/102 requirement names match API
   collection names; dungeon boss collections (Bonzo, Livid...) aren't imported.
 
 ## 2026-12-14: craft requirements (unlocks)
