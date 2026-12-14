@@ -44,10 +44,20 @@ def tax_and_mayor(data, base_pct=1.25):
     return base_pct * mult / 100, label
 
 
+def short_steps(p, names, fmt) -> str:
+    """One compact line: BUY ... -> craft N -> SELL ...  (§b = queued order, §d = instant)."""
+    o = p.opp
+    buy = "§bOrder" if o.buy == "order" else "§dInsta-buy"
+    legs = " + ".join(f"§f{p.n * q:,} {names.get(i)} §7@{fmt.fmt_price(p.buy_prices[i])}" for i, q in o.inputs)
+    sell = "§bOffer" if o.sell == "offer" else "§dInsta-sell"
+    craft = f" §7-> craft {p.n:,}" if o.kind == "craft" else ""
+    return f"{buy} {legs}{craft} §7-> {sell} §f{p.units_out:,} §7@{fmt.fmt_price(p.sell_price)}"
+
+
 def cmd_plan(args, libs):
     cli, data, engine, fmt, history, planner, scan = libs
     capital = fmt.parse_amount(args[0]) if args else 10e6
-    say(f"{TAG} §7Planning for §f{fmt.fmt(capital)}§7... (checks price history, ~5-10s)")
+    say(f"{TAG} §7Planning for §f{fmt.fmt(capital)}§7... (~5-10s)")
     tax, tax_label = tax_and_mayor(data)
     products, _ = data.load_bazaar()
     names, npc = data.load_items()
@@ -62,14 +72,14 @@ def cmd_plan(args, libs):
     plan.sort(key=lambda p: p.daily_profit(s), reverse=True)
     daily = sum(p.daily_profit(s) for p in plan)
     used = sum(p.cost for p in plan)
-    say(f"{TAG} §fPlan for §e{fmt.fmt(capital)} §7(tax {tax_label}) §f-> expected §a{fmt.fmt(daily)}/day "
-        f"§7({daily / capital:.0%}), {fmt.fmt(used)} deployed, {sum(p.slots for p in plan)}/{s.slots} order slots")
+    say(f"{TAG} §e{fmt.fmt(capital)}§7: §a~{fmt.fmt(daily)}/day §7({daily / capital:.0%}) | "
+        f"{fmt.fmt(used)} used | {sum(p.slots for p in plan)}/{s.slots} slots | tax {tax_label}")
     for i, p in enumerate(plan[:TOP], 1):
-        flags = f" §8[{' '.join(p.flags)}]" if p.flags else ""
-        say(f"§e{i}. §f{p.name} §7{p.opp.route} §8| §7cost §f{fmt.fmt(p.cost)} §8| §a+{fmt.fmt(p.score)} "
-            f"§7({p.roi:.0%}) in {fmt.fmt_hours(p.hours)} §8| §a{fmt.fmt(p.daily_profit(s))}/day{flags}")
-        say(f"   §7{cli.describe(p, names)}")
-    say("§8Estimates are optimistic ceilings. Hypixel prices, 7d trends via Coflnet. Re-run before trading.")
+        flags = f" §8{' '.join(f.lower() for f in p.flags)}" if p.flags else ""
+        say(f"§e{i}. §f{p.name} §a+{fmt.fmt(p.daily_profit(s))}/day §7| {fmt.fmt(p.cost)} in, "
+            f"§a+{p.roi:.0%}§7 per {fmt.fmt_hours(p.hours)}{flags}")
+        say(f"   §7{short_steps(p, names, fmt)}")
+    say("§8§bOrder§8/§bOffer§8 = queue at best price, §dInsta§8 = instant. Optimistic estimates; re-run before trading.")
 
 
 def cmd_item(args, libs):

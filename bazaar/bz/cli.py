@@ -60,7 +60,7 @@ def describe(p, names) -> str:
     o, n = p.opp, p.n
     if o.kind == "flip":
         return (f"buy order {n:,}x @ {fmt_price(p.buy_prices[o.output])}  ->  "
-                f"sell offer @ {fmt_price(p.sell_price)}")
+                f"sell offer {p.units_out:,}x @ {fmt_price(p.sell_price)}")
     verb = "buy order" if o.buy == "order" else "instant-buy"
     legs = ", ".join(f"{n * q:,}x {names.get(i)} @ {fmt_price(p.buy_prices[i])}" for i, q in o.inputs)
     sell = "sell offer" if o.sell == "offer" else "instant-sell"
