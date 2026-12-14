@@ -55,6 +55,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   ("Taurus Shard"). Still untested live: claiming (lore wording unknown), the sell-offer screens, cancel/relist. Next: `\bzauto run 1m` with >=1m in purse.
 - The user has 20m in purse but wants at most 1m traded. The cap now covers open buys + held/listed stock (at cost) + this cycle's buys;
   orders shrink to fit and the confirm step refuses anything over the cap. `\bzauto run` without an amount refuses to start. 51 tests pass.
+- User: the camera snapped down and the Bazaar kept closing and reopening. Cause: the 'Bazaar' tag stand is at foot level (I aimed 0.8 below it),
+  and leave() closed the menu when the home screen was still loading (no Search button yet). Now: leave() waits for home or a Go Back and doesn't close;
+  the NPC is the player entity under the tag; smooth_look() eases the turn with a curved path and fading tremor (no player_look_at);
+  it skips turning if already looking at the NPC. Not yet tested in-game.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),

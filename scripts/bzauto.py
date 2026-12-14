@@ -18,6 +18,7 @@ Every confirm screen is checked against the API price before clicking. Log: baza
 Buy orders are paid from your PURSE (not the bank), so withdraw what you want it to trade with.
 Without a Booster Cookie /bz doesn't work: stand next to the Bazaar NPC in the Hub.
 """
+import math
 import os
 import queue
 import random
@@ -247,23 +248,67 @@ class Trader:
         return find(s, "search") is not None and find(s, "manage_orders") is not None
 
     def leave(self):
-        """Back to the Bazaar home screen via 'Go Back' buttons. Closing the menu would mean clicking the NPC again."""
-        for _ in range(8):
-            s = self.gui.screen()
-            if s is None:       # Hypixel closes the old menu for a moment while it opens the next one
-                s = self.gui.wait_for(lambda x: x is not None, 2.0)
-            if s is None or self.is_home(s):
+        """Back to the Bazaar home screen via 'Go Back' buttons, waiting out Hypixel's loading moments.
+        It closes the menu only when truly stuck, because reopening means turning to the NPC again."""
+        for _ in range(10):
+            s = self.gui.wait_for(lambda x: x is not None and (self.is_home(x) or self._back_btn(x) is not None), 3.0)
+            if s is None:
+                s = self.gui.screen()
+                log(f"leave: stuck on {s.title if s else 'no screen'!r}")
+                break
+            if self.is_home(s):
                 return s
-            if s.kind != "container":
-                break
-            backs = [sl for sl in s.slots if sl.name.lower() == "go back"]
-            back = next((sl for sl in backs if any("bazaar" in l.lower() for l in sl.lore)), None) or \
-                (backs[0] if backs else None)
-            if not back:
-                break
-            self.click(back)
-        self.close()
+            self.click(self._back_btn(s))
+        if self.gui.screen() is not None:
+            self.close()
         return None
+
+    @staticmethod
+    def _back_btn(s):
+        if s is None or s.kind != "container":
+            return None
+        backs = [sl for sl in s.slots if sl.name.lower() == "go back"]
+        return next((sl for sl in backs if any("bazaar" in l.lower() for l in sl.lore)), None) or \
+            (backs[0] if backs else None)
+
+    # ---------------- NPC (only when the Bazaar isn't open at all)
+    def find_npc(self):
+        """The Bazaar NPC body: Hypixel NPCs are player entities standing under a 'Bazaar' name-tag armor stand."""
+        tags = [e for e in m.entities(max_distance=8, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
+        if not tags:
+            return None, None
+        tx, ty, tz = tags[0].position
+        me = m.player_name()
+        bodies = [e for e in m.players(max_distance=8, sort="nearest")
+                  if e.name != me and abs(e.position[0] - tx) < 1.2 and abs(e.position[2] - tz) < 1.2]
+        return tags[0], (bodies[0] if bodies else None)
+
+    def smooth_look(self, x, y, z):
+        """Turn the camera to (x, y, z) like a hand on a mouse: eased start/stop, a slightly curved path,
+        small tremor that fades out, speed depending on how far it has to turn. No snapping."""
+        px, py, pz = m.player().position
+        dx, dy, dz = x - px, y - (py + 1.62), z - pz
+        yaw1 = -math.degrees(math.atan2(dx, dz))
+        pitch1 = -math.degrees(math.atan2(dy, math.hypot(dx, dz)))
+        yaw0, pitch0 = m.player_orientation()
+        dyaw = (yaw1 - yaw0 + 180) % 360 - 180
+        dpitch = pitch1 - pitch0
+        dist = math.hypot(dyaw, dpitch)
+        if dist < 2:
+            return
+        dur = min(1.1, 0.22 + dist / 220 + random.uniform(0.0, 0.15))
+        steps = max(10, int(dur * 60))
+        bend = random.uniform(-0.12, 0.12) * dist        # sideways bow of the path, in degrees
+        for i in range(1, steps + 1):
+            t = i / steps
+            e = t * t * (3 - 2 * t)                       # ease in/out
+            arc = math.sin(math.pi * t) * bend
+            shake = (1 - t) * 0.25
+            yaw = yaw0 + dyaw * e + arc * (dpitch / dist) + random.uniform(-shake, shake)
+            pitch = pitch0 + dpitch * (e ** 1.1) - arc * (dyaw / dist) + random.uniform(-shake, shake)
+            m.player_set_orientation(yaw, max(-90.0, min(90.0, pitch)))
+            time.sleep(dur / steps)
+        self.pump()
 
     def open_bazaar(self):
         s = self.gui.screen() or self.gui.wait_for(lambda x: x is not None, 1.5)
@@ -271,26 +316,27 @@ class Trader:
             s = self.leave()
         if self.is_home(s):
             return s
+        log(f"open_bazaar: not in the Bazaar (screen {s.title if s else None!r}); reopening")
         for attempt in range(3):
             if self.use_cmd:
                 m.execute("/bz")
             else:
-                npc = [e for e in m.entities(max_distance=6, sort="nearest") if "bazaar" in bzgui.clean(e.name).lower()]
-                if not npc:
-                    say("§cNo Booster Cookie and no Bazaar NPC within 6 blocks. Stand next to the Bazaar NPC.")
+                tag, body = self.find_npc()
+                if not tag:
+                    say("§cNo Booster Cookie and no Bazaar NPC within 8 blocks. Stand next to the Bazaar NPC.")
                     raise Stop()
-                x, y, z = npc[0].position
-                me = m.player().position
-                log("NPC candidates: " + "; ".join(
-                    f"{bzgui.clean(e.name)!r} {e.type} at {tuple(round(v, 1) for v in e.position)}" for e in npc[:5])
-                    + f" | me at {tuple(round(v, 1) for v in me)}")
-                m.player_look_at(x, y - 0.8, z)        # name tag floats above the NPC body
-                self.sleep(0.3)
-                tgt = m.player_get_targeted_entity(6)
-                log(f"NPC attempt {attempt + 1}: looking at {bzgui.clean(tgt.name) + ' ' + tgt.type if tgt else 'nothing'}")
-                self.sleep(0.4)
+                tgt = m.player_get_targeted_entity(4)
+                on_npc = tgt is not None and body is not None and tgt.name == body.name
+                if not on_npc:
+                    bx, by, bz = body.position if body else tag.position
+                    self.smooth_look(bx + random.uniform(-0.15, 0.15), by + random.uniform(1.0, 1.5),
+                                     bz + random.uniform(-0.15, 0.15))
+                    self.sleep(random.uniform(0.1, 0.25))
+                tgt = m.player_get_targeted_entity(4)
+                log(f"NPC attempt {attempt + 1}: body {body.name if body else None!r}, "
+                    f"looking at {bzgui.clean(tgt.name) + ' ' + tgt.type if tgt else 'nothing'}")
                 m.player_press_use(True)
-                self.sleep(0.15)
+                self.sleep(random.uniform(0.06, 0.12))
                 m.player_press_use(False)
             s = self.wait(self.is_home, 4)
             if s:

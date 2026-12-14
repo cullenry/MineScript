@@ -20,6 +20,7 @@ fake_m.echo = lambda *a: None
 fake_m.get_scoreboard = lambda: types.SimpleNamespace(entries=[types.SimpleNamespace(display_name="Purse: 1,000,000", name="")])
 fake_m.player_press_use = lambda on: None
 fake_m.player_name = lambda: "me"
+fake_m.players = lambda **kw: []
 fake_m.entities = lambda **kw: []
 fake_m.player_look_at = lambda *a: None
 
