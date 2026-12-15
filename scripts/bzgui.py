@@ -47,6 +47,11 @@ def item_desc(stack):
       sid = ""
   return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines)
 
+def mouse_pos():
+  mc = Minecraft.getInstance()
+  w = mc.getWindow()
+  return str(mc.mouseHandler.getScaledXPos(w)) + FS + str(mc.mouseHandler.getScaledYPos(w))
+
 def screen_info():
   mc = Minecraft.getInstance()
   s = mc.gui.screen()
@@ -193,8 +198,17 @@ class Gui:
         self._fill_sign = self._script.get("fill_sign")
         self._close = self._script.get("close")
         self._key_down = self._script.get("key_down")
+        self._mouse_pos = self._script.get("mouse_pos")
 
     # ---- reading
+    def mouse_pos(self):
+        """Where the mouse is (it keeps changing while you move it, even when the game has grabbed the cursor)."""
+        try:
+            x, y = str(self._mouse_pos()).split(FS)
+            return float(x), float(y)
+        except Exception:
+            return None
+
     def screen(self) -> Screen | None:
         raw = str(self._screen_info() or "")
         if not raw:

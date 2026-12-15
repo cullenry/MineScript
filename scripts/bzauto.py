@@ -73,6 +73,8 @@ WATCH_TELEPORT = 2.5        # blocks moved between two checks (~0.25 s) = telepo
 WATCH_DRIFT = 4.0           # blocks away from where the run started
 WATCH_LOOK = 15.0           # degrees the camera turned that the trader didn't turn
 ALERT_SECONDS = 60          # how long the alarm sounds (END silences it)
+USER_QUIET = 30             # you pressed a key / moved the mouse: the trader pauses (no alarm) and carries on
+                            # once you've left the game alone this many seconds
 STAFF_TAG = r"\[(ADMIN|MOD|HELPER|JR HELPER|GM|OWNER|STAFF)\]"
 ALERT_WORDS = r"\bmacro|\bbot\b|are you (there|afk|ok|here)|respond|you are afk|\blimbo\b|\bafk\b"             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
@@ -115,6 +117,10 @@ def human(lo, hi):
 
 class Stop(Exception):
     pass
+
+
+class UserActive(Exception):
+    """You're using the game: pause quietly (not an alarm)."""
 
 
 class Interrupt(Stop):
@@ -213,6 +219,9 @@ class Trader:
         self.anchor = self.last_pos = self.expect_rot = None
         self.hotbar = None
         self.last_hotbar = 0.0
+        self.user_at = 0.0                 # last time YOU pressed a key / clicked / moved the mouse
+        self.pausing = False
+        self.mouse = None
         self.last_watch = 0.0
         self.idling = False
         self.watch()                       # remember where we stand and look
@@ -226,6 +235,8 @@ class Trader:
                 ev = self.events.get(block=False)
                 if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
                     raise Stop()
+                if ev.type == EventType.KEY and ev.action == 1 or ev.type == EventType.MOUSE:
+                    self.user_seen("key" if ev.type == EventType.KEY else "mouse button")
                 if ev.type == EventType.CHAT:
                     self.route_chat(bzgui.clean(ev.message))
         except queue.Empty:
@@ -239,6 +250,32 @@ class Trader:
             self.route_chat(line)
         self.watch()
 
+    def user_seen(self, what):
+        """Real keyboard/mouse input on this PC. The trader's own clicks and turns don't produce any."""
+        self.user_at = time.time()
+        if not self.pausing:
+            log(f"user input ({what}): pausing")
+            raise UserActive()
+
+    def user_recent(self, secs=5.0):
+        return time.time() - self.user_at < secs
+
+    def wait_until_quiet(self):
+        """You're using the game. Wait (END still stops; DMs/staff/teleports still alarm) until you've left it alone
+        for USER_QUIET seconds, then forget where things were so your changes don't set off the watchdog."""
+        say(f"§7You're using the game; trader paused. It carries on {USER_QUIET}s after you stop.")
+        self.pausing = True
+        try:
+            while time.time() - self.user_at < USER_QUIET:
+                self.sleep(0.5)
+        finally:
+            self.pausing = False
+        self.anchor = self.expect_rot = self.hotbar = None
+        self.mouse = None
+        self.last_watch = 0.0
+        self.watch()
+        say("§7Carrying on.")
+
     def route_chat(self, text):
         if text.startswith("[Bazaar]"):
             self.on_chat(text)
@@ -250,6 +287,8 @@ class Trader:
         together with macro/bot/AFK/'are you there'. (Hypixel's periodic Watchdog announcements are ignored.)"""
         if "WATCHDOG ANNOUNCEMENT" in text.upper() or "[WATCHDOG]" in text.upper():
             return
+        if self.me and re.match(rf"^(\[[^\]]+\] )*{re.escape(self.me)}: ", text, re.I):
+            return                              # your own chat message
         low = text.lower()
         named = bool(self.me) and re.search(rf"(?<![A-Za-z0-9_]){re.escape(self.me)}(?![A-Za-z0-9_])", text, re.I)
         is_player_line = re.match(r"^(\[[^\]]+\] )*[A-Za-z0-9_]{3,16}: ", text) is not None
@@ -265,11 +304,20 @@ class Trader:
         if not WATCHDOG or time.time() - self.last_watch < 0.25:
             return
         self.last_watch = time.time()
+        mp = self.gui.mouse_pos() if hasattr(self.gui, "mouse_pos") else None
+        if mp is not None:
+            if self.mouse is not None and math.dist(mp, self.mouse) > 0.5:
+                self.mouse = mp
+                self.user_seen("mouse moved")
+            self.mouse = mp
         try:
             pos = tuple(m.player().position)
             rot = tuple(m.player_orientation())
         except Exception:
             return                          # API unavailable (tests) or a loading screen: check next time
+        if self.user_recent():                  # you're playing: whatever moved, you moved it
+            self.anchor, self.last_pos, self.expect_rot, self.hotbar = pos, pos, rot, None
+            return
         if self.anchor is None:
             self.anchor, self.last_pos, self.expect_rot = pos, pos, rot
             return
@@ -531,7 +579,8 @@ class Trader:
             scr = self.gui.screen()
             if scr is None:
                 base = None                          # menu closed (by the server or you): fine
-            elif WATCHDOG and scr.title != base and not any(k in scr.cls for k in ("ChatScreen", "PauseScreen")):
+            elif WATCHDOG and scr.title != base and not self.user_recent() and \
+                    not any(k in scr.cls for k in ("ChatScreen", "PauseScreen")):
                 # the trader opens nothing while it waits, so a NEW menu appearing now was opened by someone else
                 raise Interrupt(f"a menu opened while waiting: {scr.title or scr.cls}")
             if not ANTI_AFK or scr is not None:
@@ -1082,6 +1131,7 @@ def _trade(gui, cap, dry, finish=False, compound=True):
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§bFINISH (no buying; selling what it holds)" if finish else "§cLIVE"
     with EventQueue() as events:
         events.register_key_listener()
+        events.register_mouse_listener()
         events.register_chat_listener()
         t = Trader(gui, events, dry, cap)
         t.finish = finish
@@ -1097,6 +1147,9 @@ def _trade(gui, cap, dry, finish=False, compound=True):
                 log(f"===== cycle {n} =====")
                 try:
                     t.cycle()
+                except UserActive:
+                    t.wait_until_quiet()
+                    continue
                 except Stop:
                     raise
                 except Exception as e:
@@ -1113,10 +1166,16 @@ def _trade(gui, cap, dry, finish=False, compound=True):
                 if next_break and time.time() > next_break and not t.finish:
                     mins = random.uniform(*BREAK_LENGTH_MIN)
                     say(f"§7Short break, ~{mins:.0f} min (orders keep filling).")
-                    t.idle(mins * 60, wakeable=False)
+                    try:
+                        t.idle(mins * 60, wakeable=False)
+                    except UserActive:
+                        t.wait_until_quiet()
                     next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
                     continue
-                t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
+                try:
+                    t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
+                except UserActive:
+                    t.wait_until_quiet()
         except Interrupt as e:
             interrupted = e.reason
         except Stop:

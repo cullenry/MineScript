@@ -38,6 +38,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Watchdog vs the user's own input: key presses + mouse buttons (EventQueue, incl. register_mouse_listener) and
+  mouse movement (MouseHandler.getScaledX/YPos polled in watch) count as YOU. Then: no alarm; the trader raises
+  UserActive, says it's paused, waits until USER_QUIET=30 s with no input, re-baselines position/camera/hotbar
+  and carries on. Your own chat lines are ignored by the chat check. DMs/staff/teleports without input still alarm.
 - 12:23 watchdog FALSE ALARM: "a menu opened while waiting: Bazaar > Oddities" = the trader's own Bazaar, which it
   leaves open between cycles. idle() now only alarms on a menu different from the one open when the wait began.
   Run 12:12-12:23: 7 cycles, 0 errors, realised 5.16m -> 5.56m; since 11:22: 2.19m -> 5.56m (+3.37m in ~1 h).

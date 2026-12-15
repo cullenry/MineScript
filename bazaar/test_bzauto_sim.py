@@ -42,6 +42,9 @@ class FakeEQ:
     def register_chat_listener(self):
         pass
 
+    def register_mouse_listener(self):
+        pass
+
     def get(self, block=True):
         return self.q.get(block=False)
 
@@ -430,6 +433,21 @@ class SimTest(unittest.TestCase):
         with self.assertRaises(bzauto.Interrupt):
             t.idle(5)
         bz.screen = orig
+
+    def test_your_own_input_pauses_instead_of_alarming(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        with self.assertRaises(bzauto.UserActive):
+            t.user_seen("key")
+        state = {"pos": (0.0, 70.0, 0.0), "rot": (90.0, 10.0)}
+        with mock.patch.object(bzauto.m, "player", create=True,
+                               new=lambda: types.SimpleNamespace(position=state["pos"])), \
+                mock.patch.object(bzauto.m, "player_orientation", create=True, new=lambda: state["rot"]):
+            t.anchor, t.last_watch = None, 0
+            t.watch()
+            state["rot"] = (150.0, 10.0)                       # you turned the camera yourself
+            t.last_watch = 0
+            t.watch()                                          # no alarm: you just used the mouse
+            t.route_chat("[VIP] me: brb afk")                  # your own chat line: no alarm
 
 
 if __name__ == "__main__":
