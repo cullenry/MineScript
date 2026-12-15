@@ -78,6 +78,7 @@ class FakeBazaar:
         self.slow_craft = False       # /craft shows an empty menu first
         self.storage = {}             # ESSENCE_* pid -> amount (claimed essence never enters the inventory)
         self.cooldown = False         # "Placing orders is on cooldown!" on confirm screens
+        self.flips = []               # (name, qty, price) of every Flip Order done
         self.screen_ = None
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
@@ -127,6 +128,8 @@ class FakeBazaar:
             lore = [f"Order amount: {o['amount']}x", f"Filled: {o['filled']}/{o['amount']}",
                     f"Price per unit: {o['price']:,.1f} coins"]
             if o["filled"] > o["claimed"]:
+                if o["side"] == "BUY" and o["filled"] >= o["amount"]:
+                    lore.append("Right-click for options!")
                 lore.append("Click to claim!")
             slots.append(S(10 + i, f"{o['side']} {o.get('name', self.NAME)}", 1, "", lore + ["", "By: [VIP] me"]))
         slots.append(S(30, "Go Back", 1, "", ["To Bazaar"]))
@@ -190,6 +193,18 @@ class FakeBazaar:
         if kind in ("buy_price", "sell_price"):          # Custom Price
             self.pending["price"] = round(float(text), 1)
             self.screen_ = (self.buy_confirm if kind == "buy_price" else self.sell_confirm)()
+        if kind == "flip":                               # Flip Order: no confirm screen, straight back to the list
+            o = self.pending.pop("opt")
+            qty = o["filled"] - o["claimed"]
+            self.orders.remove(o)
+            name = o.get("name", self.NAME)
+            price = round(float(text), 1)
+            self.orders.append({"side": "SELL", "name": name, "amount": qty, "filled": 0, "claimed": 0,
+                                "price": price})
+            self.flips.append((name, qty, price))
+            self.chat.append(f"[Bazaar] Order Flipped! {qty}x {name} for {qty * (price - o['price']):,.1f} coins "
+                             f"of total expected profit.")
+            self.screen_ = self.manage()
         if kind == "amount":
             self.pending["amount"] = int(text)
             cur = self.prods[self.cur]
@@ -273,7 +288,16 @@ class FakeBazaar:
             o = self.orders[idx - 10]
             oname = o.get("name", self.NAME)
             new = o["filled"] - o["claimed"]
-            if new > 0:
+            if button == 1 and o["side"] == "BUY":       # right-click: Order options with Flip Order
+                ok = o["filled"] >= o["amount"]
+                self.screen_ = bzgui.Screen("container", "x", "Order options", 9, [
+                    S(11, "Cancel Order", 1, "", ["Cannot cancel order while there are", "goods to claim!"] if new
+                      else ["You will be refunded"]),
+                    S(15, "Flip Order", 1, "", ["Directly create a new sell offer for", f"{new}x products.", "",
+                      f"Current unit price: {o['price']:,.1f} coins", "Top Offers:",
+                      "Click to pick new price!" if ok else "This order can't be flipped until it is filled!"])])
+                self.pending["opt"] = o
+            elif new > 0:
                 o["claimed"] = o["filled"]
                 if o["side"] == "BUY":
                     if self.pid(oname).startswith("ESSENCE_"):
@@ -291,11 +315,72 @@ class FakeBazaar:
             else:
                 self.screen_ = bzgui.Screen("container", "x", "Order options", 9, [S(13, "Cancel Order", 1, "")])
                 self.pending["opt"] = o
+        elif name == "Flip Order":
+            if any("pick new price" in l for sl in s.slots if sl.name == "Flip Order" for l in sl.lore):
+                self.pending["sign"] = "flip"
+                self.screen_ = bzgui.Screen("sign", "x", "")
         elif name == "Cancel Order":
             o = self.pending.pop("opt")
             self.orders.remove(o)
             self.chat.append("[Bazaar] Cancelled! Refunded 100 coins from cancelling Buy Order!")
             self.screen_ = self.manage()
+
+
+class FlipOrderTest(unittest.TestCase):
+    """A filled flip buy -> right-click -> Flip Order -> price sign (recorded 2026-12-15 15:07)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        self.addCleanup(self.m.stop)
+        self.bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = self.bz.execute
+        self.t = make_trader(self.bz, self.tmp)
+
+    def filled_buy(self, n=64, price=100.1):
+        t, bz = self.t, self.bz
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", n, price))
+        flush(t, bz)
+        bz.orders[0]["filled"] = n
+
+    def test_filled_flip_is_flipped_not_claimed(self):
+        t, bz = self.t, self.bz
+        self.filled_buy()
+        s, claimed = t.claim_all(t.open_manage())
+        self.assertTrue(claimed)
+        self.assertEqual(bz.inv, [])                                    # nothing went through the inventory
+        self.assertEqual(bz.flips, [(bz.NAME, 64, 119.9)])              # best offer 120 - 0.1
+        self.assertEqual([(o["side"], o["amount"]) for o in bz.orders], [("SELL", 64)])
+        lot = t.ledger.items["ENCHANTED_COAL"].lot
+        self.assertEqual((lot.qty, round(lot.cost, 1)), (64, 100.1))   # booked as bought at the order's price
+        bz.orders[0]["filled"] = 64                                     # the offer sells: coins booked as profit
+        t.claim_all(t.open_manage())
+        self.assertEqual(t.ledger.items["ENCHANTED_COAL"].lot.qty, 0)
+        self.assertGreater(t.ledger.realised, 0)
+
+    def test_flips_even_when_the_inventory_is_full(self):
+        t, bz = self.t, self.bz
+        self.filled_buy()
+        bz.inv = [("Dirt", 64)] * 36
+        t.claim_all(t.open_manage())
+        self.assertEqual(len(bz.flips), 1)
+
+    def test_never_flips_under_the_floor(self):
+        t, bz = self.t, self.bz
+        self.filled_buy()
+        self.bz.orders[0]["price"] = 125.0                              # paid more than it sells for now
+        t.claim_all(t.open_manage())
+        self.assertEqual(bz.flips, [])
+        self.assertIn((bz.NAME, 64), bz.inv)                            # claimed the normal way instead
+
+    def test_craft_ingredients_are_claimed_not_flipped(self):
+        t, bz = self.t, self.bz
+        self.filled_buy()
+        t.ledger.get("ENCHANTED_COAL").craft_to = "ENCHANTED_COAL_BLOCK"
+        t.claim_all(t.open_manage())
+        self.assertEqual(bz.flips, [])
+        self.assertIn((bz.NAME, 64), bz.inv)
 
 
 def make_trader(bz, tmp, dry=False):

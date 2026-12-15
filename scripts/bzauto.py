@@ -84,6 +84,8 @@ CROWD_RIVALS = 6            # this many rival orders within 1% of the best price
 JUMP_SPREAD = 0.10          # ...so a NEW order steps this share of the spread ahead (Hypixel's "10% of Spread")...
 JUMP_MAX = 0.0075           # ...but never more than this share of the price. Relists only step 0.1 (no race down).
 COOLDOWN_S = 60             # "Placing orders is on cooldown!": no new orders for this long
+FLIP_ORDERS = True          # a fully filled flip buy -> right-click -> "Flip Order" -> sign with the price: the items
+                            # go straight into a sell offer, never into the inventory (recorded 2026-12-15 15:07)
 ANTI_AFK = True
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -129,6 +131,7 @@ L = {
     "cancel_order": ["Cancel Order", "Cancel Offer", "Cancel"],
     "price_line": ["price per unit", "unit price", "per unit"],
     "custom_price": ["Custom Price"],
+    "flip_order": ["Flip Order"],
     "price_title": ["How much do you want to pay", "At what price are you selling"],
 }
 # ----------------------------------------------------------------------------
@@ -269,6 +272,7 @@ class Trader:
         self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
         self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
+        self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
 
     # ---------------- events / pacing
     def pump(self):
@@ -441,6 +445,11 @@ class Trader:
     def on_chat(self, msg: str):
         if "placing orders is on cooldown" in msg.lower():
             self.cooldown_until = time.time() + COOLDOWN_S
+        fm = re.search(r"Order Flipped! ([\d,]+)x (.+?) for ", msg)
+        if fm:
+            log(f"CHAT {bzgui.clean(msg)}")
+            self.book_flip(self.name_idx.get(fm.group(2).strip().lower()), int(fm.group(1).replace(",", "")))
+            return
         ev = self.T.parse_chat(msg)
         if not ev:
             return
@@ -1227,6 +1236,68 @@ class Trader:
         say(f"§eCancelled§7 {o.side} {o.name} @ {o.price:,.1f}", VERBOSE)
         return True
 
+    def flippable(self, o):
+        """A fully filled buy order of a plain flip (craft ingredients must be claimed to be crafted)."""
+        if not FLIP_ORDERS or self.dry or o.side != "BUY" or not o.done or self.cooling():
+            return False
+        pid = self.pid_of(o.name)
+        it = self.ledger.items.get(pid)
+        return bool(pid and it and not it.craft_to and self.sell_target(pid, o.amount))
+
+    def flip(self, o, slot):
+        """Turn a filled buy order straight into a sell offer: right-click it -> Order options -> Flip Order -> type
+        the price on the sign. No confirm screen follows, so the price is checked BEFORE typing: our target (bait-free
+        best offer minus the jump), never under the sell floor of what the order cost. Returns the orders screen after,
+        or None (then the caller claims the items the normal way)."""
+        pid = self.pid_of(o.name)
+        name = self.names.get(pid, o.name)
+        target = self.sell_target(pid, o.amount)
+        floor = self.T.sell_floor(self.T.Lot(qty=o.amount, cost=o.price, since=time.time()), self.tax, self.ts)
+        if not target or target < floor:
+            log(f"flip {name}: target {target} under floor {floor:.1f}; claiming instead")
+            return None
+        s = self.click(slot, button=1)
+        s = self.wait(lambda x: find(x, "flip_order") is not None, 4)        # "Loading..." first
+        btn = find(s, "flip_order")
+        if btn is None or any("can't be flipped" in l.lower() for l in btn.lore):
+            log(f"flip {name}: no usable Flip Order button")
+            self.leave()
+            return None
+        qty = next((int(m_.group(1).replace(",", "")) for l in btn.lore
+                    for m_ in [re.search(r"for ([\d,]+)x products", l)] if m_), o.amount)
+        self.click(btn)
+        if not self.wait(lambda x: x is not None and x.kind == "sign"):
+            self.fail(f"flip {name}: the price sign didn't open", self.gui.screen())
+            return None
+        self.pending_flip = (pid, qty, o.price)
+        self.sleep(human(*CLICK_DELAY))
+        self.gui.fill_sign(f"{max(target, floor):.1f}")
+        s = self.wait(lambda x: x is not None and title_has(x, "orders_title"), 5)
+        end = time.time() + 4
+        while self.pending_flip and time.time() < end:          # the "Order Flipped!" chat line books it
+            self.sleep(0.3)
+        if self.pending_flip:                                   # no chat: trust the list if it shows the offer
+            s = self.gui.screen()
+            if s is not None and any(x.side == "SELL" and x.name == o.name and x.amount == qty
+                                     for x in self.T.parse_orders(s.slots)):
+                self.book_flip(pid, qty)
+            else:
+                log(f"flip {name}: no confirmation; the order will be looked at again next cycle")
+                self.pending_flip = None
+                return self.open_manage()
+        say(f"§aFlipped§7 {qty:,} {name} §7@ {max(target, floor):,.1f}", VERBOSE)
+        return s if s is not None and title_has(s, "orders_title") else self.open_manage()
+
+    def book_flip(self, pid, qty):
+        """'Order Flipped!': the bought items went straight into a sell offer (never claimed)."""
+        if not self.pending_flip or self.pending_flip[0] != pid:
+            return                                              # not ours (e.g. you flipped one by hand)
+        _, n, cost = self.pending_flip
+        self.pending_flip = None
+        self.ledger.bought(pid, qty or n, cost)
+        self.ledger.get(pid).listed = time.time()
+        self.ledger.save()
+
     def claim_all(self, s):
         """Click every order of ours that has something to claim. Returns (screen, claimed anything).
         Claiming a finished order removes it and the list shifts, so the list is re-read before every click."""
@@ -1237,8 +1308,9 @@ class Trader:
             full = self.free_inventory_slots() < 1
             mine = [o for o in self.T.parse_orders(s.slots)
                     if o.to_claim and self.is_ours(o) and (o.side, o.name, o.price) not in tried
-                    and not (full and o.side == "BUY" and not self.in_storage(self.pid_of(o.name)))]
-                                                                   # bought items need room; coins/essence don't
+                    and not (full and o.side == "BUY" and not self.in_storage(self.pid_of(o.name))
+                             and not self.flippable(o))]
+                                                     # bought items need room; coins, essence and flips don't
             if not mine:
                 if full and not self.inv_full_said:
                     say("§eInventory full: not collecting bought items until listing makes room")
@@ -1252,6 +1324,20 @@ class Trader:
                 return s, claimed
             tried.add((o.side, o.name, o.price))
             slot = next(sl for sl in s.slots if sl.index == o.slot)
+            if self.flippable(o):
+                s2 = self.flip(o, slot)
+                if s2 is not None:
+                    claimed = True
+                    s = s2
+                    continue
+                if full and not self.in_storage(self.pid_of(o.name)):
+                    continue                   # couldn't flip and no room to claim: try again next cycle
+                s = self.open_manage()
+                if not s:
+                    return None, claimed
+                slot = next((sl for sl in s.slots if sl.index == o.slot and sl.name == slot.name), None)
+                if slot is None:
+                    continue
             try:
                 self.click(slot, nav=False)
                 claimed = True

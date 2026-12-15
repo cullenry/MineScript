@@ -135,7 +135,15 @@ Each entry records the date, what changed, decisions made, and what's next.
   Live check: most traded items have 6+ rivals at the top, so new orders often step 0.6-0.75% (a 1.5% cap was too
   generous: up to 3% of margin per flip). Tests: ManipulationTest now 8 (Custom Price bait bypass, crowded jump,
   far-off skip, cooldown); the fake models Unit-price lore + Custom Price. 82 tests pass.
-- NEXT for Flip Order: the user records right-click on a 100%-filled buy order -> Flip Order -> the screens -> confirm.
+- Flip Order BUILT (recorded 15:07: 1x Enchanted Cobblestone). Flow: Manage Orders -> RIGHT-click a 100%-filled buy
+  ("Right-click for options!") -> Order options (slot 15 shows "Loading..." first) -> "Flip Order" (lore "Click to
+  pick new price!") -> a sign: type the price -> straight back to Co-op Bazaar Orders, NO confirm screen. Chat:
+  "[Bazaar] Order Flipped! 1x Enchanted Cobblestone for 0.0 coins of total expected profit." In claim_all, a filled
+  BUY of a plain flip (not a craft ingredient) is flipped instead of claimed: price = sell_target (bait-free best
+  -0.1, or the penny-war step), never under the sell floor of the order's price (else it claims normally). Works
+  with a full inventory. Booked from the "Order Flipped!" chat (or the list showing the new SELL offer) as bought at
+  the order's price + listed. FLIP_ORDERS=True to switch off. Also seen: instant-selling far under the 7-day average
+  shows a "Confirm" WARNING screen with a 5 s countdown (the trader never insta-sells). FlipOrderTest: 4 tests; 86 pass.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 
