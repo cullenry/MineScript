@@ -44,6 +44,7 @@ WORKSPACE = os.environ.get("BZ_ANALYSER_PATH", r"C:\Users\ryanc\Documents\MineSc
 RECORD_FILE = os.path.join(WORKSPACE, "gui_record.txt")
 LOG_FILE = os.path.join(WORKSPACE, "trader.log")
 LOCK_FILE = os.path.join(WORKSPACE, "trader.lock")     # only one trader at a time
+STACK_FILE = os.path.join(WORKSPACE, ".cache", "stack_sizes.json")   # item id -> how many fit in one slot (learned)
 def _find_game_log():
     """<profile>/logs/latest.log. The script sits in <profile>/minescript; the process cwd varies."""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -251,6 +252,7 @@ class Trader:
                 log(f"recipes unavailable ({e}); flipping only")
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
         self.craft_fails = {}              # craft output -> Quick Craft attempts in a row that made nothing
+        self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
 
     # ---------------- events / pacing
     def pump(self):
@@ -730,6 +732,8 @@ class Trader:
             self.gui.fill_sign(name[:15])          # sign lines hold ~15 characters
         s = self.wait(target)
         t = target(s)
+        if s is not None:
+            self.learn_stacks(s.slots, pid, name)
         if t is not None and t != "page":
             locked = next((l for l in t.lore if any(k in l.lower() for k in ("haven't analyzed", "haven't unlocked"))), None)
             if locked:          # e.g. garden mutations: "You haven't analyzed this mutation!" -> can't open its page
@@ -741,6 +745,7 @@ class Trader:
             self.click(t)
             s = self.wait(lambda s: find(s, "create_buy") is not None)
         if s:
+            self.learn_stacks(s.slots, pid, name)
             return s
         self.ledger.get(pid).blocked_until = time.time() + 6 * 3600     # don't keep planning what we can't find
         return self.fail(f"couldn't open the product page for {name} (skipping it for 6 h)", self.gui.screen())
@@ -885,11 +890,12 @@ class Trader:
         set can never fill the inventory and block the rest."""
         free = self.free_inventory_slots()
         if len(ings) == 1:
-            return max(1, CRAFT_MAX_LOADS * free * 64 // ings[0][1])
+            i, q = ings[0]
+            return CRAFT_MAX_LOADS * max(0, free - CRAFT_SPARE_SLOTS) * self.stack(i) // q
         free -= CRAFT_SPARE_SLOTS
 
         def slots(n):
-            return sum(math.ceil(n * q / 64) for _, q in ings) + math.ceil(n * count / 64)
+            return sum(math.ceil(n * q / self.stack(i)) for i, q in ings) + math.ceil(n * count / 64)
 
         n = max(0, free * 64 // sum(q for _, q in ings))
         while n > 0 and slots(n) > free:
@@ -1130,13 +1136,48 @@ class Trader:
 
     def free_inventory_slots(self):
         try:
-            return 36 - sum(1 for sl in self.gui.inventory() if sl.index < 36 and sl.count > 0)
+            inv = self.gui.inventory()
+            self.learn_stacks(inv)
+            return 36 - sum(1 for sl in inv if sl.index < 36 and sl.count > 0)
         except Exception:
             return 10
 
+    # ---------------- stack sizes (Enchanted Ender Pearl stacks to 16: 2,560 of them = 160 slots, 2026-12-15)
+    @staticmethod
+    def load_stacks():
+        try:
+            import json
+            with open(STACK_FILE, encoding="utf-8") as f:
+                return {k: int(v) for k, v in json.load(f).items()}
+        except (OSError, ValueError):
+            return {}
+
+    def learn_stacks(self, slots, pid=None, name=None):
+        """Remember max stack sizes of real items seen (by SkyBlock id; or the product page's display item by name)."""
+        new = False
+        for sl in slots or []:
+            sid = sl.sb_id if sl.sb_id in self.products else (pid if name and sl.name == name else None)
+            ms = getattr(sl, "max_stack", 0)
+            if sid and ms and self.stacks.get(sid) != ms:
+                self.stacks[sid] = ms
+                new = True
+        if new:
+            try:
+                import json
+                os.makedirs(os.path.dirname(STACK_FILE), exist_ok=True)
+                with open(STACK_FILE, "w", encoding="utf-8") as f:
+                    json.dump(self.stacks, f, indent=0, sort_keys=True)
+            except OSError:
+                pass
+
+    def stack(self, pid):
+        return self.stacks.get(pid, 64)
+
     def inventory_counts(self):
         counts = {}
-        for sl in self.gui.inventory():
+        inv = self.gui.inventory()
+        self.learn_stacks(inv)
+        for sl in inv:
             pid = sl.sb_id if sl.sb_id in self.products else self.pid_of(sl.name)
             if pid:
                 counts[pid] = counts.get(pid, 0) + sl.count
@@ -1324,6 +1365,9 @@ class Trader:
                 out, ings = p.opp.output, list(p.opp.inputs)
                 if free < len(ings) + 1:
                     continue                   # k ingredient buy orders now + 1 sell offer later
+                for i, _ in ings:              # stack size unknown: one look at its Bazaar page teaches it
+                    if i not in self.stacks and self.open_product(i):
+                        self.leave()
                 per_craft = sum(q * (self.products[i].bid + 0.1) for i, q in ings)
                 n = min(p.n, int(left / (per_craft * (1 + self.ts.price_tolerance))), self.craft_fit(ings, p.opp.count))
                 if n < 1:

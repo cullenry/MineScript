@@ -45,7 +45,7 @@ def item_desc(stack):
       sid = cd.copyTag().getStringOr("id", "")
     except Exception as e:
       sid = ""
-  return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines)
+  return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines) + FS + str(stack.getMaxStackSize())
 
 def mouse_pos():
   mc = Minecraft.getInstance()
@@ -163,6 +163,7 @@ class Slot:
     count: int
     sb_id: str                       # SkyBlock item id from custom_data (may be "" for menu buttons)
     lore: list = field(default_factory=list)
+    max_stack: int = 0               # how many fit in one slot (Enchanted Ender Pearl: 16); 0 = unknown
 
     def text(self) -> str:
         return self.name + "\n" + "\n".join(self.lore)
@@ -202,7 +203,8 @@ def _parse_items(records) -> list:
         f = r.split(FS)
         idx, name, count, sid = int(f[0]), clean(f[1]), int(f[2]), f[3]
         lore = [clean(x) for x in f[4].split(LS)] if len(f) > 4 and f[4] else []
-        out.append(Slot(idx, name, count, sid, lore))
+        max_stack = int(f[5]) if len(f) > 5 and f[5].isdigit() else 0
+        out.append(Slot(idx, name, count, sid, lore, max_stack))
     return out
 
 

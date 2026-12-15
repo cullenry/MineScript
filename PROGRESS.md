@@ -88,6 +88,15 @@ Each entry records the date, what changed, decisions made, and what's next.
   on Create Sell Offer offers ALL essence; only a RIGHT click ("Right-Click to pick amount!") opens the amount screen.
   Fix: Trader.click(button=) and place_sell right-clicks for STORAGE_PREFIXES. The sim's fake models both clicks.
   The 8,248 essence sat unlisted until the restart with this fix.
+- 14:40 inventory jammed with Enchanted Ender Pearls: they stack to 16, not 64. The old one-ingredient sizing
+  (3 loads x free x 64 // 80) bought 2,560 = 160 slots, so claims dribble in as crafts free room. (Since the 14:40 restart
+  the user's key presses paused every cycle before the craft step, so it looked stuck.) Fix: bzgui sends each slot's
+  ItemStack.getMaxStackSize() (Slot.max_stack). The trader learns sizes from the inventory, search results and the
+  product page's display item, saves them in bazaar/.cache/stack_sizes.json, and craft_fit uses them. One-ingredient
+  crafts also keep CRAFT_SPARE_SLOTS free now. Before sizing a craft with an unknown ingredient it opens that page once.
+  Test: test_stack_sizes_are_learned_and_used. 73 tests pass.
+  Also seen: a user-input pause right after a relist-cancel loses that cycle's re-place (Whale Bait 14:40:47); the
+  order is then forgotten after 2 cycles and may be planned again. Not fixed.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 

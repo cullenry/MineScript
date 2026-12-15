@@ -62,6 +62,7 @@ from bz import data, trader  # noqa: E402
 _TMP = tempfile.mkdtemp()
 bzauto.LOG_FILE = os.path.join(_TMP, "trader.log")
 bzauto.GAME_LOG = os.path.join(_TMP, "latest.log")
+bzauto.STACK_FILE = os.path.join(_TMP, "stack_sizes.json")
 
 S = bzgui.Slot
 
@@ -441,7 +442,23 @@ class CraftGroupTest(unittest.TestCase):
         need = math.ceil(2 * n / 64) + math.ceil(n / 64) + math.ceil(n / 64)
         self.assertLessEqual(need, 4)
         self.assertGreater(n, 0)
-        self.assertEqual(t.craft_fit([("ENCHANTED_COAL", 160)], 1), 3 * 6 * 64 // 160)   # one ingredient: 3 loads
+        self.assertEqual(t.craft_fit([("ENCHANTED_COAL", 160)], 1), 3 * 4 * 64 // 160)   # one ingredient: 3 loads
+
+    def test_stack_sizes_are_learned_and_used(self):
+        t, bz = self.t, self.bz
+        bz.add("ENCHANTED_ENDER_PEARL", "Enchanted Ender Pearl", 230.0, 260.0)
+        t.products["ENCHANTED_ENDER_PEARL"] = t.products["ENCHANTED_COAL"]
+        bz.inv = [("Dirt", 64)] * 6
+        bz.add("DIRT", "Dirt", 1.0, 2.0)
+        inv = [bzgui.Slot(i, "Enchanted Ender Pearl", 16, "ENCHANTED_ENDER_PEARL", [], 16) for i in range(2)]
+        t.learn_stacks(inv)
+        self.assertEqual(t.stack("ENCHANTED_ENDER_PEARL"), 16)
+        self.assertEqual(bzauto.Trader.load_stacks()["ENCHANTED_ENDER_PEARL"], 16)        # remembered on disk
+        # 30 free - 2 spare = 28 slots x 16 = 448 pearls a load; 3 loads / 80 per craft = 16 crafts, not 64's 67
+        self.assertEqual(t.craft_fit([("ENCHANTED_ENDER_PEARL", 80)], 1), 3 * 28 * 16 // 80)
+        page = [bzgui.Slot(13, "Enchanted Coal", 1, "", [], 64)]                         # product page: no id
+        t.learn_stacks(page, "ENCHANTED_COAL", "Enchanted Coal")
+        self.assertEqual(t.stack("ENCHANTED_COAL"), 64)
 
 
 class EssenceTest(unittest.TestCase):
