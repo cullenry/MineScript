@@ -24,6 +24,7 @@ import re
 import sys
 import time
 import traceback
+from types import SimpleNamespace
 
 import minescript as m
 from minescript import EventQueue, EventType
@@ -56,6 +57,29 @@ OPEN_TIMEOUT = 3.0
 
 _TAB_PYJ = r'''
 Minecraft = JavaClass("net.minecraft.client.Minecraft")
+FS = "~f~"
+RS = "~r~"
+
+def scan(radius):
+  mc = Minecraft.getInstance()
+  p = mc.player
+  px = p.getX()
+  py = p.getY()
+  pz = p.getZ()
+  parts = []
+  for e in mc.level.entitiesForRendering():
+    if e.getId() == p.getId():
+      continue
+    dx = e.getX() - px
+    dy = e.getY() - py
+    dz = e.getZ() - pz
+    if dx * dx + dy * dy + dz * dz <= radius * radius:
+      cn = ""
+      if e.getCustomName() is not None:
+        cn = e.getCustomName().getString()
+      head = e.getClass().getSimpleName() + FS + str(e.getX()) + FS + str(e.getY()) + FS + str(e.getZ())
+      parts.append(head + FS + cn + FS + e.getName().getString() + FS + e.getUUID().toString())
+  return RS.join(parts)
 
 def tab_lines():
     mc = Minecraft.getInstance()
@@ -152,6 +176,25 @@ def reward_value(rewards, garden_level=4):
     return v
 
 
+NOT_VISITORS = {"sam", "jeff", "visitor's logbook", "click to open!", "jacob", "phillip", "pesthunter phillip",
+                "skymart", "the desk"}
+_NOT_BODY = ("ArmorStand", "Display", "ItemEntity", "ExperienceOrb", "Arrow", "Projectile", "Item", "Marker",
+             "Interaction", "Painting", "Frame", "Boat", "Minecart")
+
+
+def _is_body(e):
+    return not any(k in e.cls for k in _NOT_BODY)
+
+
+def _same(tgt, body):
+    """Is the entity under the crosshair this visitor's body? (uuid, else position)"""
+    tu = str(getattr(tgt, "uuid", "") or "").lower()
+    if tu and body.uuid:
+        return tu == body.uuid
+    tp = getattr(tgt, "position", None)
+    return tp is not None and math.dist(tp, body.position) < 0.5
+
+
 def parse_tab(lines):
     """Tab list -> number of visitors waiting (None if the tab list has no Visitors line)."""
     for line in lines:
@@ -172,6 +215,7 @@ class Visitors:
         self.got = {"garden_xp": 0.0, "farming_xp": 0.0, "brass": 0.0}
         self.done = set()
         self._tab = None
+        self._scan = None
         if names is None or products is None:
             from bz import data
             names, products = data.load_items()[0], data.load_bazaar()[0]
@@ -194,23 +238,51 @@ class Visitors:
             log(f"tab list unreadable: {e}")
             return None
 
-    def find(self):
-        """Visitors near you: [(name, body EntityData)], nearest first. A visitor = an NPC body under a "CLICK" tag."""
-        me = m.player()
-        stands = m.entities(type="minecraft:armor_stand", max_distance=SCAN) or []
-        bodies = [e for e in (m.entities(type="minecraft:player", max_distance=SCAN) or []) if e.name != me.name]
-        clicks = [s for s in stands if clean(s.name).upper() == "CLICK"]
+    def scan(self, radius):
+        """Every entity near you: [SimpleNamespace(cls, position, custom, name, uuid)] (one in-game call)."""
+        if self._scan is None:
+            import java
+            self._scan = java.eval_pyjinn_script(_TAB_PYJ).get("scan")
+        raw = str(self._scan(float(radius)) or "")
         out = []
+        for rec in raw.split(bzgui.RS) if raw else []:
+            f = rec.split(bzgui.FS)
+            if len(f) < 7:
+                continue
+            out.append(SimpleNamespace(cls=f[0], position=(float(f[1]), float(f[2]), float(f[3])),
+                                       custom=clean(f[4]), name=clean(f[5]), uuid=f[6].lower()))
+        return out
+
+    def find(self):
+        """Visitors near you: [(name, body)], nearest first. A visitor = a living NPC (player-like or villager...) under a
+        "CLICK" tag; its name is on the tag beside it. Garden NPCs that aren't visitors (NOT_VISITORS) are skipped."""
+        ents = self.scan(SCAN)
+        tags = [e for e in ents if e.custom and not _is_body(e)]
+        clicks = [t for t in tags if t.custom.upper() == "CLICK"]
+        bodies = [e for e in ents if _is_body(e)]
+        out, seen = [], []
         for c in clicks:
             cx, cy, cz = c.position
-            body = min(bodies, key=lambda b: math.hypot(b.position[0] - cx, b.position[2] - cz), default=None)
-            if body is None or math.hypot(body.position[0] - cx, body.position[2] - cz) > 1.0:
+            near = [b for b in bodies if math.hypot(b.position[0] - cx, b.position[2] - cz) < 1.2
+                    and -4.0 < b.position[1] - cy < 0.5]
+            body = min(near, key=lambda b: math.hypot(b.position[0] - cx, b.position[2] - cz), default=None)
+            names = [t for t in tags if t is not c and t.custom.upper() != "CLICK"
+                     and math.hypot(t.position[0] - cx, t.position[2] - cz) < 0.8 and abs(t.position[1] - cy) < 1.5]
+            name = names[0].custom if names else "?"
+            if name.lower() in NOT_VISITORS:
                 continue
-            tags = [s for s in stands if s is not c and clean(s.name) and clean(s.name).upper() != "CLICK"
-                    and math.hypot(s.position[0] - cx, s.position[2] - cz) < 0.6]
-            name = clean(tags[0].name) if tags else "?"
+            if body is None:
+                seen.append(f"{name}: no body under its CLICK tag")
+                continue
             out.append((name, body))
-        px, _, pz = me.position
+        if not out:
+            kinds = {}
+            for e in ents:
+                kinds[e.cls] = kinds.get(e.cls, 0) + 1
+            log(f"find: no visitors. {len(clicks)} CLICK tags, {len(bodies)} bodies; {seen}; entity kinds {kinds}; tags "
+                + "; ".join(f"{t.custom!r}@{t.position[0]:.1f},{t.position[1]:.1f},{t.position[2]:.1f}" for t in tags[:30])
+                + " | bodies " + "; ".join(f"{b.cls}@{b.position[0]:.1f},{b.position[1]:.1f},{b.position[2]:.1f}" for b in bodies[:30]))
+        px, _, pz = m.player().position
         out.sort(key=lambda nb: math.hypot(nb[1].position[0] - px, nb[1].position[2] - pz))
         return out
 
@@ -274,7 +346,7 @@ class Visitors:
             self.look_at(bx + random.uniform(-0.1, 0.1), by + random.uniform(1.1, 1.5), bz + random.uniform(-0.1, 0.1))
             self.sleep(human(0.1, 0.25))
             tgt = m.player_get_targeted_entity(4)
-            if tgt is None or tgt.name != body.name:
+            if tgt is None or not _same(tgt, body):
                 log(f"aim attempt {attempt + 1}: looking at {clean(tgt.name) if tgt else 'nothing'}")
                 continue
             m.player_press_use(True)
@@ -456,11 +528,11 @@ class Visitors:
             return 0
         tries = 0
         while tries < MAX_PER_PASS:
-            vs = [(n, b) for n, b in self.find() if b.name not in self.done]
+            vs = [(n, b) for n, b in self.find() if b.uuid not in self.done]
             if not vs:
                 break
             vname, body = vs[0]
-            self.done.add(body.name)
+            self.done.add(body.uuid)
             tries += 1
             try:
                 r = self.serve_one(vname, body, look_only)

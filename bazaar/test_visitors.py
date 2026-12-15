@@ -60,7 +60,8 @@ class Barn:
         self.pos = [30.0, 70.0, 0.0]
         self.rot = [0.0, 0.0]
         self.keys = {"forward": False, "use": False, "jump": False}
-        self.body = types.SimpleNamespace(name="npc-7f3a", type="minecraft:player", position=(20.0, 70.0, 5.0))
+        self.body = types.SimpleNamespace(cls="Villager", name="Villager", custom="", uuid="npc-7f3a",
+                                          position=(20.0, 70.0, 5.0))
         self.sacks = {"ENCHANTED_CARROT": sacks}
         self.inv = {}
         self.want, self.open, self.accepted, self.clicks = want, False, False, []
@@ -80,17 +81,17 @@ class Barn:
                 if math.hypot(nx - bx, nz - bz) > 0.6:          # can't walk through the NPC
                     self.pos[0], self.pos[2] = nx, nz
 
-    # minescript
-    def entities(self, type=None, max_distance=None, **kw):
-        bx, by, bz = self.body.position
-        if type == "minecraft:armor_stand":
-            if self.accepted:
-                return []
-            return [types.SimpleNamespace(name="§eCLICK", type=type, position=(bx, by + 2.3, bz)),
-                    types.SimpleNamespace(name="§aJacob", type=type, position=(bx, by + 2.0, bz))]
-        if type == "minecraft:player":
-            return [] if self.accepted else [self.body]
-        return []
+    # the in-game entity scan
+    def scan(self, radius):
+        def stand(text, pos):
+            return types.SimpleNamespace(cls="ArmorStand", custom=text, name="Armor Stand", uuid=f"s-{text}", position=pos)
+        sam = types.SimpleNamespace(cls="RemotePlayer", custom="", name="x", uuid="sam", position=(25.0, 70.0, -3.0))
+        out = [sam, stand("CLICK", (25.0, 72.3, -3.0)), stand("Sam", (25.0, 72.6, -3.0)),
+               stand("Visitor's Logbook", (24.0, 71.0, -6.0))]
+        if not self.accepted:
+            bx, by, bz = self.body.position
+            out += [self.body, stand("CLICK", (bx, by + 2.3, bz)), stand("Leatherworker Liam", (bx, by + 2.6, bz))]
+        return out
 
     def targeted(self, reach=4):
         px, py, pz = self.pos
@@ -157,14 +158,15 @@ def install(b):
     M.player = lambda: types.SimpleNamespace(name="me", position=tuple(b.pos))
     M.player_orientation = lambda: tuple(b.rot)
     M.player_set_orientation = lambda y, p: b.rot.__setitem__(slice(None), [y, p])
-    M.entities = b.entities
     M.player_get_targeted_entity = b.targeted
     M.player_press_forward = lambda on: b.keys.__setitem__("forward", on)
     M.player_press_jump = lambda on: b.keys.__setitem__("jump", on)
     M.player_press_use = b.press_use
     M.execute = b.execute
     M.echo = lambda *a: None
-    return visitors.Visitors(b, clock.sleep, None, buy=False, names=b.names, products=b.products)
+    v = visitors.Visitors(b, clock.sleep, None, buy=False, names=b.names, products=b.products)
+    v.scan = b.scan
+    return v
 
 
 class ServeTest(unittest.TestCase):
@@ -183,6 +185,12 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(b.inv["ENCHANTED_CARROT"], 0)
         self.assertEqual(v.got["garden_xp"], 5)
         self.assertFalse(any(b.keys.values()))
+
+    def test_finds_villager_visitor_not_sam(self):
+        b = Barn()
+        v = install(b)
+        found = v.find()
+        self.assertEqual([(n, body.uuid) for n, body in found], [("Leatherworker Liam", "npc-7f3a")])
 
     def test_too_expensive_is_left(self):
         b = Barn(price=2_000_000)
