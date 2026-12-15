@@ -24,6 +24,28 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 20:40: \farm pest hunting + exact shopping list
+- Pests (NEU mobs/pest_*.json) are invisible ArmorStands wearing a `<NAME>_CREATURE` head. Vacuums: hold right
+  click, 100-400 dmg/s to "nearby" pests (range not stated; VACUUM_RANGE = 5 is a guess). Plots are 96 wide, centred
+  on multiples of 96.
+- farm.py: an embedded Pyjinn `Probe` (flight/mayfly/onGround; armour stands with head custom_data id, head name,
+  custom name). `is_pest()`: head id ends with _CREATURE = body; pest symbol or pest name in the name = tag (merged with
+  a body within 2.5 blocks). At PEST_KILL_AT=3 scoreboard pests, if a *VACUUM* is in the hotbar, the segment ends
+  ("pests") and hunt() runs: select the vacuum, fly (double-tap jump, checked via the probe), climb 4 above the farm
+  start, chase the nearest pest (aim_step follows it at 140-260 deg/s, flies with forward/jump/sneak, holds use within
+  range, climbs 3 if no progress in 2.5 s; 25 s per pest, 150 s per hunt, looks again from above the plot middle),
+  then select the hoe, rewarp, and land() (fly off, wait for ground). The watchdog stays on while hunting (teleport
+  limit x2, radius 3 plots). Hunt errors turn hunting off for the run instead of stopping the farm.
+  `\farm pests` = diagnostic (scoreboard count, flight state, every armour stand nearby to farming/farm.log).
+- Tests: test_farm_sim now 16 (the fake world has flight by double-tap, killable pests and a scoreboard pest count):
+  full hunt of 3 pests then farming on; no vacuum = no hunt; can't fly = back off 30 min; pest recognition.
+  All 117 tests pass.
+- docs/farming.md section 3 is now an exact shopping list. Found: the Personal Farming Compactor 4000 is crafted
+  from 6 Enchanted Carrot (Carrot IV); the Agronomy Sack chain is Beginner (8 Wheat + Leather, Wheat II) -> Small
+  (8 Ench Wheat, V) -> Medium (256, VIII) -> Large (512, X); the Large Enchanted sack needs Wheat XI. Decision: Rabbit
+  pet until Farming 30 (levels are the bottleneck), Mooshroom at 30; Turbo/FFD/Harvesting VI go on the Gauss, not
+  the starter hoe.
+
 ## 2026-12-15 20:05: \farm built (Garden macro + bzauto handoff), gear plan
 - `scripts/farm.py` (the old row walker is in archive/farm_old.py). `\farm setup <crop> [left|right] [step N|drop]` at
   the first lane start, `\farm end` at the last lane end, `\farm solo` (farm only), `\farm run <cap> [slots N] [fixed]

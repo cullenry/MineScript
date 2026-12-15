@@ -13,6 +13,7 @@ Usage (in-game chat):
   \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
   \\farm solo [hours H]          farm only, no trading
   \\farm status                  the saved farm and the totals of the last run
+  \\farm pests                   what it sees: pest count, flight, nearby armour stands (to check pest detection)
 Stop: press END (or \\killjob <id>). Pressing any key or moving the mouse pauses it; it carries on
 (from the farm start) once you leave the game alone for a few seconds.
 
@@ -21,6 +22,9 @@ What you need (see docs/farming.md):
     your sacks and get compacted there. Without a sack the inventory fills in seconds and the farm stops.
   - a tool with Replenish for wheat/carrot/potato/wart/cocoa (the Advanced Gardening Hoe has it).
   - a Booster Cookie, for /bz and /gfs anywhere.
+Pests (Garden 5+): at PEST_KILL_AT pests on the scoreboard it stops farming, takes the vacuum from your hotbar,
+flies (double-tap jump), finds the pests (invisible armour stands wearing a "..._CREATURE" head), flies to each, aims
+and holds right click until it's gone, then warps back to the farm start, lands and carries on.
 Selling: before each Bazaar cycle it pulls the crop's enchanted items out of your sacks (/gfs) into the
 inventory, books them in the trader's ledger at the instant-sell price, and bzauto lists them with a sell offer
 (best offer -0.1, never below instant-sell + margin). One sell offer per item; the sack holds the rest until it sells.
@@ -90,6 +94,22 @@ MAX_PULL_HOURS = 1.0           # ...and no more than buyers take in this many ho
 RAW_WARN_STACKS = 4            # this many stacks of RAW crop in the inventory = it isn't going to a sack
 PEST_WARN = 4                  # pests in the Garden from which it warns (4+ = Farming Fortune penalty)
 
+# Pest hunting (needs Garden 5, a vacuum in the hotbar, and flight in the Garden)
+PEST_KILL = True
+PEST_KILL_AT = 3               # hunt once the scoreboard shows this many pests (the penalty starts at 4)
+VACUUM_RANGE = 5.0             # blocks from your eyes at which it stops and vacuums (the item only says "nearby")
+PEST_AIM_DY = 1.4              # aim this far above the armour stand's feet (where the pest's head is)
+PEST_SCAN = 96.0               # look for pests within this many blocks
+HUNT_HEIGHT = 4.0              # fly this far above the farm start before looking around
+HUNT_MAX_SECS = 150            # give up a hunt after this long
+CHASE_SECS = 25                # ...or one pest after this long
+HUNT_AGAIN_SECS = 60           # earliest next hunt after a hunt that killed something...
+HUNT_RETRY_SECS = 300          # ...or after one that found nothing
+TURN_RATE = (140, 260)         # degrees/s the camera follows a pest at (picked per hunt)
+PLOT_SIZE = 96                 # Garden plots are 96 x 96, centred on multiples of 96 (the barn is at 0, 0)
+PEST_NAMES = ("beetle", "cricket", "dragonfly", "earthworm", "field mouse", "firefly", "fly", "locust", "moth",
+              "mite", "mosquito", "praying mantis", "rat", "slug", "mouse")
+
 # Crops: what lands in the sack (raw) and what the compactor makes (sell, best first). Item ids from the NEU recipes.
 CROPS = {
     "wheat":    {"raw": ("WHEAT", "SEEDS"), "sell": ("ENCHANTED_HAY_BALE", "ENCHANTED_WHEAT", "BOX_OF_SEEDS",
@@ -151,6 +171,88 @@ def release_all():
             pass
 
 
+_PROBE = r'''
+Minecraft = JavaClass("net.minecraft.client.Minecraft")
+DataComponents = JavaClass("net.minecraft.core.component.DataComponents")
+EquipmentSlot = JavaClass("net.minecraft.world.entity.EquipmentSlot")
+FS = "~f~"
+RS = "~r~"
+
+def player_state():
+  p = Minecraft.getInstance().player
+  a = p.getAbilities()
+  return str(a.flying) + FS + str(a.mayfly) + FS + str(p.onGround())
+
+def stands(radius):
+  mc = Minecraft.getInstance()
+  p = mc.player
+  px = p.getX()
+  py = p.getY()
+  pz = p.getZ()
+  parts = []
+  for e in mc.level.entitiesForRendering():
+    if "ArmorStand" in e.getClass().getName():
+      dx = e.getX() - px
+      dy = e.getY() - py
+      dz = e.getZ() - pz
+      if dx * dx + dy * dy + dz * dz <= radius * radius:
+        sid = ""
+        hname = ""
+        try:
+          st = e.getItemBySlot(EquipmentSlot.HEAD)
+          if not st.isEmpty():
+            hname = st.getHoverName().getString()
+            cd = st.get(DataComponents.CUSTOM_DATA)
+            if cd is not None:
+              sid = cd.copyTag().getStringOr("id", "")
+        except Exception as ex:
+          sid = ""
+        cn = ""
+        if e.getCustomName() is not None:
+          cn = e.getCustomName().getString()
+        parts.append(str(e.getX()) + FS + str(e.getY()) + FS + str(e.getZ()) + FS + sid + FS + hname + FS + cn + FS + str(e.isInvisible()))
+  return RS.join(parts)
+'''
+
+
+class Probe:
+    """Reads what Minescript's API doesn't give: flight state and armour stands' head items (one in-game call)."""
+    def __init__(self):
+        import java
+        script = java.eval_pyjinn_script(_PROBE)
+        self._state = script.get("player_state")
+        self._stands = script.get("stands")
+
+    def player_state(self):
+        try:
+            f, mf, g = str(self._state()).split(bzgui.FS)
+            return {"flying": f.lower() == "true", "mayfly": mf.lower() == "true", "ground": g.lower() == "true"}
+        except Exception:
+            return {"flying": False, "mayfly": False, "ground": True}
+
+    def stands(self, radius):
+        out = []
+        raw = str(self._stands(float(radius)) or "")
+        for rec in raw.split(bzgui.RS) if raw else []:
+            f = rec.split(bzgui.FS)
+            if len(f) < 7:
+                continue
+            out.append({"pos": (float(f[0]), float(f[1]), float(f[2])), "head_id": f[3],
+                        "head": bzgui.clean(f[4]), "name": bzgui.clean(f[5]), "invisible": f[6].lower() == "true"})
+        return out
+
+
+def is_pest(st):
+    """A pest's body is an invisible armour stand wearing a '<NAME>_CREATURE' head (NEU mobs/pest_*.json); its name
+    tag (another stand just above) shows the pest symbol or name."""
+    if st["head_id"].endswith("_CREATURE"):
+        return "body"
+    text = f"{st['head']} {st['name']}".lower()
+    if "\u0d60" in text or (st["name"] and any(re.search(rf"\b{n}\b", text) for n in PEST_NAMES)):
+        return "tag"
+    return None
+
+
 def selected_slot():
     try:
         return next((it.slot for it in m.player_inventory() if getattr(it, "selected", False)), None)
@@ -180,7 +282,7 @@ class _Chat:
 # ============================================================ the farmer
 
 class Farmer:
-    def __init__(self, gui, events, cfg, trader=None):
+    def __init__(self, gui, events, cfg, trader=None, probe=None):
         self.gui, self.events, self.cfg, self.t = gui, events, cfg, trader
         self.crop = CROPS[cfg["crop"]]
         self.start = tuple(cfg["start"])
@@ -191,6 +293,18 @@ class Farmer:
         self.step = float(cfg.get("step", 0) or 0)
         self.radius = xz_dist(self.start, self.end) + LEAVE_MARGIN
         self.chat = trader if trader is not None else _Chat()
+        self.probe = probe
+        if self.probe is None and PEST_KILL:
+            try:
+                self.probe = Probe()
+            except Exception as e:             # no pest hunting, but farming still works
+                log(f"pest probe unavailable: {e}")
+        self.hoe_slot = self.slot
+        self.pests = 0                     # from the scoreboard
+        self.hunting = False
+        self.hunt_after = 0.0
+        self.killed = 0
+        self.no_vac_said = False
         self.expect = None                 # the rotation the farm last set
         self.last_pos = None
         self.warping = False
@@ -290,9 +404,11 @@ class Farmer:
                             f"degrees by someone else")
         if not self.warping and self.last_pos is not None:
             jump = xz_dist(pos, self.last_pos)
-            if jump > WATCH_TELEPORT or pos[1] - self.last_pos[1] > 2.5:
+            limit = WATCH_TELEPORT * (2 if self.hunting else 1)          # flying is quicker than walking
+            if jump > limit or pos[1] - self.last_pos[1] > (4.0 if self.hunting else 2.5):
                 raise Interrupt(f"teleported {max(jump, pos[1] - self.last_pos[1]):.1f} blocks")
-            if xz_dist(pos, self.start) > self.radius and xz_dist(pos, self.end) > self.radius:
+            radius = 3 * PLOT_SIZE if self.hunting else self.radius
+            if xz_dist(pos, self.start) > radius and xz_dist(pos, self.end) > radius:
                 raise Interrupt(f"{xz_dist(pos, self.start):.0f} blocks from the farm")
         self.last_pos = pos
         if self.slot is not None and now - self.last_slot_check > 1.0:
@@ -315,7 +431,9 @@ class Farmer:
             g = re.search(r"ൠ\s*x?\s*(\d+)", l) or re.search(r"pests?\W*(\d+)", l, re.I)
             if g:
                 n = max(n, int(g.group(1)))
-        if n >= PEST_WARN and time.time() - self.pest_said > 600:
+        self.pests = n
+        hunts = PEST_KILL and self.probe is not None and self.vacuum_slot() is not None
+        if n >= PEST_WARN and not hunts and time.time() - self.pest_said > 600:
             self.pest_said = time.time()
             say(f"§e{n} pests in the Garden: from 4 your Farming Fortune drops (8 = -75%). Kill them with a vacuum.")
 
@@ -413,6 +531,7 @@ class Farmer:
             finally:
                 self.last_pos = tuple(m.player().position)
                 self.warping = False
+        self.land()
         self.rewarps += 1
         self.last_rewarp = time.time()
         self.left_end = False
@@ -448,6 +567,9 @@ class Farmer:
                     break
                 if MAX_HOURS and self.run_secs() > MAX_HOURS * 3600:
                     why = "hours"
+                    break
+                if self.hunt_due():
+                    why = "pests"
                     break
                 self.pump()
                 self.check()
@@ -518,6 +640,218 @@ class Farmer:
             self.set_rotation(*self.farm_rotation(), smooth=False)
         time.sleep(human(0.03, 0.12))
         self.press_dir(self.dir, True)
+
+    # ---------------- pests
+    def vacuum_slot(self):
+        try:
+            return next((sl.index for sl in self.gui.inventory() if sl.index <= 8 and "VACUUM" in (sl.sb_id or "")), None)
+        except Exception:
+            return None
+
+    def hunt_due(self):
+        if not PEST_KILL or self.probe is None or self.pests < PEST_KILL_AT or time.time() < self.hunt_after:
+            return False
+        if self.vacuum_slot() is None:
+            if not self.no_vac_said:
+                self.no_vac_said = True
+                say("§ePests to kill, but no vacuum in your hotbar (SkyMart Vacuum / InfiniVacuum). Not hunting.")
+            self.hunt_after = time.time() + HUNT_RETRY_SECS
+            return False
+        return True
+
+    def eye(self):
+        x, y, z = m.player().position
+        return (x, y + 1.62, z)
+
+    def find_pests(self):
+        """Pest positions (aim points), nearest first. A name tag within 2.5 blocks of a body is the same pest."""
+        bodies, tags = [], []
+        for st in self.probe.stands(PEST_SCAN):
+            kind = is_pest(st)
+            x, y, z = st["pos"]
+            if kind == "body":
+                bodies.append((x, y + PEST_AIM_DY, z))
+            elif kind == "tag":
+                tags.append((x, y, z))
+        pts = bodies + [t for t in tags if all(math.dist(t, b) > 2.5 for b in bodies)]
+        e = self.eye()
+        return sorted(pts, key=lambda q: math.dist(q, e))
+
+    def aim_step(self, target, dt):
+        """Follow a moving point: turn part of the way each frame, at most TURN_RATE deg/s (no snapping)."""
+        ex, ey, ez = self.eye()
+        dx, dy, dz = target[0] - ex, target[1] - ey, target[2] - ez
+        yaw1 = -math.degrees(math.atan2(dx, dz))
+        pitch1 = max(-89.0, min(89.0, -math.degrees(math.atan2(dy, math.hypot(dx, dz)))))
+        y0, p0 = m.player_orientation()
+        dyaw = (yaw1 - y0 + 180) % 360 - 180
+        dp = pitch1 - p0
+        dist = math.hypot(dyaw, dp)
+        if dist < 0.3:
+            return dist
+        step = min(dist * 0.35, self.turn_rate * dt, dist)
+        k = step / dist
+        m.player_set_orientation(y0 + dyaw * k, p0 + dp * k)
+        self.expect = tuple(m.player_orientation())
+        return dist
+
+    def fly(self, on):
+        """Double-tap jump until flight is on/off. False if the game won't let you fly."""
+        for _ in range(4):
+            st = self.probe.player_state()
+            if st["flying"] == on:
+                return True
+            if on and not st["mayfly"]:
+                return False
+            for _tap in range(2):
+                m.player_press_jump(True)
+                self.sleep(human(0.05, 0.1))
+                m.player_press_jump(False)
+                self.sleep(human(0.07, 0.14))
+            self.sleep(human(0.25, 0.45))
+        return self.probe.player_state()["flying"] == on
+
+    def land(self):
+        """Flying after a warp (or you left flight on): switch it off and wait to touch down."""
+        if self.probe is None or not self.probe.player_state()["flying"]:
+            return
+        self.warping = True                    # (falling a few blocks isn't a teleport)
+        try:
+            self.fly(False)
+            end = time.time() + 4.0
+            while time.time() < end and not self.probe.player_state()["ground"]:
+                self.sleep_plain(0.1)
+        finally:
+            self.last_pos = tuple(m.player().position)
+            self.warping = False
+
+    def climb(self, y, secs=4.0):
+        end = time.time() + secs
+        m.player_press_jump(True)
+        try:
+            while time.time() < end and m.player().position[1] < y:
+                self.sleep(0.03)
+        finally:
+            m.player_press_jump(False)
+
+    def move_toward(self, target, near, dt):
+        """One frame of flying toward `target` (an aim point). True once within `near` blocks of it."""
+        self.aim_step(target, dt)
+        e = self.eye()
+        d = math.dist(e, target)
+        if d <= near:
+            m.player_press_forward(False)
+            m.player_press_jump(False)
+            m.player_press_sneak(False)
+            return True
+        horiz = math.hypot(target[0] - e[0], target[2] - e[2])
+        m.player_press_forward(horiz > near * 0.6)
+        want = target[1] - 1.62 + 0.3                       # feet a little below the target: eyes level with it
+        y = m.player().position[1]
+        m.player_press_jump(y < want - 0.5)
+        m.player_press_sneak(y > want + 0.5)
+        return False
+
+    def chase(self, first):
+        """Fly to one pest and vacuum it. True when it's gone."""
+        last = first
+        t0 = time.time()
+        prev = time.time()
+        best = (time.time(), math.dist(self.eye(), first))
+        sucking = 0.0
+        while time.time() - t0 < CHASE_SECS:
+            self.pump()
+            self.check()
+            now = time.time()
+            dt = max(0.01, now - prev)
+            prev = now
+            pts = [q for q in self.find_pests() if math.dist(q, last) < 6.0]
+            if not pts:
+                return sucking > 0.2 or math.dist(self.eye(), last) <= VACUUM_RANGE + 1   # gone (killed)
+            cur = min(pts, key=lambda q: math.dist(q, last))
+            last = cur
+            d = math.dist(self.eye(), cur)
+            if self.move_toward(cur, VACUUM_RANGE * 0.8, dt) or d <= VACUUM_RANGE:
+                m.player_press_use(True)
+                sucking += dt
+            else:
+                m.player_press_use(False)
+            if d < best[1] - 0.5:
+                best = (now, d)
+            elif now - best[0] > 2.5 and d > VACUUM_RANGE:      # not getting closer: something's in the way
+                m.player_press_use(False)
+                m.player_press_forward(False)
+                self.climb(m.player().position[1] + 3, 1.5)
+                best = (time.time(), d)
+            time.sleep(0.03)
+        return False
+
+    def fly_to_point(self, target, near=3.0, secs=20.0):
+        end = time.time() + secs
+        prev = time.time()
+        try:
+            while time.time() < end:
+                self.pump()
+                self.check()
+                now = time.time()
+                if self.move_toward(target, near, max(0.01, now - prev)):
+                    return True
+                prev = now
+                time.sleep(0.03)
+            return False
+        finally:
+            for press in (m.player_press_forward, m.player_press_jump, m.player_press_sneak):
+                press(False)
+
+    def plot_centre(self):
+        return tuple(round(v / PLOT_SIZE) * PLOT_SIZE for v in (self.start[0], self.start[2]))
+
+    def hunt(self):
+        vac = self.vacuum_slot()
+        release_all()
+        say(f"§7{self.pests} pests: hunting them.")
+        self.turn_rate = random.uniform(*TURN_RATE)
+        self.hunting = True
+        killed = 0
+        try:
+            m.player_inventory_select_slot(vac)
+            self.slot = vac
+            self.sleep(human(0.2, 0.5))
+            if not self.fly(True):
+                say("§eCan't fly here, so it can't reach the pests. Not hunting for a while.")
+                self.hunt_after = time.time() + 1800
+                return
+            top = max(self.start[1], self.end[1]) + HUNT_HEIGHT
+            self.climb(top)
+            end = time.time() + HUNT_MAX_SECS
+            misses = 0
+            looked = False
+            while time.time() < end and misses < 3:
+                pests = self.find_pests()
+                if not pests:
+                    if looked:
+                        break
+                    looked = True                  # look again from above the plot's middle
+                    cx, cz = self.plot_centre()
+                    self.fly_to_point((cx, top + 1.62 + 6, cz), near=4.0)
+                    continue
+                if self.chase(pests[0]):
+                    killed += 1
+                    looked = False
+                else:
+                    misses += 1
+                m.player_press_use(False)
+        finally:
+            for press in (m.player_press_use, m.player_press_forward, m.player_press_jump, m.player_press_sneak):
+                press(False)
+            if self.hoe_slot is not None:
+                m.player_inventory_select_slot(self.hoe_slot)
+            self.slot = self.hoe_slot
+            self.hunting = False
+        self.killed += killed
+        self.hunt_after = time.time() + (HUNT_AGAIN_SECS if killed else HUNT_RETRY_SECS)
+        say(f"§7Pests: killed {killed}" + ("" if killed else " (none found; it tries again in a few minutes)") + ".")
+        self.rewarp("after pests")
 
     # ---------------- inventory, selling
     def inventory_full(self):
@@ -638,7 +972,7 @@ class Farmer:
 
     def summary(self):
         h = max(self.farm_secs / 3600, 1e-6)
-        msg = (f"farmed {self.farm_secs / 60:.0f} min, {self.lanes} lanes, {self.rewarps} laps; "
+        msg = (f"farmed {self.farm_secs / 60:.0f} min, {self.lanes} lanes, {self.rewarps} laps, {self.killed} pests; "
                f"handed {fmt(self.booked_value)} of crops to the trader (~{fmt(self.booked_value / h)}/h farming)")
         if self.t is not None:
             msg += f"; trader realised {fmt(self.t.ledger.realised)}"
@@ -655,6 +989,7 @@ class Farmer:
         next_break = self.farm_secs + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
         if self.slot is not None and selected_slot() != self.slot:
             m.player_inventory_select_slot(self.slot)
+        self.land()
         while True:
             try:
                 why = self.segment(human(SEGMENT_MIN[0], SEGMENT_MIN[1]))
@@ -662,6 +997,22 @@ class Farmer:
                 self.wait_until_quiet()
                 continue
             log(f"segment over ({why})")
+            if why == "pests":
+                try:
+                    self.hunt()
+                except UserActive:
+                    self.wait_until_quiet()
+                except (Stop, Interrupt):
+                    raise
+                except Exception as e:             # a bug in hunting mustn't stop the farm: farm on without it
+                    release_all()
+                    log(traceback.format_exc())
+                    say(f"§cPest hunt failed ({e}); hunting is off for this run. Details in farming/farm.log.")
+                    self.hunt_after = float("inf")
+                    if self.hoe_slot is not None:
+                        m.player_inventory_select_slot(self.hoe_slot)
+                    self.slot, self.hunting, self.expect = self.hoe_slot, False, None
+                continue
             if why == "hours":
                 say("§aTime's up.")
                 break
@@ -720,6 +1071,31 @@ def cmd_end():
     save_config(cfg)
     m.echo(f"{TAG} §aEnd saved at {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f} "
            f"({xz_dist(pos, cfg['start']):.0f} blocks from the start). Try §e\\farm solo§a, then §e\\farm run <cap>§a.")
+
+
+def cmd_pests():
+    """What the hunter would see: the scoreboard's pest count, flight, and armour stands nearby."""
+    probe = Probe()
+    lines = bzauto.scoreboard_lines()
+    f = Farmer.__new__(Farmer)
+    f.pests, f.pest_said, f.probe = 0, time.time(), None
+    Farmer.check_pests(f, lines)
+    st = probe.player_state()
+    m.echo(f"{TAG} scoreboard pests: §f{f.pests}§r | flying {st['flying']}, can fly {st['mayfly']}, on ground {st['ground']}")
+    me = tuple(m.player().position)
+    stands = sorted(probe.stands(PEST_SCAN), key=lambda s: math.dist(s["pos"], me))
+    log("PESTS scoreboard: " + " | ".join(lines))
+    found = 0
+    for s in stands[:60]:
+        kind = is_pest(s)
+        line = (f"{kind or '-':4} {math.dist(s['pos'], me):5.1f}m {s['pos'][0]:.1f} {s['pos'][1]:.1f} {s['pos'][2]:.1f} "
+                f"head_id={s['head_id']!r} head={s['head']!r} name={s['name']!r} invisible={s['invisible']}")
+        log("PESTS " + line)
+        if kind:
+            found += 1
+            m.echo(f"{TAG} §a{line}")
+    m.echo(f"{TAG} {found} pest stand(s) among {len(stands)} armour stands within {PEST_SCAN:.0f} blocks. "
+           f"All of them are listed in farming/farm.log.")
 
 
 def cmd_status():
@@ -810,13 +1186,16 @@ def main(args):
         cmd_end()
     elif cmd == "status":
         cmd_status()
+    elif cmd == "pests":
+        cmd_pests()
     elif cmd == "run":
         cmd_farm(rest, trade=True)
     elif cmd == "solo":
         cmd_farm(rest, trade=False)
     else:
         m.echo(f"{TAG} §fCommands: §e\\farm setup <crop> [left|right] [step N|drop]§7, §e\\farm end§7, "
-               f"§e\\farm run <cap> [slots N] [fixed] [hours H]§7, §e\\farm solo [hours H]§7, §e\\farm status")
+               f"§e\\farm run <cap> [slots N] [fixed] [hours H]§7, §e\\farm solo [hours H]§7, §e\\farm status§7, "
+               f"§e\\farm pests")
 
 
 if __name__ == "__main__":

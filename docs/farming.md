@@ -24,11 +24,10 @@ Pressing a key or moving the mouse just pauses it; it carries on from the farm s
 It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader keeps trading.
 
 ### Setup (once)
-1. **Get an Agronomy Sack.** Sizes: Small 2,240 / Medium 6,720 / Large 20,160 per item. Also get a **Personal
-   Farming Compactor**, set to the crop's enchanted forms. Your Personal Compactor 4000 is a legacy item that
-   "no longer compacts materials"; `/reclaim` swaps it for 6 Personal Skill Compactors. A Farming Compactor 4000
-   is also ~100k on the AH. **Without a sack, crops land in the inventory and it fills in about 20 seconds.**
-   The farm warns about this and stops.
+1. **Get an Agronomy Sack and a Personal Farming Compactor** (see the shopping list in section 3). Crops then
+   go to the sack and get compacted there. **Without a sack, crops land in the inventory and it fills in about
+   20 seconds.** The farm warns about this and stops. Your old Personal Compactor 4000 is a legacy item that
+   "no longer compacts materials" (`/reclaim` swaps it for 6 Personal Skill Compactors).
 2. **Get a tool with Replenish** for carrot, potato, wheat, wart or cocoa. The Advanced Gardening Hoe (SkyMart,
    5 + 20 Brass, needs Garden 3 and Farming 7) has Replenish I and +15 FF. The wiki calls the Garden currency
    "Brass"; it used to be Copper.
@@ -45,10 +44,28 @@ It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader ke
 Settings are at the top of `farm.py`. The log is `farming/farm.log`; trader lines still go to
 `bazaar/trader.log`. Offline tests: `cd bazaar; python -m unittest test_farm_sim`.
 
+### Pest hunting (from Garden 5)
+When the scoreboard shows `PEST_KILL_AT` (3) pests, one below the 4-pest fortune penalty, the farm:
+1. stops and switches to the vacuum in your hotbar (any `*VACUUM*` item);
+2. starts flying (double-tap jump) and climbs 4 blocks above the farm start;
+3. looks for pests within 96 blocks. A pest is an invisible armour stand wearing a `<NAME>_CREATURE` head, or
+   its name tag (the pest symbol or name). If it sees none, it looks again from above the plot's middle;
+4. flies to the nearest pest, following it with the camera at 140-260 deg/s (smooth, no snaps). Within 5 blocks
+   it holds right click until the pest is gone. It moves on to the next pest and climbs 3 blocks if it gets stuck;
+5. switches back to the hoe, `/warp garden`s to the farm start, stops flying, lands and farms on.
+
+It gives up a pest after 25 s and the whole hunt after 150 s. If it killed none, it waits 5 minutes before
+trying again. If flight isn't allowed it waits 30 minutes. If hunting hits an unexpected error, it switches
+hunting off for that run and keeps farming. The watchdog stays on while it flies (with a looser teleport
+limit). **Check first:** stand near some pests and run `\farm pests`. It shows the scoreboard's pest count, your
+flight state, and which armour stands it takes for pests; all stands nearby go to `farming/farm.log`. Settings
+start at `PEST_KILL`. If the vacuum only works closer than 5 blocks, lower `VACUUM_RANGE`.
+
 **Untested in-game** (check on the first run):
 - the `/gfs` syntax. It tries the item id, then the display name, and logs any "sack" chat lines;
 - how the Garden spawn and `/warp garden` behave;
-- whether the scoreboard shows "Garden" or "Plot".
+- whether the scoreboard shows "Garden" or "Plot";
+- pest hunting: whether pests are spotted (`\farm pests`), flight, and the vacuum's real range.
 
 ## 2. Which crop now
 
@@ -69,43 +86,52 @@ Garden XP comes from crop milestones (farming does this) and visitors. **Pests**
 Farming Fortune drops (-5%, up to -75% at 8), and they can only be killed with a SkyMart vacuum. The farm warns at 4.
 Killing pests is not automated yet.
 
-## 3. Gear: what to buy, in order
+## 3. Exact shopping list (Kiwi: Farming 17, Garden 4, Wheat VII, Carrot V)
 
-Rule of thumb: **each +100 Farming Fortune (FF) = about +285k coins/h on carrots.** That assumes about 18 blocks/s
-(~65k blocks/h), which depends on your layout. **Most armour is locked by Farming level, not coins**: Tater 20,
-Cropie 30, Squash 35, Fermento 40, Helianthus 50. So the first big investment is levels, and the macro itself
-gets those.
+Rule of thumb: **each +100 Farming Fortune (FF) = about +285k coins/h on carrots** (assuming ~18 blocks/s,
+which depends on your layout). **Most armour is locked by Farming level, not coins**: Tater 20, Cropie 30,
+Squash 35, Fermento 40, Helianthus 50. So the first big investment is levels, and the macro itself gets those.
+Prices are the lowest Auction House BIN or Bazaar price at 19:50 on 2026-12-15.
 
-### Now (Farming 17, Garden 4), about 15m total
-| Item | Cost (AH / Bazaar, 19:50) | FF | Payback |
-|---|---|---|---|
-| Agronomy Sack + Farming Compactor | craft / ~100k | needed | needed |
-| Advanced Gardening Hoe | 25 Brass | +15, Replenish | needed |
-| Harvesting V on the hoe | enchanting table (cheap) | +62.5 | at once |
-| Turbo-Carrot V | 0.72m | +25 (carrot) | ~10 h |
-| Farming for Dummies x5 | 5 x 0.12m | +25 | ~8 h |
-| **Mooshroom Cow, Legendary Lvl 100** | **~10m** | +100 (+0.7 per 20 Strength) + mushroom drops | **~35 h** |
-| Sprout armour (Farming 15) | ~0.6m a piece | +60 set | ~14 h |
-| Peony equipment (Garden 3, Farming 10) | ~0.2-1.1m a piece | +5 each, grows with visitors | ~35 h |
-| Garden plots | Compost 5.8k each on the Bazaar | +3 per plot | |
+### Step 1: today, about 4m total
+| # | Get | Where / how | Cost | Why |
+|---|---|---|---|---|
+| 1 | **Personal Farming Compactor 4000** | craft: 6 Enchanted Carrot (Carrot IV) | ~1.5k | compacts crops in your sacks. Put it in the accessory bag |
+| 2 | **Beginner + Small Agronomy Sack** | craft: 8 Wheat + 1 Leather, then + 8 Enchanted Wheat (Wheat V) | ~5k | crops go here, not the inventory (2,240 per item) |
+| 3 | **Advanced Gardening Hoe** | SkyMart: Basic (5 Brass), then upgrade (+20 Brass). Brass comes from Garden visitors | 25 Brass | **Replenish**, so carrots replant; +15 FF |
+| 4 | Harvesting V on the hoe | enchanting table (you're Enchanting 36) | small | +62.5 FF |
+| 5 | **SkyMart Vacuum in your hotbar** | you already own one | 0 | pest hunting (pests start at Garden 5) |
+| 6 | Peony Bracelet / Belt / Necklace / Cloak | AH (rare, unreforged) | 0.2 + 0.3 + 0.5 + 1.1 ≈ **2.1m** | +5 FF each, growing with visitors served (Garden 3, Farming 10) |
+| 7 | Sprout armour, 4 pieces | AH | ~0.6m each ≈ **2.4m** | +60 FF set (Farming 15) |
+| 8 | Garden plots 2, 3, 4 | Desk; Compost on the Bazaar (2 + 4 + 8 = 14) | ~85k | +3 FF each, room for more farm |
+| 9 | Pet: your **Legendary Rabbit** | already owned | 0 | Farming XP is the bottleneck until Farming 30 (the wiki says Rabbit until 40) |
 
-Pet choice: the wiki says Mooshroom Cow makes ~700k/h more than Elephant at endgame, from extra mushrooms. It is
-also cheaper (Elephant: Legendary Lvl 100 18m for +150, Mythic 50m for +200). Expected FF with all of the above:
-~330, so carrots ≈ **1.2m/h**, plus ~11% from selling by offer, plus the trader.
+**Wheat first, for one session:** farm wheat (`\farm setup wheat`) until Wheat collection VIII and then X,
+and upgrade the sack to Medium (256 Enchanted Wheat) and then **Large** (512, 20,160 per item). That's about
+300k of Enchanted Wheat, or farm it yourself. Then build the carrot farm.
 
-### Next steps, as the macro levels you
-- **Farming 18:** Farmer Boots, 0.54m. +1 FF per Farming level on the Garden.
-- **Farming 20:** Tater armour, ~0.7m a piece, Bustling reforge. After that, Gauss Carrot Shovel Mk I
-  (250 Brass, Farming 10+). It levels as you farm: Mk II at tool level 15, Mk III at 30, and crop fortune rises
-  from +4 to +200. Then Cultivating (4.2m; it levels itself up to +20).
-- **Farming 21:** Rancher's Boots, 2.05m. Same FF as Farmer Boots, plus a speed cap you set exactly per farm.
-- **Garden 7 + Farming 20:** Blossom equipment, ~8-14m a piece, +7 each and up to +29.5 with visitors.
-- **Farming 30:** Cropie armour, ~3.5-5.8m a piece. **Farming 35:** Squash. **Farming 40:** Fermento. At that
-  point the meta moves to pest farming on wheat (+25-50%, per the pasted guide; not checked).
+### Step 2: when you can (about 1m + Brass)
+| Get | Cost | Why |
+|---|---|---|
+| **Gauss Carrot Shovel Mk I** (SkyMart, Farming 10) | 250 Brass | the carrot tool you'll keep: it levels as you farm (Mk II at 15, Mk III at 30, up to +200 crop fortune) |
+| on it: Harvesting V→VI, **Turbo-Carrot V**, **5x Farming for Dummies** | 1.0m + 0.72m + 0.62m | +12.5 / +25 / +25 FF. Put these on the Gauss, not the starter hoe |
+| Green Bandana on your pet | 0.15m | +4 FF per Garden level |
+| Garden plots 5-8 (intermediate: 16 + 24 + 32 + 48 Compost) | ~0.7m | +12 FF |
 
-Rough FF and income by stage: ~330 now (~1.2m/h), ~700 at Farming 30 (~2.5m/h), ~1,100-1,300 at Farming 40
-(~4-4.5m/h before pests). These are estimates: block rate and wisdom are assumed, not measured.
-Farming XP needed: 17 → 30 is ~7.9M, about 20-25 macro hours. 30 → 40 is another ~17.5M.
+### Step 3: as the macro levels you
+| At | Get | Cost (AH) |
+|---|---|---|
+| Farming 18 | Farmer Boots | 0.54m |
+| Farming 20 | Tater armour (sell the Sprout) + Bustling reforges | ~0.7m a piece |
+| Farming 21 | Rancher's Boots (sell the Farmer Boots): same FF, plus a speed cap you set exactly per farm | 2.05m |
+| Garden 7 + Farming 20 | Blossom equipment (sell the Peony) | ~8-14m a piece |
+| Farming 30 | **Legendary Mooshroom Cow Lvl 100** (from here coins matter more than XP) + Cropie armour | ~10m + ~3.5-5.8m a piece |
+| Farming 30 | Cultivating on the Gauss (levels itself to +20) | 4.2m |
+| Farming 35 / 40 | Squash, then Fermento armour; consider switching to wheat + pest farming (the meta at 40) | |
+
+Rough FF and income by stage: ~250 after step 1 (~1m/h), ~320 after step 2 (~1.2m/h), ~700 at Farming 30
+(~2.5m/h), ~1,100-1,300 at Farming 40 (~4-4.5m/h before pests). These are estimates: block rate and wisdom are
+assumed, not measured. Farming XP needed: 17 → 30 is ~7.9M, about 20-25 macro hours. 30 → 40 is another ~17.5M.
 
 **Spending more:** past this list, big money can't buy fortune until the level gates open. Coins do more in the
-trader cap (it compounds) and the Bazaar Flipper upgrade, until Farming 30/40 makes Cropie and Fermento buyable.
+trader cap (it compounds) and the Bazaar Flipper upgrade until then.

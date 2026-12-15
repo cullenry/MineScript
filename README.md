@@ -24,13 +24,15 @@ run a script by typing `\<filename>` in chat.
 ### `\farm`: Garden farming + trading
 Walks a lane farm with left click held. It turns round at each lane end and warps back with `/warp garden`
 after each lap. Every 4-8 minutes it runs one `\bzauto` cycle through `/bz`, and it sells the farmed
-crops by sell offer, taking them out of your sacks with `/gfs`.
+crops by sell offer, taking them out of your sacks with `/gfs`. From Garden 5 it also hunts pests: it flies
+to each one with your vacuum, then warps back and farms on.
 
 ```
 \farm setup carrot left        at the first lane start (then set your Garden spawn there)
 \farm end                      at the last lane end
 \farm solo                     farm only (test one lap first)
 \farm run 40m                  farm + trade with a 40m cap   (options: slots N, fixed, hours H)
+\farm pests                     what the pest hunter sees (check this near some pests first)
 ```
 Needs an Agronomy Sack plus a Personal Farming Compactor, a Replenish tool, and a Booster Cookie.
 Details: [docs/farming.md](docs/farming.md).

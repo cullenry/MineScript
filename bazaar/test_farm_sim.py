@@ -5,6 +5,7 @@ python -m unittest -v test_farm_sim
 import os
 import queue
 import sys
+import math
 import tempfile
 import time as _time
 import types
@@ -71,7 +72,15 @@ class World:
     def __init__(self, mode="drop", lanes=4, length=20.0):
         self.mode, self.n, self.L = mode, lanes, length
         self.t = 1_000_000.0
-        self.keys = {k: False for k in ("left", "right", "forward", "attack")}
+        self.keys = {k: False for k in ("left", "right", "forward", "attack", "jump", "sneak", "use")}
+        self.flying = False
+        self.mayfly = True
+        self.slot = 0
+        self.vac_slot = 1
+        self.pests = []             # [x, y, z] of each pest's armour stand
+        self.dmg = {}
+        self.jump_taps = []
+        self.ground_y = 100.0
         self.rot = [0.0, 30.0]
         self.start = (self.L, 100.0, 0.0)
         self.pos = list(self.start)
@@ -94,6 +103,14 @@ class World:
                 if self.t >= ev[0]:
                     self.events.remove(ev)
                     ev[1]()
+            if self.flying:
+                yaw = math.radians(self.rot[0])
+                if self.keys["forward"]:
+                    self.pos[0] += -math.sin(yaw) * 8.0 * d
+                    self.pos[2] += math.cos(yaw) * 8.0 * d
+                self.pos[1] += (5.0 if self.keys["jump"] else 0) * d - (5.0 if self.keys["sneak"] else 0) * d
+                self.vacuum(d)
+                continue
             if self.fall_to is not None:
                 self.pos[1] = max(self.fall_to, self.pos[1] - self.FALL * d)
                 if self.pos[1] <= self.fall_to:
@@ -108,6 +125,51 @@ class World:
                 at_end = (k % 2 == 0 and self.pos[0] <= 0.0 and dx < 0) or (k % 2 == 1 and self.pos[0] >= self.L and dx > 0)
                 if at_end and k < self.n - 1:
                     self.fall_to = 100.0 - 3 * (k + 1)
+
+
+def _vacuum(self, d):
+    if not (self.keys["use"] and self.slot == self.vac_slot):
+        return
+    eye = (self.pos[0], self.pos[1] + 1.62, self.pos[2])
+    for p in list(self.pests):
+        if math.dist(eye, (p[0], p[1] + 1.4, p[2])) <= 5.0:
+            k = id(p)
+            self.dmg[k] = self.dmg.get(k, 0) + d
+            if self.dmg[k] >= 0.6:
+                self.pests.remove(p)
+
+
+def _press_jump(self, on):
+    if on and not self.keys["jump"]:
+        self.jump_taps = [t for t in self.jump_taps if self.t - t < 0.4] + [self.t]
+        if len(self.jump_taps) >= 2 and self.mayfly:
+            self.flying = not self.flying
+            self.jump_taps = []
+            if not self.flying and self.pos[1] > self.ground_y:
+                self.fall_to = self.ground_y
+    self.keys["jump"] = on
+
+
+World.vacuum = _vacuum
+World.press_jump = _press_jump
+
+
+class FakeProbe:
+    def __init__(self, world):
+        self.w = world
+
+    def player_state(self):
+        w = self.w
+        return {"flying": w.flying, "mayfly": w.mayfly,
+                "ground": not w.flying and w.fall_to is None and w.pos[1] <= w.ground_y + 0.01}
+
+    def stands(self, radius):
+        out = [{"pos": (5.0, 100.0, -3.0), "head_id": "", "head": "", "name": "Bazaar", "invisible": False}]
+        for p in self.w.pests:
+            out.append({"pos": tuple(p), "head_id": "BEETLE_CREATURE", "head": "Beetle", "name": "", "invisible": True})
+            out.append({"pos": (p[0], p[1] + 2.0, p[2]), "head_id": "", "head": "", "name": "\u0d60 Beetle 5\u2764",
+                        "invisible": True})
+        return out
 
 
 class FakeClock:
@@ -127,7 +189,11 @@ class FakeGui:
     def screen(self):
         return None
 
+    vacuum = False
+
     def inventory(self):
+        if self.vacuum:
+            return [types.SimpleNamespace(index=1, sb_id="SKYMART_VACUUM", count=1, name="SkyMart Vacuum")]
         return []
 
     def mouse_pos(self):
@@ -150,12 +216,17 @@ def install(world):
     def set_rot(y, p):
         world.rot[:] = [y, p]
     M.player_set_orientation = set_rot
-    for k in ("left", "right", "forward", "attack"):
+    for k in ("left", "right", "forward", "attack", "sneak", "use"):
         setattr(M, f"player_press_{k}", lambda on, k=k: world.keys.__setitem__(k, on))
-    for k in ("backward", "jump", "sprint", "sneak", "use"):
+    M.player_press_jump = world.press_jump
+    for k in ("backward", "sprint"):
         setattr(M, f"player_press_{k}", lambda on: None)
-    M.player_inventory = lambda: [types.SimpleNamespace(slot=0, selected=True)]
-    M.player_inventory_select_slot = lambda n: 0
+    M.player_inventory = lambda: [types.SimpleNamespace(slot=world.slot, selected=True)]
+
+    def select(n):
+        prev, world.slot = world.slot, n
+        return prev
+    M.player_inventory_select_slot = select
 
     def execute(cmd):
         if cmd.startswith("/warp garden"):
@@ -163,7 +234,8 @@ def install(world):
             world.pos[:] = list(world.start)
             world.fall_to = None
     M.execute = execute
-    bzauto.scoreboard_lines = lambda: ["The Garden", "Plot - 2"]
+    bzauto.scoreboard_lines = lambda: (["The Garden", f"Plot - 1 \u0d60 x{len(world.pests)}"] if world.pests
+                                       else ["The Garden", "Plot - 1"])
 
 
 def restore():
@@ -171,10 +243,12 @@ def restore():
     bzauto.time = _time
 
 
-def make_farmer(world, step=0.0):
+def make_farmer(world, step=0.0, vacuum=False):
     cfg = {"crop": "carrot", "start": list(world.start), "end": list(world.end), "yaw": 0.0, "pitch": 30.0,
            "slot": 0, "dir": "left", "step": step}
-    return farm.Farmer(FakeGui(), FakeEQ(), cfg, None)
+    gui = FakeGui()
+    gui.vacuum = vacuum
+    return farm.Farmer(gui, FakeEQ(), cfg, None, probe=FakeProbe(world))
 
 
 class FarmSimTest(unittest.TestCase):
@@ -247,6 +321,56 @@ class FarmSimTest(unittest.TestCase):
             f.segment(1.0)
 
 
+class PestTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+
+    def test_hunts_and_kills_pests_then_farms_on(self):
+        w = World("drop", lanes=4)
+        install(w)
+        w.pests = [[10.0, 99.0, 6.0], [2.0, 100.5, -5.0], [16.0, 98.0, 9.0]]
+        f = make_farmer(w, vacuum=True)
+        why = f.segment(2.0)
+        self.assertEqual(why, "pests")
+        f.hunt()
+        self.assertEqual(w.pests, [], "every pest vacuumed")
+        self.assertEqual(f.killed, 3)
+        self.assertFalse(w.flying, "landed after the hunt")
+        self.assertEqual(w.slot, 0, "back on the hoe")
+        self.assertEqual(f.slot, 0)
+        self.assertLess(farm.xz_dist(w.pos, w.start), 1.0, "warped back to the farm start")
+        self.assertFalse(any(w.keys.values()))
+        self.assertEqual(f.segment(0.5), "time", "farms on afterwards")
+
+    def test_no_vacuum_means_no_hunt(self):
+        w = World("drop", lanes=4)
+        install(w)
+        w.pests = [[10.0, 99.0, 6.0], [2.0, 100.5, -5.0], [16.0, 98.0, 9.0]]
+        f = make_farmer(w, vacuum=False)
+        self.assertEqual(f.segment(0.5), "time")
+        self.assertFalse(w.flying)
+
+    def test_cant_fly_gives_up_quietly(self):
+        w = World("drop", lanes=4)
+        install(w)
+        w.mayfly = False
+        w.pests = [[10.0, 99.0, 6.0]] * 3
+        f = make_farmer(w, vacuum=True)
+        f.pests = 3
+        f.hunt()
+        self.assertEqual(f.killed, 0)
+        self.assertGreater(f.hunt_after, w.t + 1000)
+        self.assertEqual(w.slot, 0)
+
+    def test_pest_recognition(self):
+        self.assertEqual(farm.is_pest({"head_id": "MITE_CREATURE", "head": "", "name": ""}), "body")
+        self.assertEqual(farm.is_pest({"head_id": "", "head": "", "name": "\u0d60 Mite 3\u2764"}), "tag")
+        self.assertEqual(farm.is_pest({"head_id": "", "head": "", "name": "Field Mouse"}), "tag")
+        self.assertIsNone(farm.is_pest({"head_id": "", "head": "", "name": "Bazaar"}))
+        self.assertIsNone(farm.is_pest({"head_id": "", "head": "Fly", "name": ""}), "a bare head item isn't enough")
+        self.assertIsNone(farm.is_pest({"head_id": "", "head": "", "name": "Butterfly Garden"}))
+
+
 class StubTrader:
     """Just what Farmer.pull_stock uses, with a real Ledger in a temp file."""
     def __init__(self, inv, sack, bid=234.0, bought_week=4_600_000):
@@ -301,7 +425,7 @@ class PullStockTest(unittest.TestCase):
                 t.inv += k
         M.execute = execute
         f = farm.Farmer(FakeGui(), FakeEQ(), {"crop": "carrot", "start": list(w.start), "end": list(w.end),
-                                              "yaw": 0.0, "pitch": 30.0, "slot": 0}, t)
+                                              "yaw": 0.0, "pitch": 30.0, "slot": 0}, t, probe=FakeProbe(w))
         return f, t
 
     def test_pulls_and_books_at_instant_sell(self):
