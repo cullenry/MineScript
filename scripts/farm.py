@@ -14,6 +14,7 @@ Usage (in-game chat):
   \\farm solo [hours H]          farm only, no trading
   \\farm status                  the saved farm and the totals of the last run
   \\farm probe                   map the blocks around you to farm.log (to plan a farm's lanes)
+  \\farm probe map               a top-down map of 193x193 blocks around you -> farming/probe_map.txt
   \\farm pests                   what it sees: pest count, flight, nearby armour stands (to check pest detection)
 Stop: press END (or \\killjob <id>). Pressing any key or moving the mouse pauses it; it carries on
 (from the farm start) once you leave the game alone for a few seconds.
@@ -1175,6 +1176,67 @@ def cmd_probe(n=24):
     m.echo(f"{TAG} §7mapped {2 * n + 1} blocks ahead/behind and to each side -> farming/farm.log")
 
 
+MAP_FILE = os.path.join(FARM_DIR, "probe_map.txt")
+
+
+def map_char(top, floor):
+    """One map cell from the block at crop height (top) and the one under it (floor)."""
+    t, f = top.replace("minecraft:", "").split("[")[0], floor.replace("minecraft:", "").split("[")[0]
+    if t in ("potatoes",):
+        return "."
+    if t in ("wheat", "carrots", "beetroots", "nether_wart", "sugar_cane", "melon", "pumpkin", "cactus", "cocoa"):
+        return "c"
+    if t == "air" or t.endswith("grass") or t in ("short_grass", "tall_grass", "fern", "snow"):
+        return {"farmland": ",", "water": "~", "air": "o"}.get(f, "_")
+    if t == "water":
+        return "w"
+    if t == "barrier":
+        return "B"
+    if t.endswith("_slab"):
+        return "s" if "type=top" not in top else "S"
+    if t.endswith("_stairs"):
+        return "t"
+    if t.endswith(("_fence", "_wall", "_fence_gate", "_pane")) or t == "iron_bars":
+        return "F"
+    if t.endswith("_leaves"):
+        return "L"
+    if t.endswith(("_trapdoor", "_carpet", "_pressure_plate", "_button", "torch", "lantern")):
+        return "-"
+    return "P" if t.endswith(("_planks", "_log", "_wood")) else "#"
+
+
+def cmd_probe_map(r=96):
+    """A top-down character map of (2r+1)^2 blocks around you, at crop height, to farming/probe_map.txt."""
+    x0, y, z0 = (math.floor(v) for v in m.player().position)
+    xs, zs = range(x0 - r, x0 + r + 1), range(z0 - r, z0 + r + 1)
+    pos = [[x, yy, z] for z in zs for x in xs for yy in (y + 1, y)]
+    got = []
+    for i in range(0, len(pos), 4096):
+        got += m.getblocklist(pos[i:i + 4096])
+    odd = {}
+    rows = []
+    k = 0
+    for z in zs:
+        row = []
+        for x in xs:
+            top, floor = got[k], got[k + 1]
+            k += 2
+            c = map_char(top or "?", floor or "?")
+            if c == "#":
+                odd[top] = odd.get(top, 0) + 1
+            row.append("@" if (x, z) == (x0, z0) else c)
+        rows.append(f"{z:5d} " + "".join(row))
+    yaw = m.player().yaw % 360
+    with open(MAP_FILE, "w", encoding="utf-8") as fh:
+        fh.write(f"map at crop height y={y + 1} around {x0},{y},{z0} (yaw {yaw:.0f}); north (-z) is up, east (+x) right; "
+                 f"x from {x0 - r} to {x0 + r}\n")
+        fh.write("legend: . potato  c other crop  , empty farmland  ~ open water  w water  _ bare ground  o hole  "
+                 "P plank/log  s slab  S top slab  t stairs  F fence/wall  L leaves  - thin  B barrier  # other  @ you\n")
+        fh.write("other blocks: " + ", ".join(f"{b} x{n}" for b, n in sorted(odd.items(), key=lambda kv: -kv[1])[:30]) + "\n")
+        fh.write("\n".join(rows) + "\n")
+    m.echo(f"{TAG} §7mapped {len(xs)}x{len(zs)} blocks -> farming/probe_map.txt")
+
+
 def cmd_status():
     cfg = load_config()
     if not cfg:
@@ -1264,7 +1326,10 @@ def main(args):
     elif cmd == "status":
         cmd_status()
     elif cmd == "probe":
-        cmd_probe()
+        if len(args) > 1 and args[1].lower() == "map":
+            cmd_probe_map()
+        else:
+            cmd_probe()
     elif cmd == "pests":
         cmd_pests()
     elif cmd == "run":
