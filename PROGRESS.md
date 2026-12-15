@@ -26,6 +26,19 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 19:00: quicker menus, inventory diagnosis
+- Pacing: every menu wait is now a random (log-normal) amount in a named range, scaled by `MENU_SPEED` (1.0).
+  CLICK_DELAY 0.35-0.8 -> 0.2-0.5; HESITATE 3% 1.2-4 s -> 2% 0.8-2.5 s. These fixed waits became ranges:
+  AFTER_CONFIRM 0.45-0.9 (was 1.0), AFTER_CANCEL 0.4-0.8 (0.8), AFTER_CLOSE 0.15-0.35 (0.3), AFTER_CLAIM 0.3-0.6
+  (0.6-0.9), REREAD 0.5-0.9 (1.0), CRAFT_CLICK 0.2-0.45 (0.35-0.7). Planner secs_per_click 1.1 -> 0.75.
+  Most of an order's ~20 s is server round trips and the NPC reopen after each confirm (no Booster Cookie), not these waits.
+- "Hydra Heart in my hand for 10+ min": by design. It's an ingredient of a Box of Whale Bait craft (Ench Raw Cod +
+  Hydra Heart held, the Glistening Scale buy is outbid and waiting for the relist cooldown).
+- Stuck stock: the ledger holds leftovers that the listing step skipped SILENTLY (128 Cobblestone, 6 Rusty Coin, 1 Extremely
+  Real Shuriken, 1 Fly Shard, 1 Tank Zombie Shard, 11 Voracious Spider Shard, ...). Now it logs "not listing X: <why>"
+  once per reason. New `\bzauto inv` writes how every inventory slot maps (id, product, ledger) plus ledger stock it can't
+  find, to trader.log. Waiting on the user to run it.
+
 ## 2026-12-15 18:30: ledger cleanup
 - The user sold the 320 Enchanted Ender Pearls and the Flawless Ruby Gemstone by hand. With the trader stopped, the pearls
   were booked as sold at cost (realised unchanged at 24.82m). The ruby had no ledger stock. Backup of the state file

@@ -41,7 +41,7 @@ class Settings:
     multi_craft_units: int | None = None  # crafts with 2+ ingredients: a batch's ingredients must all fit in this many
                                           # item units at once (the auto-trader holds a whole set in one inventory)
     auto_crafted: frozenset = frozenset()  # items your Personal Compactor makes by itself: those steps need no clicks
-    secs_per_click: float = 1.1      # one Quick Craft click = one craft (with the trader's human-like delays)
+    secs_per_click: float = 0.75     # one Quick Craft click = one craft (with the trader's human-like delays)
     chain_max_loads: float = 12.0    # multi-step crafts: raw items compressed on arrival may need this many loads
     upside_cap: float = 0.05         # never count on more than +5% price drift
     spike_z: float = 2.0             # live price this many std-devs above its 7d mean = spike

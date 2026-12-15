@@ -9,6 +9,7 @@ Usage (in-game chat):
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
   \\bzauto screen          -> dump the open menu to the same file
+  \\bzauto inv             -> how the trader reads each inventory slot (and ledger stock it can't find) -> trader.log
 Stop: press END (or \\killjob <id>). Don't click in menus while it runs; it owns the GUI.
 
 Each cycle (every CYCLE_SECONDS):
@@ -111,7 +112,17 @@ USER_QUIET = 5              # you pressed a key / moved the mouse: the trader pa
                             # once you've left the game alone this many seconds
 STAFF_TAG = r"\[(ADMIN|MOD|HELPER|JR HELPER|GM|OWNER|STAFF)\]"
 ALERT_WORDS = r"\bmacro|\bbot\b|are you (there|afk|ok|here)|respond|you are afk|\blimbo\b|\bafk\b"             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
-CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
+# Menu pacing (2026-12-15: quicker, every wait a random amount in its range; never a fixed 1 s). MENU_SPEED scales all of
+# them at once: 1.0 = these ranges, 0.8 = 20% quicker, 1.3 = slower. Waits are log-normal (see human()), not uniform.
+MENU_SPEED = 1.0
+CLICK_DELAY = (0.2, 0.5)    # before each click (was 0.35-0.8)
+HESITATE = (0.02, 0.8, 2.5)  # now and then (2%) a longer pause before a click
+AFTER_CONFIRM = (0.45, 0.9)  # after confirming an order, for the "Setup!" chat line (was a fixed 1.0)
+AFTER_CANCEL = (0.4, 0.8)    # after Cancel Order (was a fixed 0.8)
+AFTER_CLOSE = (0.15, 0.35)   # after closing a menu (was a fixed 0.3)
+AFTER_CLAIM = (0.3, 0.6)     # between claims (was 0.6-0.9)
+REREAD = (0.5, 0.9)          # before re-reading the order list after claims / retrying the NPC (was a fixed 1.0)
+CRAFT_CLICK = (0.2, 0.45)    # between Quick Craft clicks (was 0.35-0.7)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
 USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.json; True/False to force
 SELL_ONLY_TRACKED = True    # Create Sell Offer lists ALL of an item in your inventory. If you hold more than the
@@ -158,6 +169,11 @@ def human(lo, hi):
     with an occasional longer one. Uniform random waits are a known bot tell."""
     med = lo + (hi - lo) * 0.4
     return max(lo * 0.8, min(med * math.exp(random.gauss(0.0, 0.35)), hi * 2.5))
+
+
+def menu_wait(rng):
+    """A menu wait from one of the ranges above, scaled by MENU_SPEED."""
+    return human(rng[0] * MENU_SPEED, rng[1] * MENU_SPEED)
 
 
 class Stop(Exception):
@@ -256,6 +272,7 @@ class Trader:
         self.tax = 0.0125
         self.no_coins_until = 0.0
         self.warned = set()
+        self.unlisted = {}                 # pid -> why its stock isn't being listed (logged once per reason)
         self.log_pos = None
         self.spent_cycle = 0.0
         self.last_orders = []
@@ -501,9 +518,9 @@ class Trader:
         the next menu). nav=False (claiming): wait for any change in the contents."""
         if slot is None:
             raise RuntimeError("button not found on " + repr(getattr(self.gui.screen(), "title", None)))
-        self.sleep(human(*CLICK_DELAY))
-        if random.random() < 0.03:                 # now and then a person hesitates
-            self.sleep(human(1.2, 4.0))
+        self.sleep(menu_wait(CLICK_DELAY))
+        if random.random() < HESITATE[0]:          # now and then a person hesitates
+            self.sleep(menu_wait(HESITATE[1:]))
 
         def shows(x):
             return x is not None and any(sl.index == slot.index and sl.name == slot.name for sl in x.slots)
@@ -533,7 +550,7 @@ class Trader:
     def close(self):
         if self.gui.screen() is not None:
             self.gui.close()
-            self.sleep(0.3)
+            self.sleep(menu_wait(AFTER_CLOSE))
 
     def fail(self, what, s):
         log(f"FAILED {what}\n{describe(s)}")
@@ -743,7 +760,7 @@ class Trader:
             s = self.wait(self.is_home, 3) if s is not None else None
             if s:
                 return s
-            self.sleep(1.0)
+            self.sleep(menu_wait(REREAD))
         return self.fail("couldn't open the Bazaar", self.gui.screen())
 
     def open_manage(self):
@@ -776,7 +793,7 @@ class Trader:
             self.click(find(s, "search"))
             if not self.wait(lambda s: s is not None and s.kind == "sign"):
                 return self.fail("search sign didn't open", self.gui.screen())
-            self.sleep(human(*CLICK_DELAY))
+            self.sleep(menu_wait(CLICK_DELAY))
             self.gui.fill_sign(name[:15])          # sign lines hold ~15 characters
         s = self.wait(target)
         t = target(s)
@@ -863,7 +880,7 @@ class Trader:
             if not self.wait(lambda x: x is not None and x.kind == "sign"):
                 self.fail("price sign didn't open", self.gui.screen())
                 return None
-            self.sleep(human(*CLICK_DELAY))
+            self.sleep(menu_wait(CLICK_DELAY))
             self.gui.fill_sign(f"{target:.1f}")
         elif btn:
             self.click(btn)
@@ -909,7 +926,7 @@ class Trader:
         self.click(btn)
         if not self.wait(lambda s: s is not None and s.kind == "sign"):
             return self.fail("amount sign didn't open", self.gui.screen())
-        self.sleep(human(*CLICK_DELAY))
+        self.sleep(menu_wait(CLICK_DELAY))
         self.gui.fill_sign(str(int(qty)))
         s = self.wait(lambda s: find(s, "top_plus") is not None or find(s, "custom_price") is not None)
         if not s:
@@ -937,7 +954,7 @@ class Trader:
             self.leave()
             return True
         self.click(find_btn(s, "confirm_buy"), wait=False)
-        self.sleep(1.0)
+        self.sleep(menu_wait(AFTER_CONFIRM))
         it = self.ledger.get(pid)
         it.buy_started = it.buy_started or time.time()
         self.ledger.save()
@@ -1376,10 +1393,10 @@ class Trader:
             if sl is None:
                 break
             self.click(sl, wait=False)
-            self.sleep(human(0.35, 0.7))
-        self.sleep(0.6)
+            self.sleep(menu_wait(CRAFT_CLICK))
+        self.sleep(menu_wait((0.35, 0.6)))
         self.close()                          # anything left on the cursor drops back into the inventory
-        self.sleep(0.4)
+        self.sleep(menu_wait((0.2, 0.4)))
         return True
 
     @staticmethod
@@ -1415,7 +1432,7 @@ class Trader:
             self.click(find(s, "custom_amount"))
             if not self.wait(lambda s: s is not None and s.kind == "sign"):
                 return self.fail("sell amount sign didn't open", self.gui.screen())
-            self.sleep(human(*CLICK_DELAY))
+            self.sleep(menu_wait(CLICK_DELAY))
             self.gui.fill_sign(str(int(qty)))
             s = self.wait(lambda s: find(s, "best_minus") is not None)
         if not s:
@@ -1449,7 +1466,7 @@ class Trader:
             self.leave()
             return True
         self.click(find_btn(s, "confirm_sell"), wait=False)
-        self.sleep(1.0)
+        self.sleep(menu_wait(AFTER_CONFIRM))
         self.ledger.get(pid).listed = time.time()
         self.ledger.save()
         say(f"§aSell offer§7: §f{name} §7@ {seen:,.1f}", VERBOSE)
@@ -1478,7 +1495,7 @@ class Trader:
                 return None
             return self.fail("no Cancel button in the order menu", s)
         self.click(btn)
-        self.sleep(0.8)
+        self.sleep(menu_wait(AFTER_CANCEL))
         say(f"§eCancelled§7 {o.side} {o.name} @ {o.price:,.1f}", VERBOSE)
         return True
 
@@ -1516,7 +1533,7 @@ class Trader:
             self.fail(f"flip {name}: the price sign didn't open", self.gui.screen())
             return None
         self.pending_flip = (pid, qty, o.price)
-        self.sleep(human(*CLICK_DELAY))
+        self.sleep(menu_wait(CLICK_DELAY))
         self.gui.fill_sign(f"{max(target, floor):.1f}")
         s = self.wait(lambda x: x is not None and title_has(x, "orders_title"), 5)
         end = time.time() + 4
@@ -1589,7 +1606,7 @@ class Trader:
                 claimed = True
             except RuntimeError as e:          # the list moved under us: read it again
                 log(f"claim: {e}; re-reading the list")
-            self.sleep(human(0.6, 0.9))
+            self.sleep(menu_wait(AFTER_CLAIM))
             s2 = self.gui.screen()
             if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
                 # clicked into the order's own menu instead of claiming: go back to the list
@@ -1701,7 +1718,7 @@ class Trader:
             return
         if claimed:
             # the list is rebuilt after claims and reads half-empty for a moment: reopen it for a clean read
-            self.sleep(1.0)
+            self.sleep(menu_wait(REREAD))
             s = self.open_manage()
             if not s:
                 return
@@ -1827,8 +1844,16 @@ class Trader:
             if pid in offered:
                 continue
             have = it.lot.qty if self.in_storage(pid) else inv.get(pid, 0)   # storage: the amount is typed in
-            if have <= 0 or it.lot.qty <= 0 or n_orders >= self.slots_max:
+            if it.lot.qty <= 0:
                 continue
+            if have <= 0 or n_orders >= self.slots_max:
+                why = (f"not found in the inventory (the ledger says {it.lot.qty:,})" if have <= 0
+                       else f"all {self.slots_max} order slots are in use")
+                if self.unlisted.get(pid) != why:          # say it once per reason, not every cycle
+                    self.unlisted[pid] = why
+                    log(f"not listing {self.names.get(pid, pid)}: {why}")
+                continue
+            self.unlisted.pop(pid, None)
             if SELL_ONLY_TRACKED and have > it.lot.qty:
                 if pid not in self.warned:
                     say(f"§eYou hold {have} {self.names.get(pid)} but the trader bought {it.lot.qty}; "
@@ -2221,6 +2246,36 @@ def cmd_record(gui):
                 m.echo(f"{TAG} stopped; {n} screens saved.")
 
 
+def cmd_inv(gui):
+    """Every inventory slot as the trader reads it (SkyBlock id, the product it maps to, what the ledger says), and
+    ledger stock it can't find. Written to trader.log and gui_record.txt."""
+    from bz import data, trader
+    products, _ = data.load_bazaar()
+    names, _ = data.load_items()
+    idx = trader.name_index(names, products)
+    led = trader.Ledger()
+    seen = {}
+    lines = [f"INVENTORY {time.strftime('%H:%M:%S')}"]
+    for sl in sorted(gui.inventory(), key=lambda x: x.index):
+        pid = sl.sb_id if sl.sb_id in products else idx.get(sl.name.lower())
+        it = led.items.get(pid) if pid else None
+        seen[pid] = seen.get(pid, 0) + sl.count
+        lines.append(f"  [{sl.index:>2}] {sl.count:>3}x {sl.name!r} id={sl.sb_id or '-'} -> "
+                     f"{pid or 'NOT A BAZAAR PRODUCT / UNKNOWN NAME'}"
+                     + (f" | ledger {it.lot.qty:,} @ {it.lot.cost:,.1f}{' craft:' + it.craft_to if it.craft_to else ''}"
+                        f"{' listed' if it.listed else ''}" if it and it.lot.qty else " | not the trader's"))
+    missing = [(pid, it) for pid, it in led.items.items() if it.lot.qty and not seen.get(pid)
+               and not pid.startswith(STORAGE_PREFIXES)]
+    if missing:
+        lines.append("  ledger stock NOT in the inventory: " + ", ".join(
+            f"{it.lot.qty:,} {names.get(pid)}{' (on offer)' if it.listed else ''}" for pid, it in missing))
+    text = "\n".join(lines)
+    log(text)
+    with open(RECORD_FILE, "a", encoding="utf-8", errors="replace") as f:
+        f.write("\n" + text + "\n")
+    m.echo(f"{TAG} §7Inventory written to trader.log ({len(lines) - 1} lines)")
+
+
 def cmd_screen(gui):
     text = describe(gui.screen())
     with open(RECORD_FILE, "a", encoding="utf-8", errors="replace") as f:
@@ -2238,13 +2293,15 @@ def main(args):
         cmd_record(gui)
     elif cmd == "screen":
         cmd_screen(gui)
+    elif cmd == "inv":
+        cmd_inv(gui)
     elif cmd in ("run", "dry"):
         cmd_trade(gui, rest, dry=(cmd == "dry"))
     elif cmd == "finish":
         cmd_trade(gui, rest, dry=False, finish=True)
     else:
         m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, "
-               f"§e\\bzauto record§7, §e\\bzauto screen")
+               f"§e\\bzauto record§7, §e\\bzauto screen§7, §e\\bzauto inv")
 
 
 if __name__ == "__main__":
