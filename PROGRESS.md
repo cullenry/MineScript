@@ -6,10 +6,8 @@ Each entry records the date, what changed, decisions made, and what's next.
 ## Open tasks / known issues
 - [x] Profile on MC 26.4 + Minescript 5.1 + Fabric API 26.4. The game launched and `system/version.txt` = 5.1 (2026-12-14).
 - [ ] After the first 26.4 launch: re-diff `system/lib/minescript.py` against `docs/minescript-api-v5.1.md`, and test each script (MC 26.x may change entity names and behaviour).
-- [ ] `farm.py` imports `from system.lib import minescript`. Switch it to `import minescript`.
 - [ ] Existing scripts use `except KeyboardInterrupt` for cleanup, which never runs in Minescript. Migrate them to the
       stop-key + `finally` pattern in `templates/python_script.py`.
-- [ ] `farm.py` hardcodes "front" as +z (`pz + 1`). It should use the player's yaw.
 - [ ] The SkyBlock Enhanced profile's `emanAimbot.py` differs from the main profile's copy. It is saved as `archive/emanAimbot_sbe.py`.
       Reconcile the two.
 
@@ -19,12 +17,43 @@ Each entry records the date, what changed, decisions made, and what's next.
 | eman.py, eman1.py, emanAimbot.py, emanAimbot2.py (+ archive/emanAimbot_sbe.py) | Enderman slayer helpers / aim tracking |
 | zombieSlayer.py | finds the nearest zombie, walks to it, aims and attacks |
 | fanatic_hunter.py | mob hunter (SkyBlock) |
-| farm.py | walks crop rows, breaking blocks |
+| farm.py | Garden lane-farm macro that hands over to bzauto for a Bazaar cycle every 4-8 min (docs/farming.md). Old version: archive/farm_old.py |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-15 20:05: \farm built (Garden macro + bzauto handoff), gear plan
+- `scripts/farm.py` (the old row walker is in archive/farm_old.py). `\farm setup <crop> [left|right] [step N|drop]` at
+  the first lane start, `\farm end` at the last lane end, `\farm solo` (farm only), `\farm run <cap> [slots N] [fixed]
+  [hours H]` (farm + trade). It holds left click and strafes. At a lane end (no movement for 0.35 s) it turns round,
+  either after walking N blocks forward or after dropping into the next lane. Near the saved end it runs
+  `/warp garden` (Garden spawn must be on the start). It's "lost" after 8 min with no lap, and stops after 3 of those.
+  Every 4-8 min, or after 2.5 min if an order filled, it runs one Trader.cycle() with the shared EventQueue and a fresh
+  watchdog anchor. Breaks every 50-100 farming min for 3-10 min (the trader idles and keeps trading).
+- Watchdog -> bzauto.alarm: camera turned by someone else (also checked before each of its own turns), XZ jump > 3
+  blocks, too far from the farm, held slot changed, a menu opened, no "Garden"/"Plot" on the scoreboard for 10 s, DMs
+  or staff in chat. Your keys, mouse, chat or Esc pause it and it restarts from the farm start. It warns at 4+ pests.
+- Selling: before each cycle `/gfs <id> <n>` (falls back to the display name) pulls the crop's enchanted forms from
+  the sacks. Capped at 16 stacks, 5m and 1 h of the item's insta-buy flow. Booked with ledger.bought at the instant-sell
+  price, so trader "realised" counts only the offer's extra. Skipped while the ledger holds or lists that item
+  (one offer at a time; the sack is the buffer).
+- bzauto: `curve_turn()` is now module level (Trader.turn_to wraps it); `Trader.no_trade` (the farm adds every
+  crop id: never flipped or crafted); `committed()` leaves no_trade stock out of the cap. **COMPACTOR = ()**: the NEU
+  repo says the Personal Compactor 4000 is legacy and "no longer compacts materials" (/reclaim -> 6 skill compactors;
+  the new ones only compact items in sacks). If raw Ender Pearls really still compact in your inventory, put
+  ENCHANTED_ENDER_PEARL back.
+- Tests: bazaar/test_farm_sim.py (12). A fake player walks drop/step farms on a fake clock: laps + rewarps,
+  watchdog cases, END, user pause, pull_stock limits and booking, cap exclusion. All 113 pass.
+- Facts gathered (docs/farming.md): Garden 4 (360 XP) -> carrot/potato unlocked; crop unlocks by Garden level; the
+  currency is now "Brass"; the Advanced Gardening Hoe (25 Brass) has Replenish; specialised tools are 250 Brass,
+  Mk II at tool lvl 15, Mk III at 30; armour gates Tater 20 / Cropie 30 / Squash 35 / Fermento 40 / Helianthus 50;
+  Agronomy Sack 2,240/6,720/20,160 per item; pests from Garden 5 (FF penalty from 4 pests). AH 19:50: Mooshroom L100
+  Leg ~10m, Elephant L100 Leg 18m / Mythic 50m, Farmer Boots 0.54m, Rancher's 2.05m, Sprout ~0.6m a piece, Cropie
+  3.5-5.8m a piece, Farming Compactor 4000 0.1m.
+- NOT tested in-game yet. First run: `\farm solo` for one lap, check the /gfs chat lines in farming/farm.log.
+  The deployed bzauto (COMPACTOR, no_trade) takes effect when the running trader restarts.
 
 ## 2026-12-15 19:45: money-method analysis (no code changes)
 - Profile Kiwi (API, 19:40): Combat 36, Mining 35, Enchanting 36, Taming 34, Farming 17, Fishing 10, Foraging 14,

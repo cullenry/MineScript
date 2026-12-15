@@ -46,9 +46,11 @@ docs/
   quick-reference.md        condensed cheat sheet of the API + gotchas (start here)
   human-like-input.md       what the server sees, rules for camera/timing/sessions, ABCurves verdict
   bazaar-how-it-works.md    Bazaar mechanics, API field meanings (the sides are inverted!), tax, limits, traps
+  farming.md                \farm (Garden macro + bzauto handoff): setup, crops, gear plan with prices
 scripts/                    the user's Minescript scripts (deployable; flat; file name = in-game command)
 templates/                  starting points for new scripts (python + pyjinn)
 archive/                    old variants and backups; NOT deployed
+farming/                    \farm's saved farm (farm.json) and log (farm.log, git-ignored)
 bazaar/                     standalone read-only Hypixel Bazaar planner (plain Python, NOT Minescript): plan/grow/trend/item/flips/crafts. See bazaar/README.md
 tools/deploy.ps1            copy scripts/ → game minescript folder (won't overwrite newer game copies unless -Force)
 tools/pull.ps1              copy game minescript folder → scripts/ (pick up scripts edited in-game)
@@ -78,7 +80,7 @@ tools/pull.ps1              copy game minescript folder → scripts/ (pick up sc
 
 ## 4. Conventions for code in this repo
 
-- `import minescript` or `import minescript as m`. Don't use `from system.lib import minescript`, which `farm.py` currently does.
+- `import minescript` or `import minescript as m`. Don't use `from system.lib import minescript`.
 - Start every new script from `templates/`. Each script needs:
   - a module docstring with **usage** and **how to stop**;
   - CONFIG constants at the top;
@@ -91,7 +93,7 @@ tools/pull.ps1              copy game minescript folder → scripts/ (pick up sc
 - Use `entities(type=..., sort="nearest", limit=N, max_distance=R)` filters rather than scanning everything.
 - Don't busy-loop: `time.sleep(0.05)` (1 tick) is a good default.
 - `§` colour codes work in `echo()` (e.g. `§a` green, `§c` red, `§e` yellow, `§7` grey).
-- Human-like input (camera turns, timing, sessions): follow `docs/human-like-input.md` and reuse `bzauto.py`'s `turn_to`/`smooth_look`.
+- Human-like input (camera turns, timing, sessions): follow `docs/human-like-input.md` and reuse `bzauto.curve_turn` (Trader.turn_to wraps it with the watchdog).
 - Keep one script = one command. Shared helpers go in a `.py` library in `scripts/` that both Python and Pyjinn can import, if compatible.
 
 ## 5. Workflow

@@ -1,53 +1,823 @@
-from system.lib import minescript
+"""\\farm: Garden crop macro. Every few minutes it stops and hands the game to \\bzauto for one Bazaar cycle,
+so farming and trading earn at the same time. The farmed crops are sold by bzauto too (sell offers).
+
+Usage (in-game chat):
+  \\farm setup <crop> [left|right] [step N | drop]
+        Stand at the START of the first lane, facing the crops at the angle you farm with, tool in hand.
+        crop: wheat carrot potato wart cane melon pumpkin cactus cocoa mushroom
+        left|right: which way the first lane goes (default left)
+        step N: at a lane end, walk N blocks forward into the next lane (flat farms)
+        drop:   lanes are stacked; at a lane end you fall to the next one (default)
+        Then set your Garden spawn on this spot, so /warp garden brings you back here.
+  \\farm end                    stand where the farm FINISHES (the last lane's end) and run this
+  \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
+  \\farm solo [hours H]          farm only, no trading
+  \\farm status                  the saved farm and the totals of the last run
+Stop: press END (or \\killjob <id>). Pressing any key or moving the mouse pauses it; it carries on
+(from the farm start) once you leave the game alone for a few seconds.
+
+What you need (see docs/farming.md):
+  - an Agronomy Sack plus a Personal Farming Compactor set to the crop's enchanted forms. Crops then go to
+    your sacks and get compacted there. Without a sack the inventory fills in seconds and the farm stops.
+  - a tool with Replenish for wheat/carrot/potato/wart/cocoa (the Advanced Gardening Hoe has it).
+  - a Booster Cookie, for /bz and /gfs anywhere.
+Selling: before each Bazaar cycle it pulls the crop's enchanted items out of your sacks (/gfs) into the
+inventory, books them in the trader's ledger at the instant-sell price, and bzauto lists them with a sell offer
+(best offer -0.1, never below instant-sell + margin). One sell offer per item; the sack holds the rest until it sells.
+It sells EVERY item of the crop's enchanted forms in your inventory, so don't keep your own there.
+"""
+import json
+import math
+import os
+import queue
+import random
+import re
+import sys
 import time
+import traceback
+from collections import deque
 
-# --- SETTINGS ---
-SPEED = 0.1         # delay per step
-CLICK_DURATION = 0.15  # hold left-click for this long
-ROW_LENGTH = 10     # number of blocks per row (adjust to field)
-TURN_TIME = 0.5     # time to turn 90 degrees
+import minescript as m
+from minescript import EventQueue, EventType
 
-# --- FUNCTIONS ---
-def is_on_soil():
-    px, py, pz = minescript.player().position
-    block_below = minescript.getblock(int(px), int(py - 1), int(pz))
-    return "farmland" in block_below or "grass" in block_below
+import bzgui
+import bzauto
+from bzauto import Interrupt, Stop, UserActive, curve_turn, human
 
-def mine_block_in_front():
-    px, py, pz = minescript.player().position
-    # Block directly in front of player
-    x, y, z = int(px), int(py), int(pz + 1)  # adjust z if facing other direction
-    minescript.player_look_at(x + 0.5, y + 0.5, z + 0.5)
-    time.sleep(0.02)
-    minescript.player_press_attack(True)
-    time.sleep(CLICK_DURATION)
-    minescript.player_press_attack(False)
+# --- CONFIG -----------------------------------------------------------------
+TAG = "§a[farm]§r"
+STOP_KEY = 269                 # GLFW_KEY_END
+FARM_DIR = os.path.join(os.path.dirname(bzauto.WORKSPACE), "farming")
+CONFIG_FILE = os.path.join(FARM_DIR, "farm.json")
+LOG_FILE = os.path.join(FARM_DIR, "farm.log")
 
-def walk_forward(steps):
-    minescript.player_press_forward(True)
-    for _ in range(steps):
-        if is_on_soil():
-            mine_block_in_front()
-        time.sleep(SPEED)
-    minescript.player_press_forward(False)
+# Farming / trading rhythm
+SEGMENT_MIN = (4.0, 8.0)       # minutes of farming between two Bazaar cycles (random each time)
+SEGMENT_EARLY = 2.5            # after this many minutes, one of the trader's orders filling ends the segment early
+BREAK_EVERY_MIN = (50, 100)    # a short break after this many minutes of farming...
+BREAK_LENGTH_MIN = (3, 10)     # ...for this long (the trader keeps trading). None = no breaks
+MAX_HOURS = None               # stop after this long (also: \farm run 40m hours 4)
 
-def turn_right():
-    minescript.player_press_right(True)
-    time.sleep(TURN_TIME)
-    minescript.player_press_right(False)
+# Lanes
+LANE_GRACE = 0.6               # seconds after starting a lane before a stop can count as the lane end
+STUCK_SECS = 0.35              # no movement for this long = you've hit the lane's end wall
+STUCK_MOVE = 0.12              # blocks: "no movement"
+STEP_TIMEOUT = 1.5             # extra seconds allowed for a "step N" move
+DROP_FALL = 0.9                # blocks fallen = dropped into the next lane (drop mode)
+END_RADIUS = 1.2               # this close (x/z) to the saved end point = farm done: rewarp
+LOST_MIN = 8.0                 # no rewarp for this many minutes = lost in the farm: rewarp anyway
+LOST_LIMIT = 3                 # ...this many times in a row = stop with an alarm
+WARP_CMD = "/warp garden"
+WARP_TIMEOUT = 8.0
+START_RADIUS = 3.0             # after a rewarp you must be this close to the saved start
+DRIFT = (0.5, 0.4)             # yaw / pitch: up to this many degrees of variation, re-picked at lane changes
 
-# --- MAIN LOOP ---
-try:
-    while True:
-        # Walk one row
-        walk_forward(ROW_LENGTH)
-        # Turn right at end
-        turn_right()
-        # Move one block to start next row
-        minescript.player_press_forward(True)
-        time.sleep(SPEED)
-        minescript.player_press_forward(False)
-        # Turn right again to align for next row
-        turn_right()
-except KeyboardInterrupt:
-    minescript.player_press_forward(False)
+# Safety (things the farm never does itself: if one happens, someone else did it -> stop + alarm)
+WATCH_LOOK = 6.0               # degrees the camera turned that the farm didn't turn
+WATCH_TELEPORT = 3.0           # blocks moved sideways within one check (~0.1 s) = teleported
+LEAVE_MARGIN = 25.0            # blocks beyond the farm's size = pushed/teleported away
+GARDEN_GRACE = 10.0            # seconds without "Garden"/"Plot" on the scoreboard = not in the Garden any more
+MOUSE_MIN_MOVE = 4.0           # GUI pixels: the cursor moved = your hand on the mouse (pause, not alarm)
+USER_QUIET = 5.0               # seconds of no input from you before it carries on
+
+# Inventory / selling
+SELL = True                    # pull compacted crops from sacks and let bzauto sell them (False = leave them in sacks)
+MIN_FREE_SLOTS = 3             # fewer free inventory slots = sell now; still full afterwards = stop farming
+SPARE_SLOTS = 4                # free slots kept when pulling stock out of the sacks
+MAX_PULL_STACKS = 16           # at most this many stacks of one item pulled out per cycle...
+MAX_PULL_VALUE = 5_000_000     # ...worth at most this much at instant-sell...
+MAX_PULL_HOURS = 1.0           # ...and no more than buyers take in this many hours (its Bazaar insta-buy flow)
+RAW_WARN_STACKS = 4            # this many stacks of RAW crop in the inventory = it isn't going to a sack
+PEST_WARN = 4                  # pests in the Garden from which it warns (4+ = Farming Fortune penalty)
+
+# Crops: what lands in the sack (raw) and what the compactor makes (sell, best first). Item ids from the NEU recipes.
+CROPS = {
+    "wheat":    {"raw": ("WHEAT", "SEEDS"), "sell": ("ENCHANTED_HAY_BALE", "ENCHANTED_WHEAT", "BOX_OF_SEEDS",
+                                                     "ENCHANTED_SEEDS")},
+    "carrot":   {"raw": ("CARROT_ITEM",), "sell": ("ENCHANTED_CARROT",)},
+    "potato":   {"raw": ("POTATO_ITEM",), "sell": ("ENCHANTED_BAKED_POTATO", "ENCHANTED_POTATO")},
+    "wart":     {"raw": ("NETHER_STALK",), "sell": ("MUTANT_NETHER_STALK", "ENCHANTED_NETHER_STALK")},
+    "cane":     {"raw": ("SUGAR_CANE",), "sell": ("ENCHANTED_SUGAR_CANE", "ENCHANTED_SUGAR")},
+    "melon":    {"raw": ("MELON",), "sell": ("ENCHANTED_MELON_BLOCK", "ENCHANTED_MELON")},
+    "pumpkin":  {"raw": ("PUMPKIN",), "sell": ("POLISHED_PUMPKIN", "ENCHANTED_PUMPKIN")},
+    "cactus":   {"raw": ("CACTUS",), "sell": ("ENCHANTED_CACTUS", "ENCHANTED_CACTUS_GREEN")},
+    "cocoa":    {"raw": ("INK_SACK:3",), "sell": ("ENCHANTED_COCOA",)},
+    "mushroom": {"raw": ("RED_MUSHROOM", "BROWN_MUSHROOM"),
+                 "sell": ("ENCHANTED_HUGE_MUSHROOM_2", "ENCHANTED_HUGE_MUSHROOM_1",
+                          "ENCHANTED_RED_MUSHROOM", "ENCHANTED_BROWN_MUSHROOM")},
+}
+# ----------------------------------------------------------------------------
+
+
+def log(msg: str) -> None:
+    os.makedirs(FARM_DIR, exist_ok=True)
+    with open(LOG_FILE, "a", encoding="utf-8", errors="replace") as f:
+        f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
+
+
+def say(msg: str) -> None:
+    log(bzgui.clean(msg))
+    m.echo(f"{TAG} {msg}")
+
+
+def fmt(x: float) -> str:
+    for div, suf in ((1e9, "b"), (1e6, "m"), (1e3, "k")):
+        if abs(x) >= div:
+            return f"{x / div:.2f}{suf}"
+    return f"{x:.0f}"
+
+
+def load_config():
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(cfg):
+    os.makedirs(FARM_DIR, exist_ok=True)
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=1)
+
+
+def release_all():
+    for press in (m.player_press_forward, m.player_press_backward, m.player_press_left, m.player_press_right,
+                  m.player_press_jump, m.player_press_sprint, m.player_press_sneak, m.player_press_use,
+                  m.player_press_attack):
+        try:
+            press(False)
+        except Exception:
+            pass
+
+
+def selected_slot():
+    try:
+        return next((it.slot for it in m.player_inventory() if getattr(it, "selected", False)), None)
+    except Exception:
+        return None
+
+
+def xz_dist(a, b):
+    return math.hypot(a[0] - b[0], a[2] - b[2])
+
+
+def ang_diff(a, b):
+    return abs((a - b + 180) % 360 - 180)
+
+
+class _Chat:
+    """bzauto's chat watchdog without a trader (for \\farm solo)."""
+    def __init__(self):
+        self.me = m.player_name() if hasattr(m, "player_name") else ""
+
+    def route_chat(self, text):
+        if "[bzauto]" in text or "[farm]" in text:
+            return
+        bzauto.Trader.check_chat(self, text)
+
+
+# ============================================================ the farmer
+
+class Farmer:
+    def __init__(self, gui, events, cfg, trader=None):
+        self.gui, self.events, self.cfg, self.t = gui, events, cfg, trader
+        self.crop = CROPS[cfg["crop"]]
+        self.start = tuple(cfg["start"])
+        self.end = tuple(cfg["end"])
+        self.base_rot = (cfg["yaw"], cfg["pitch"])
+        self.slot = cfg.get("slot")
+        self.first_dir = cfg.get("dir", "left")
+        self.step = float(cfg.get("step", 0) or 0)
+        self.radius = xz_dist(self.start, self.end) + LEAVE_MARGIN
+        self.chat = trader if trader is not None else _Chat()
+        self.expect = None                 # the rotation the farm last set
+        self.last_pos = None
+        self.warping = False
+        self.mouse = None
+        self.user_at = 0.0
+        self.last_check = 0.0
+        self.last_slot_check = 0.0
+        self.last_log_read = 0.0
+        self.last_inv_check = 0.0
+        self.garden_seen = time.time()
+        self.last_garden_check = 0.0
+        self.warned = set()
+        self.pest_said = 0.0
+        self.dir = self.first_dir
+        self.hist = deque()
+        # totals for this run
+        self.farm_secs = 0.0
+        self.lanes = 0
+        self.rewarps = 0
+        self.lost_in_row = 0
+        self.last_rewarp = time.time()
+        self.left_end = False
+        self.booked = {}                   # item id -> units handed to the trader
+        self.booked_value = 0.0
+        self.handoffs = 0
+
+    # ---------------- events, safety
+    def pump(self):
+        """Your input, END, chat. Real key presses / mouse clicks are you (the farm's own presses aren't events)."""
+        try:
+            while True:
+                ev = self.events.get(block=False)
+                if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
+                    raise Stop()
+                if (ev.type == EventType.KEY and ev.action == 1) or ev.type == EventType.MOUSE:
+                    self.user("key" if ev.type == EventType.KEY else "mouse button")
+                if ev.type == EventType.CHAT:
+                    text = bzgui.clean(ev.message)
+                    if "[farm]" not in text:            # (our own status lines)
+                        self.chat.route_chat(text)
+        except queue.Empty:
+            pass
+        if self.gui.key_down(STOP_KEY):
+            raise Stop()
+        if self.t is not None and time.time() - self.last_log_read > 2.0:
+            self.last_log_read = time.time()
+            backlog = self.t.log_pos is None      # the first read replays chat from before: only [Bazaar] lines
+            for line in self.t.read_game_log():
+                if backlog and not line.startswith("[Bazaar]"):
+                    continue
+                if "sack" in line.lower():
+                    log(f"CHAT {line}")
+                self.t.route_chat(line)
+
+    def user(self, what):
+        self.user_at = time.time()
+        log(f"user input ({what}): pausing")
+        raise UserActive()
+
+    def sleep(self, secs):
+        end = time.time() + secs
+        while True:
+            self.pump()
+            self.check()
+            left = end - time.time()
+            if left <= 0:
+                return
+            time.sleep(min(0.05, left))
+
+    def check(self):
+        """Watchdog: camera turned, teleported, pushed away, hotbar changed, menu opened, left the Garden."""
+        now = time.time()
+        if now - self.last_check < 0.1:
+            return
+        self.last_check = now
+        mp = self.gui.mouse_pos()
+        mouse_moved = False
+        if mp == "away":
+            self.mouse = None
+        elif mp is not None:
+            mouse_moved = self.mouse is not None and math.dist(mp, self.mouse) > MOUSE_MIN_MOVE
+            self.mouse = mp
+        if mouse_moved:
+            self.user("mouse moved")
+        scr = self.gui.screen()
+        if scr is not None and not (self.warping and scr.kind != "container"):   # (a warp may show a loading screen)
+            if any(k in scr.cls for k in ("ChatScreen", "PauseScreen", "Inventory")):
+                self.user(f"{scr.cls} open")
+            raise Interrupt(f"a menu opened while farming: {scr.title or scr.cls}")
+        try:
+            pos = tuple(m.player().position)
+            rot = tuple(m.player_orientation())
+        except Exception:
+            return
+        if self.expect is not None and max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1])) > WATCH_LOOK:
+            raise Interrupt(f"camera moved {max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1])):.0f} "
+                            f"degrees by someone else")
+        if not self.warping and self.last_pos is not None:
+            jump = xz_dist(pos, self.last_pos)
+            if jump > WATCH_TELEPORT or pos[1] - self.last_pos[1] > 2.5:
+                raise Interrupt(f"teleported {max(jump, pos[1] - self.last_pos[1]):.1f} blocks")
+            if xz_dist(pos, self.start) > self.radius and xz_dist(pos, self.end) > self.radius:
+                raise Interrupt(f"{xz_dist(pos, self.start):.0f} blocks from the farm")
+        self.last_pos = pos
+        if self.slot is not None and now - self.last_slot_check > 1.0:
+            self.last_slot_check = now
+            sel = selected_slot()
+            if sel is not None and sel != self.slot:
+                raise Interrupt(f"held hotbar slot changed {self.slot} -> {sel}")
+        if now - self.last_garden_check > 2.0:
+            self.last_garden_check = now
+            lines = bzauto.scoreboard_lines()
+            if not lines or any("garden" in l.lower() or "plot" in l.lower() for l in lines):
+                self.garden_seen = now          # (no scoreboard at all = can't tell: don't alarm)
+            elif now - self.garden_seen > GARDEN_GRACE and not self.warping:
+                raise Interrupt("not in the Garden any more: " + " | ".join(lines[:4]))
+            self.check_pests(lines)
+
+    def check_pests(self, lines):
+        n = 0
+        for l in lines:
+            g = re.search(r"ൠ\s*x?\s*(\d+)", l) or re.search(r"pests?\W*(\d+)", l, re.I)
+            if g:
+                n = max(n, int(g.group(1)))
+        if n >= PEST_WARN and time.time() - self.pest_said > 600:
+            self.pest_said = time.time()
+            say(f"§e{n} pests in the Garden: from 4 your Farming Fortune drops (8 = -75%). Kill them with a vacuum.")
+
+    def wait_until_quiet(self):
+        """You're using the game: wait until you've left it alone for USER_QUIET s with no menu open.
+        END still stops; DMs / staff in chat still raise the alarm."""
+        release_all()
+        say(f"§7You're using the game; farm paused. It carries on {USER_QUIET:.0f}s after you stop.")
+        self.mouse = None
+        while time.time() - self.user_at < USER_QUIET:
+            try:
+                self.pump()
+            except UserActive:
+                pass                                   # (user_at is updated)
+            mp = self.gui.mouse_pos()
+            if mp not in (None, "away"):
+                if self.mouse is not None and math.dist(mp, self.mouse) > MOUSE_MIN_MOVE:
+                    self.user_at = time.time()
+                self.mouse = mp
+            if self.gui.screen() is not None:
+                self.user_at = time.time()
+            time.sleep(0.2)
+        self.expect = None                             # restart from the farm start
+        self.last_pos = None
+        self.mouse = None
+        say("§7Carrying on from the farm start.")
+
+    # ---------------- camera, movement
+    def verify_rot(self):
+        """Before the farm turns the camera itself: was it turned by someone else since the farm last set it?"""
+        if self.expect is None:
+            return
+        rot = m.player_orientation()
+        off = max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1]))
+        if off > WATCH_LOOK:
+            raise Interrupt(f"camera moved {off:.0f} degrees by someone else")
+
+    def set_rotation(self, yaw, pitch, smooth=True):
+        self.verify_rot()
+        if smooth:
+            curve_turn(yaw, pitch, self.sleep_plain)
+        y0, p0 = m.player_orientation()
+        if ang_diff(y0, yaw) > 0.05 or abs(p0 - pitch) > 0.05:      # small corrections: a short slide, not a snap
+            steps = random.randint(4, 9)
+            for i in range(1, steps + 1):
+                k = i / steps
+                m.player_set_orientation(y0 + ((yaw - y0 + 180) % 360 - 180) * k, p0 + (pitch - p0) * k)
+                time.sleep(0.016)
+        self.expect = tuple(m.player_orientation())
+
+    def sleep_plain(self, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            self.pump()
+            time.sleep(0.02)
+
+    def farm_rotation(self):
+        return (self.base_rot[0] + random.uniform(-DRIFT[0], DRIFT[0]),
+                max(-90.0, min(90.0, self.base_rot[1] + random.uniform(-DRIFT[1], DRIFT[1]))))
+
+    def press_dir(self, d, on):
+        (m.player_press_left if d == "left" else m.player_press_right)(on)
+
+    def rewarp(self, why):
+        release_all()
+        log(f"rewarp ({why})")
+        self.sleep(human(0.25, 0.9))
+        pos = tuple(m.player().position)
+        if xz_dist(pos, self.start) > 1.0:
+            self.warping = True
+            try:
+                landed = False
+                for attempt in range(2):
+                    before = tuple(m.player().position)
+                    m.execute(WARP_CMD)
+                    end = time.time() + WARP_TIMEOUT
+                    while time.time() < end:
+                        self.pump()
+                        self.expect = None              # the warp may set the camera
+                        p = tuple(m.player().position)
+                        if math.dist(p, before) > 3.0 or xz_dist(p, self.start) < START_RADIUS:
+                            landed = True
+                            break
+                        time.sleep(0.1)
+                    if landed:
+                        break
+                    self.sleep(human(1.0, 2.0))
+                if not landed:
+                    raise Interrupt(f"{WARP_CMD} didn't move you")
+                self.sleep_plain(human(0.6, 1.2))       # let the chunk and position settle
+                p = tuple(m.player().position)
+                if xz_dist(p, self.start) > START_RADIUS:
+                    raise Interrupt(f"{WARP_CMD} landed {xz_dist(p, self.start):.0f} blocks from the farm start. "
+                                    f"Set your Garden spawn on the farm start.")
+            finally:
+                self.last_pos = tuple(m.player().position)
+                self.warping = False
+        self.rewarps += 1
+        self.last_rewarp = time.time()
+        self.left_end = False
+        self.dir = self.first_dir
+        self.set_rotation(*self.farm_rotation())
+        if self.slot is not None and selected_slot() != self.slot:
+            m.player_inventory_select_slot(self.slot)
+        self.sleep(human(0.15, 0.5))
+
+    def segment(self, minutes):
+        """Farm for `minutes` (ends earlier on an order fill after SEGMENT_EARLY, or a full inventory)."""
+        t0 = time.time()
+        end = t0 + minutes * 60
+        pos = tuple(m.player().position)
+        if self.expect is None or xz_dist(pos, self.start) > self.radius:
+            self.rewarp("start")
+        else:
+            self.set_rotation(*self.expect, smooth=False)
+        m.player_press_attack(True)
+        self.press_dir(self.dir, True)
+        lane_t = time.time()
+        lane_y = m.player().position[1]
+        falling = False
+        self.hist.clear()
+        why = "time"
+        try:
+            while True:
+                now = time.time()
+                if now >= end:
+                    break
+                if self.t is not None and self.t.wake and now - t0 > SEGMENT_EARLY * 60:
+                    why = "an order filled"
+                    break
+                if MAX_HOURS and self.run_secs() > MAX_HOURS * 3600:
+                    why = "hours"
+                    break
+                self.pump()
+                self.check()
+                if now - self.last_inv_check > 1.0:
+                    self.last_inv_check = now
+                    if self.inventory_full():
+                        why = "inventory"
+                        break
+                p = tuple(m.player().position)
+                self.hist.append((now, p))
+                while self.hist and now - self.hist[0][0] > STUCK_SECS:
+                    self.hist.popleft()
+                if xz_dist(p, self.end) > END_RADIUS + 2 or abs(p[1] - self.end[1]) > 3:
+                    self.left_end = True               # (a farm can start next to where it ends)
+                if self.left_end and xz_dist(p, self.end) < END_RADIUS and abs(p[1] - self.end[1]) < 1.5:
+                    self.lost_in_row = 0
+                    self.lanes += 1
+                    self.rewarp("farm done")
+                    m.player_press_attack(True)
+                    self.press_dir(self.dir, True)
+                    lane_t, lane_y, falling = time.time(), m.player().position[1], False
+                    self.hist.clear()
+                    continue
+                if now - self.last_rewarp > LOST_MIN * 60:
+                    self.lost_in_row += 1
+                    if self.lost_in_row >= LOST_LIMIT:
+                        raise Interrupt(f"no lap of the farm finished in {LOST_MIN * LOST_LIMIT:.0f} min")
+                    self.rewarp("lost")
+                    m.player_press_attack(True)
+                    self.press_dir(self.dir, True)
+                    lane_t, lane_y, falling = time.time(), m.player().position[1], False
+                    self.hist.clear()
+                    continue
+                if not self.step:                          # drop mode: fell into the next lane -> turn round
+                    if p[1] < lane_y - DROP_FALL:
+                        falling = True
+                    if falling and len(self.hist) > 2 and abs(self.hist[-3][1][1] - p[1]) < 0.05:
+                        self.next_lane(forward=False)
+                        lane_t, lane_y, falling = time.time(), p[1], False
+                        self.hist.clear()
+                        continue
+                stuck = (now - lane_t > LANE_GRACE and self.hist and now - self.hist[0][0] >= STUCK_SECS * 0.9
+                         and xz_dist(self.hist[0][1], p) < STUCK_MOVE)
+                if stuck and not falling:
+                    self.next_lane(forward=self.step > 0)
+                    lane_t, lane_y = time.time(), m.player().position[1]
+                    self.hist.clear()
+                time.sleep(0.03)
+        finally:
+            release_all()
+            self.farm_secs += time.time() - t0
+        return why
+
+    def next_lane(self, forward):
+        self.press_dir(self.dir, False)
+        self.lanes += 1
+        if forward:
+            a = tuple(m.player().position)
+            m.player_press_forward(True)
+            end = time.time() + self.step / 4.0 + STEP_TIMEOUT
+            while time.time() < end and xz_dist(tuple(m.player().position), a) < self.step - 0.15:
+                self.pump()
+                self.check()
+                time.sleep(0.02)
+            m.player_press_forward(False)
+        self.dir = "right" if self.dir == "left" else "left"
+        if random.random() < 0.5:                          # now and then a slightly different angle, never a snap
+            self.set_rotation(*self.farm_rotation(), smooth=False)
+        time.sleep(human(0.03, 0.12))
+        self.press_dir(self.dir, True)
+
+    # ---------------- inventory, selling
+    def inventory_full(self):
+        inv = self.gui.inventory()
+        free = 36 - len(inv)
+        raw = sum(1 for sl in inv if sl.sb_id in self.crop["raw"])
+        if raw >= RAW_WARN_STACKS and "raw" not in self.warned:
+            self.warned.add("raw")
+            say("§eRaw crops are piling up in your inventory: they aren't going to an Agronomy Sack. "
+                "Without a sack the farm stops when the inventory is full.")
+        return free < MIN_FREE_SLOTS
+
+    def pull_stock(self):
+        """Move the crop's compacted items from the sacks into the inventory and book them for the trader."""
+        t = self.t
+        if t is None or not SELL:
+            return
+        inv = t.inventory_counts()
+        open_sell = {t.pid_of(o.name) for o in t.last_orders if o.side == "SELL" and t.is_ours(o) and not o.done}
+        for pid in self.crop["sell"]:
+            prod = t.products.get(pid)
+            if not prod or not prod.bid:
+                continue
+            it = t.ledger.items.get(pid)
+            if pid in open_sell or (it and (it.lot.qty > 0 or it.buy_started or it.listed)):
+                continue                       # one sell offer at a time: the rest waits in the sack
+            have = inv.get(pid, 0)
+            room = min(MAX_PULL_STACKS, t.free_inventory_slots() - SPARE_SLOTS)
+            n = min(room * t.stack(pid), int(MAX_PULL_VALUE / prod.bid),
+                    int(prod.bought_week / 168 * MAX_PULL_HOURS)) - have
+            moved = self.gfs(pid, n, have) if n > 0 else 0
+            total = have + moved
+            if total <= 0:
+                continue
+            # cost = what an instant sell would get, so the trader's "realised" counts only the extra the offer earns
+            t.ledger.bought(pid, total, prod.bid)
+            t.ledger.save()
+            self.booked[pid] = self.booked.get(pid, 0) + total
+            self.booked_value += total * prod.bid
+            say(f"§7Handing {total:,} {t.names.get(pid, pid)} to the trader (~{fmt(total * prod.bid)} at instant-sell).")
+
+    def gfs(self, pid, n, before):
+        """/gfs <item> <n>: take n out of the sacks. Returns how many arrived in the inventory."""
+        t = self.t
+        for name in (pid, t.names.get(pid)):
+            if not name:
+                continue
+            m.execute(f"/gfs {name} {n}")
+            end = time.time() + 3.0
+            got = 0
+            while time.time() < end:
+                self.sleep_plain(0.25)
+                got = t.inventory_counts().get(pid, 0) - before
+                if got > 0:
+                    self.sleep_plain(0.4)                  # let the rest of the stacks arrive
+                    return max(got, t.inventory_counts().get(pid, 0) - before)
+            log(f"/gfs {name} {n}: nothing arrived")
+        return 0
+
+    # ---------------- trading
+    def handoff(self):
+        """One bzauto cycle. The farm stands still meanwhile; the trader owns the GUI."""
+        t = self.t
+        self.handoffs += 1
+        self.sleep_plain(human(0.3, 0.9))
+        try:
+            self.pull_stock()
+            t.anchor = t.last_pos = t.expect_rot = t.hotbar = None     # the watchdog starts from here
+            t.mouse, t.last_watch = None, 0.0
+            t.watch()
+            log(f"===== handoff {self.handoffs}: trader cycle =====")
+            bzauto.log(f"===== cycle (from \\farm, handoff {self.handoffs}) =====")
+            t.wake = False
+            try:
+                t.cycle()
+            except UserActive:
+                t.wait_until_quiet()
+                self.expect = None                 # you moved things: restart the farm from its start
+            except (Stop, Interrupt):
+                raise
+            except Exception as e:
+                bzauto.log(traceback.format_exc())
+                say(f"§cTrader cycle error: {e} §7(see trader.log)")
+            t.close()
+        finally:
+            if self.gui.screen() is not None:
+                self.gui.close()
+                self.sleep_plain(human(0.15, 0.35))
+        self.last_pos = tuple(m.player().position)
+        self.summary()
+
+    def take_break(self, mins):
+        release_all()
+        say(f"§7Short break, ~{mins:.0f} min{' (the trader keeps trading)' if self.t else ''}.")
+        end = time.time() + mins * 60
+        if self.t is None:
+            while time.time() < end:
+                try:
+                    self.sleep_plain(1.0)
+                except UserActive:
+                    self.wait_until_quiet()
+        else:
+            t = self.t
+            while time.time() < end:
+                t.anchor = t.last_pos = t.expect_rot = t.hotbar = None
+                t.mouse, t.last_watch = None, 0.0
+                try:
+                    t.idle(max(5.0, end - time.time()), wakeable=True)
+                    if time.time() < end:              # woke on a fill: run a cycle, then keep resting
+                        self.handoff()
+                except UserActive:
+                    t.wait_until_quiet()
+        self.expect = None
+
+    # ---------------- stats
+    def run_secs(self):
+        return time.time() - self.t_start
+
+    def summary(self):
+        h = max(self.farm_secs / 3600, 1e-6)
+        msg = (f"farmed {self.farm_secs / 60:.0f} min, {self.lanes} lanes, {self.rewarps} laps; "
+               f"handed {fmt(self.booked_value)} of crops to the trader (~{fmt(self.booked_value / h)}/h farming)")
+        if self.t is not None:
+            msg += f"; trader realised {fmt(self.t.ledger.realised)}"
+        say("§7" + msg)
+        cfg = load_config()
+        cfg["last_run"] = {"at": time.strftime("%Y-%m-%d %H:%M"), "farm_min": round(self.farm_secs / 60, 1),
+                           "lanes": self.lanes, "laps": self.rewarps, "booked": self.booked,
+                           "booked_value": round(self.booked_value)}
+        save_config(cfg)
+
+    # ---------------- main loop
+    def run(self):
+        self.t_start = time.time()
+        next_break = self.farm_secs + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
+        if self.slot is not None and selected_slot() != self.slot:
+            m.player_inventory_select_slot(self.slot)
+        while True:
+            try:
+                why = self.segment(human(SEGMENT_MIN[0], SEGMENT_MIN[1]))
+            except UserActive:
+                self.wait_until_quiet()
+                continue
+            log(f"segment over ({why})")
+            if why == "hours":
+                say("§aTime's up.")
+                break
+            if self.t is not None:
+                try:
+                    self.handoff()
+                except UserActive:
+                    self.wait_until_quiet()
+            if why == "inventory" and (self.t is None or self.inventory_full()):
+                say("§cInventory full and nothing more to sell: farm stopped. Do you have an Agronomy Sack?")
+                break
+            if next_break is not None and self.farm_secs > next_break:
+                try:
+                    self.take_break(random.uniform(*BREAK_LENGTH_MIN))
+                except UserActive:
+                    self.wait_until_quiet()
+                next_break = self.farm_secs + random.uniform(*BREAK_EVERY_MIN) * 60
+
+
+# ============================================================ commands
+
+def cmd_setup(args):
+    if not args or args[0].lower() not in CROPS:
+        m.echo(f"{TAG} §cWhich crop? §f\\farm setup <crop> [left|right] [step N | drop]§c. Crops: {', '.join(CROPS)}")
+        return
+    crop = args[0].lower()
+    rest = [a.lower() for a in args[1:]]
+    d = "right" if "right" in rest else "left"
+    step = 0.0
+    if "step" in rest:
+        try:
+            step = float(rest[rest.index("step") + 1])
+        except (IndexError, ValueError):
+            m.echo(f"{TAG} §c'step' needs a number of blocks, e.g. §fstep 3")
+            return
+    pos = tuple(round(v, 2) for v in m.player().position)
+    yaw, pitch = m.player_orientation()
+    cfg = load_config()
+    cfg.update({"crop": crop, "start": pos, "yaw": round(yaw, 1), "pitch": round(pitch, 1),
+                "slot": selected_slot(), "dir": d, "step": step})
+    cfg.pop("end", None)
+    save_config(cfg)
+    m.echo(f"{TAG} §aSaved: {crop}, start {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f}, yaw {yaw:.1f} pitch {pitch:.1f}, "
+           f"first lane {d}, {'step ' + str(step) if step else 'drop'} between lanes, tool in slot {cfg['slot']}.")
+    m.echo(f"{TAG} §fNow set your Garden spawn HERE (so {WARP_CMD} lands here), then walk to the farm's end and "
+           f"run §e\\farm end§f.")
+
+
+def cmd_end():
+    cfg = load_config()
+    if "start" not in cfg:
+        m.echo(f"{TAG} §cRun §f\\farm setup§c at the start first.")
+        return
+    pos = tuple(round(v, 2) for v in m.player().position)
+    cfg["end"] = pos
+    save_config(cfg)
+    m.echo(f"{TAG} §aEnd saved at {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f} "
+           f"({xz_dist(pos, cfg['start']):.0f} blocks from the start). Try §e\\farm solo§a, then §e\\farm run <cap>§a.")
+
+
+def cmd_status():
+    cfg = load_config()
+    if not cfg:
+        m.echo(f"{TAG} No farm saved. §f\\farm setup <crop>")
+        return
+    m.echo(f"{TAG} {cfg.get('crop')} | start {cfg.get('start')} | end {cfg.get('end', 'NOT SET')} | "
+           f"yaw {cfg.get('yaw')} pitch {cfg.get('pitch')} | first lane {cfg.get('dir')} | "
+           f"{'step ' + str(cfg.get('step')) if cfg.get('step') else 'drop'} | slot {cfg.get('slot')}")
+    lr = cfg.get("last_run")
+    if lr:
+        m.echo(f"{TAG} last run {lr['at']}: {lr['farm_min']} min farming, {lr['lanes']} lanes, {lr['laps']} laps, "
+               f"{fmt(lr['booked_value'])} of crops handed to the trader")
+
+
+def cmd_farm(args, trade):
+    global MAX_HOURS
+    cfg = load_config()
+    if "start" not in cfg or "end" not in cfg:
+        m.echo(f"{TAG} §cSet the farm up first: §f\\farm setup <crop>§c at the start, §f\\farm end§c at the end.")
+        return
+    low = [a.lower() for a in args]
+    if "hours" in low:
+        try:
+            MAX_HOURS = float(low[low.index("hours") + 1])
+        except (IndexError, ValueError):
+            pass
+    gui = bzgui.Gui()
+    cap = None
+    if trade:
+        from bz import fmt as bzfmt
+        cap = bzfmt.parse_amount(args[0]) if args else None
+        if cap is None:
+            m.echo(f"{TAG} §cGive the trader a cap, e.g. §f\\farm run 40m§c (or §f\\farm solo§c to only farm).")
+            return
+        if not bzauto.take_lock():
+            m.echo(f"{TAG} §cA \\bzauto is already running. Stop it first (END, or §f\\killjob -1§c).")
+            return
+    interrupted = None
+    farmer = None
+    try:
+        with EventQueue() as events:
+            events.register_key_listener()
+            events.register_mouse_listener()
+            events.register_chat_listener()
+            t = None
+            if trade:
+                t = bzauto.Trader(gui, events, False, cap)
+                slots = next((int(b) for a, b in zip(low[1:], low[2:]) if a == "slots" and b.isdigit()), None)
+                if slots:
+                    t.slots_max = max(1, slots)
+                    t.flipper = max(0, (slots - 14) // 7)
+                t.compound = "fixed" not in low
+                for c in CROPS.values():               # never flip or craft the farm's crops
+                    t.no_trade |= set(c["sell"]) | set(c["raw"])
+            farmer = Farmer(gui, events, cfg, t)
+            say(f"§aFarming {cfg['crop']}" + (f" + trading (cap {fmt(cap)}, {t.slots_max} slots)" if t else " (no trading)")
+                + (f" for {MAX_HOURS:g} h" if MAX_HOURS else "") + ". END stops.")
+            try:
+                farmer.run()
+            except Interrupt as e:
+                interrupted = e.reason
+            except Stop:
+                pass
+            finally:
+                release_all()
+                if t is not None:
+                    t.ledger.save()
+                if farmer is not None:
+                    farmer.summary()
+                say("stopped.")
+    finally:
+        release_all()
+        if trade:
+            bzauto.drop_lock()
+    if interrupted:
+        log(f"ALERT {interrupted}")
+        bzauto.alarm(gui, interrupted)
+
+
+def main(args):
+    cmd = args[0].lower() if args else "help"
+    rest = args[1:]
+    if cmd == "setup":
+        cmd_setup(rest)
+    elif cmd == "end":
+        cmd_end()
+    elif cmd == "status":
+        cmd_status()
+    elif cmd == "run":
+        cmd_farm(rest, trade=True)
+    elif cmd == "solo":
+        cmd_farm(rest, trade=False)
+    else:
+        m.echo(f"{TAG} §fCommands: §e\\farm setup <crop> [left|right] [step N|drop]§7, §e\\farm end§7, "
+               f"§e\\farm run <cap> [slots N] [fixed] [hours H]§7, §e\\farm solo [hours H]§7, §e\\farm status")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

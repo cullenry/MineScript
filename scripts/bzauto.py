@@ -72,10 +72,12 @@ CHAINS = True               # also plan multi-step crafts: an ingredient crafted
                             # Each step is a Quick Craft; raw items with a one-ingredient step are compressed as they
                             # arrive, so a chain may buy up to CHAIN_MAX_LOADS inventories of them.
 CHAIN_MAX_LOADS = 12
-COMPACTOR = ("ENCHANTED_ENDER_PEARL",)   # what your Personal Compactor (accessory bag) makes on its own. Its raw
-                            # input (20 Ender Pearl) is compacted the moment it's claimed, so the trader never flips
-                            # or one-step-crafts it; in a chain, that step is done by the compactor (booked, no clicks).
-                            # Hypixel API 2026-12-15: Personal Compactor 4000, slot 0 = ENCHANTED_ENDER_PEARL.
+COMPACTOR = ()              # what a compactor makes on its own from claimed raw items, e.g. ("ENCHANTED_ENDER_PEARL",).
+                            # The trader never flips or one-step-crafts its raw input; in a chain that step is done by
+                            # the compactor (booked, no clicks). EMPTY since 2026-12-15 19:50: the NEU repo says the
+                            # Personal Compactor 4000 is a LEGACY item that "no longer compacts materials" (/reclaim it
+                            # for 6 Personal Skill Compactors). The new skill compactors only compact items in your SACKS,
+                            # and Bazaar claims land in the inventory, so nothing compacts the trader's stock.
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
@@ -176,6 +178,45 @@ def human(lo, hi):
 def menu_wait(rng):
     """A menu wait from one of the ranges above, scaled by MENU_SPEED."""
     return human(rng[0] * MENU_SPEED, rng[1] * MENU_SPEED)
+
+
+def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False):
+    """Turn the camera to (yaw1, pitch1) along a smooth curve, like a wrist moving a mouse: a cubic Bezier bowed
+    slightly to one side, minimum-jerk easing (slow start, fast middle, gentle landing), driven by the clock with one
+    update per game frame. Duration grows with the angle and varies each time; bigger turns sometimes overshoot a
+    little and correct. No random shake. `wait` is used for the pause between an overshoot and its correction.
+    Shared by Trader.turn_to and \\farm."""
+    yaw0, pitch0 = m.player_orientation()
+    dyaw = (yaw1 - yaw0 + 180) % 360 - 180
+    dpitch = pitch1 - pitch0
+    dist = math.hypot(dyaw, dpitch)
+    if dist < 1.5:
+        return
+    if not correcting and dist > 20 and random.random() < 0.35:
+        k = 1 + random.uniform(0.03, 0.08)
+        curve_turn(yaw0 + dyaw * k, max(-90.0, min(90.0, pitch0 + dpitch * k)), wait, correcting=True)
+        wait(human(0.06, 0.18))
+        curve_turn(yaw1, pitch1, wait, correcting=True)
+        return
+    dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12)
+    nx, ny = -dpitch / dist, dyaw / dist                  # unit vector perpendicular to the straight path
+    bend = dist * random.uniform(0.05, 0.12) * random.choice((-1, 1))
+    c1 = (dyaw / 3 + nx * bend, dpitch / 3 + ny * bend)
+    c2 = (2 * dyaw / 3 + nx * bend * 0.7, 2 * dpitch / 3 + ny * bend * 0.7)
+
+    def point(e):
+        a, b, c, d = (1 - e) ** 3, 3 * (1 - e) ** 2 * e, 3 * (1 - e) * e * e, e ** 3
+        return (b * c1[0] + c * c2[0] + d * dyaw, b * c1[1] + c * c2[1] + d * dpitch)
+
+    t0 = time.time()
+    while True:
+        u = min(1.0, (time.time() - t0) / dur)
+        e = u * u * u * (10 - 15 * u + 6 * u * u)          # minimum-jerk easing
+        ox, oy = point(e)
+        m.player_set_orientation(yaw0 + ox, max(-90.0, min(90.0, pitch0 + oy)))
+        if u >= 1.0:
+            break
+        time.sleep(0.004)                                  # the call itself waits for the next frame
 
 
 class Stop(Exception):
@@ -313,6 +354,7 @@ class Trader:
         self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
+        self.no_trade = set()              # item ids never flipped or crafted (\\farm puts its crops here)
 
     # ---------------- events / pacing
     def pump(self):
@@ -623,40 +665,9 @@ class Trader:
         self.turn_to(yaw1, pitch1)
 
     def turn_to(self, yaw1, pitch1, correcting=False):
-        """The smooth curved turn itself (see smooth_look). Bigger turns sometimes overshoot a little and correct,
-        like a hand does."""
+        """The smooth curved turn (see curve_turn), with the watchdog told about it."""
         self.watch()                                           # was the camera moved before we turn it?
-        yaw0, pitch0 = m.player_orientation()
-        dyaw = (yaw1 - yaw0 + 180) % 360 - 180
-        dpitch = pitch1 - pitch0
-        dist = math.hypot(dyaw, dpitch)
-        if dist < 1.5:
-            return
-        if not correcting and dist > 20 and random.random() < 0.35:
-            k = 1 + random.uniform(0.03, 0.08)
-            self.turn_to(yaw0 + dyaw * k, max(-90.0, min(90.0, pitch0 + dpitch * k)), correcting=True)
-            self.sleep(human(0.06, 0.18))
-            self.turn_to(yaw1, pitch1, correcting=True)
-            return
-        dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12)
-        nx, ny = -dpitch / dist, dyaw / dist                  # unit vector perpendicular to the straight path
-        bend = dist * random.uniform(0.05, 0.12) * random.choice((-1, 1))
-        c1 = (dyaw / 3 + nx * bend, dpitch / 3 + ny * bend)
-        c2 = (2 * dyaw / 3 + nx * bend * 0.7, 2 * dpitch / 3 + ny * bend * 0.7)
-
-        def point(e):
-            a, b, c, d = (1 - e) ** 3, 3 * (1 - e) ** 2 * e, 3 * (1 - e) * e * e, e ** 3
-            return (b * c1[0] + c * c2[0] + d * dyaw, b * c1[1] + c * c2[1] + d * dpitch)
-
-        t0 = time.time()
-        while True:
-            u = min(1.0, (time.time() - t0) / dur)
-            e = u * u * u * (10 - 15 * u + 6 * u * u)          # minimum-jerk easing
-            ox, oy = point(e)
-            m.player_set_orientation(yaw0 + ox, max(-90.0, min(90.0, pitch0 + oy)))
-            if u >= 1.0:
-                break
-            time.sleep(0.004)                                  # the call itself waits for the next frame
+        curve_turn(yaw1, pitch1, self.sleep)
         self.expect_rot = tuple(m.player_orientation())
         self.pump()
 
@@ -1713,7 +1724,8 @@ class Trader:
         buys placed this cycle (not in the `orders` snapshot yet). The cap applies to this total."""
         open_buys = sum(o.remaining * o.price for o in orders
                         if o.side == "BUY" and o.slot not in cancelled and self.is_ours(o))
-        held = sum(it.lot.qty * it.lot.cost for it in self.ledger.items.values())
+        held = sum(it.lot.qty * it.lot.cost for pid, it in self.ledger.items.items()
+                   if pid not in self.no_trade)       # \\farm's crops weren't bought with the cap's coins
         return open_buys + held + self.spent_cycle
 
     def cycle(self):
@@ -2024,6 +2036,7 @@ class Trader:
                 and not any(i in busy for i, _ in o.inputs) and not any(st[0] in busy for st in o.steps)
                 and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES) for x in
                                                    [o.output] + [i for i, _ in o.inputs] + [st[0] for st in o.steps]))
+                and not any(x in self.no_trade for x in [o.output] + [i for i, _ in o.inputs] + [st[0] for st in o.steps])
                 and not self.compactor_clash(o)]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         self.trends.update(ctx.trends or {})          # for spike-proof margins while buying/chasing
