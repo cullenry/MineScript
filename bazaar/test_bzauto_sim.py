@@ -379,6 +379,41 @@ class SimTest(unittest.TestCase):
         t.compound = False
         self.assertEqual(t.cap, 1_000_000)
 
+    def test_watchdog_chat(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        t.me = "r1zzy"
+        for line in ("From [ADMIN] Bob: hello?", "[MOD] Alice: hi everyone",
+                     "You are AFK. Move around to return from AFK.",
+                     "[MVP+] somebody: r1zzy are you there?", "[VIP] x_y: r1zzy you macroing?"):
+            with self.assertRaises(bzauto.Interrupt, msg=line):
+                t.route_chat(line)
+        for line in ("[MVP+] somebody: anyone selling a macro?", "[WATCHDOG ANNOUNCEMENT] Watchdog has banned 1,234 players",
+                     "[VIP] r1zzyfan: hi", "[Bazaar] Buy Order Setup! 1x Enchanted Coal for 100 coins.",
+                     "[bzauto] stopped."):
+            t.route_chat(line)                              # no alarm
+
+    def test_watchdog_teleport_and_camera(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        state = {"pos": (0.0, 70.0, 0.0), "rot": (90.0, 10.0)}
+        with mock.patch.object(bzauto.m, "player", create=True,
+                               new=lambda: types.SimpleNamespace(position=state["pos"])), \
+                mock.patch.object(bzauto.m, "player_orientation", create=True, new=lambda: state["rot"]):
+            t.anchor = None
+            t.last_watch = 0
+            t.watch()                                          # remembers where we are
+            state["pos"] = (0.3, 70.0, 0.2)                    # nudged by a player: fine
+            t.last_watch = 0
+            t.watch()
+            state["rot"] = (130.0, 10.0)                       # someone turned the camera 40 degrees
+            t.last_watch = 0
+            with self.assertRaises(bzauto.Interrupt):
+                t.watch()
+            state["rot"] = (90.0, 10.0)
+            state["pos"] = (40.0, 70.0, 0.0)                   # teleported
+            t.last_watch = 0
+            with self.assertRaises(bzauto.Interrupt):
+                t.watch()
+
 
 if __name__ == "__main__":
     unittest.main()

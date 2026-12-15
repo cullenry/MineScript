@@ -38,6 +38,11 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- WATCHDOG added to bzauto: stops at once (no closing menus) and beeps for 60 s (END silences) on: a jump > 2.5
+  blocks between checks (teleport), > 4 blocks from the start spot, the camera > 15 deg off where the trader left it,
+  a menu opening while it waits, a private message ("From ..."), a staff rank tag in chat, Hypixel's AFK notice, or
+  someone saying your name with macro/bot/AFK/"are you there". Watchdog announcements and chat replayed from before
+  the run are ignored. Not tested in-game yet.
 - Errors (17, all recovered): 14x enchanted books not found (API "Enchantment Smarty Pants 1" is "Smarty Pants I"
   in-game) -> names fixed, and any product that can't be found is now skipped for 6 h; 3x "no Cancel button" =
   the order filled between reading the list and clicking it -> now logged quietly.

@@ -61,7 +61,16 @@ PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (pl
 PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + relist)
 PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
 PLAN_MAX_POSITION = 0.15    # at most this share of the cap in one item (spread over more items)
-ANTI_AFK = True             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
+ANTI_AFK = True
+# Watchdog: things the trader never does itself. If one happens, someone else did it (a staff check, a server move, or
+# you taking over): stop everything at once, leave the screen as it is, and sound an alarm on the PC.
+WATCHDOG = True
+WATCH_TELEPORT = 2.5        # blocks moved between two checks (~0.25 s) = teleported
+WATCH_DRIFT = 4.0           # blocks away from where the run started
+WATCH_LOOK = 15.0           # degrees the camera turned that the trader didn't turn
+ALERT_SECONDS = 60          # how long the alarm sounds (END silences it)
+STAFF_TAG = r"\[(ADMIN|MOD|HELPER|JR HELPER|GM|OWNER|STAFF)\]"
+ALERT_WORDS = r"\bmacro|\bbot\b|are you (there|afk|ok|here)|respond|you are afk|\blimbo\b|\bafk\b"             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
 USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.json; True/False to force
@@ -95,6 +104,13 @@ sys.path.insert(0, WORKSPACE)
 
 class Stop(Exception):
     pass
+
+
+class Interrupt(Stop):
+    """Something the trader didn't cause: stop and alert."""
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def log(msg: str) -> None:
@@ -183,6 +199,10 @@ class Trader:
         self.last_orders = []
         self.cancelled = set()
         self.me = m.player_name() if hasattr(m, "player_name") else ""
+        self.anchor = self.last_pos = self.expect_rot = None
+        self.last_watch = 0.0
+        self.idling = False
+        self.watch()                       # remember where we stand and look
         self.refresh_market()              # names + index before the first log read, so resumed lines map to products
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
 
@@ -194,13 +214,63 @@ class Trader:
                 if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
                     raise Stop()
                 if ev.type == EventType.CHAT:
-                    self.on_chat(ev.message)
+                    self.route_chat(bzgui.clean(ev.message))
         except queue.Empty:
             pass
         if self.gui.key_down(STOP_KEY):
             raise Stop()
+        backlog = self.log_pos is None         # the first read replays chat from while the trader was stopped
         for line in self.read_game_log():
-            self.on_chat(line)
+            if backlog and not line.startswith("[Bazaar]"):
+                continue                       # (old messages must not set off the alarm)
+            self.route_chat(line)
+        self.watch()
+
+    def route_chat(self, text):
+        if text.startswith("[Bazaar]"):
+            self.on_chat(text)
+        elif WATCHDOG and "[bzauto]" not in text:
+            self.check_chat(text)
+
+    def check_chat(self, text):
+        """Stop for: a private message, anyone with a staff rank, Hypixel's AFK notices, or someone saying your name
+        together with macro/bot/AFK/'are you there'. (Hypixel's periodic Watchdog announcements are ignored.)"""
+        if "WATCHDOG ANNOUNCEMENT" in text.upper() or "[WATCHDOG]" in text.upper():
+            return
+        low = text.lower()
+        named = bool(self.me) and re.search(rf"(?<![A-Za-z0-9_]){re.escape(self.me)}(?![A-Za-z0-9_])", text, re.I)
+        is_player_line = re.match(r"^(\[[^\]]+\] )*[A-Za-z0-9_]{3,16}: ", text) is not None
+        if re.match(r"^From ", text):
+            raise Interrupt(f"private message: {text[:120]}")
+        if re.search(STAFF_TAG, text):
+            raise Interrupt(f"staff in chat: {text[:120]}")
+        if re.search(ALERT_WORDS, low) and (named or not is_player_line):
+            raise Interrupt(f"chat: {text[:120]}")
+
+    def watch(self):
+        """Teleport / pushed away / camera moved by someone else."""
+        if not WATCHDOG or time.time() - self.last_watch < 0.25:
+            return
+        self.last_watch = time.time()
+        try:
+            pos = tuple(m.player().position)
+            rot = tuple(m.player_orientation())
+        except Exception:
+            return                          # API unavailable (tests) or a loading screen: check next time
+        if self.anchor is None:
+            self.anchor, self.last_pos, self.expect_rot = pos, pos, rot
+            return
+        jump = math.dist(pos, self.last_pos)
+        self.last_pos = pos
+        if jump > WATCH_TELEPORT:
+            raise Interrupt(f"teleported {jump:.1f} blocks")
+        away = math.dist(pos, self.anchor)
+        if away > WATCH_DRIFT:
+            raise Interrupt(f"moved {away:.1f} blocks from where it started")
+        dyaw = abs((rot[0] - self.expect_rot[0] + 180) % 360 - 180)
+        dpitch = abs(rot[1] - self.expect_rot[1])
+        if max(dyaw, dpitch) > WATCH_LOOK:
+            raise Interrupt(f"camera moved {max(dyaw, dpitch):.0f} degrees by someone else")
 
     def read_game_log(self):
         """Hypixel's [Bazaar] chat doesn't reach Minescript's chat listener (seen 2026-12-14), so tail latest.log.
@@ -236,8 +306,8 @@ class Trader:
         out = []
         for raw in chunk.decode("utf-8", "replace").splitlines():
             raw = bzgui.clean(raw)                   # "was filled!" lines carry § colour codes
-            if "[CHAT] [Bazaar]" in raw:
-                out.append(raw.split("[CHAT] ", 1)[1])
+            if "[CHAT] " in raw:
+                out.append(raw.split("[CHAT] ", 1)[1].strip())
         return out
 
     def sleep(self, secs: float):
@@ -382,6 +452,7 @@ class Trader:
 
     def turn_to(self, yaw1, pitch1):
         """The smooth curved turn itself (see smooth_look)."""
+        self.watch()                                           # was the camera moved before we turn it?
         yaw0, pitch0 = m.player_orientation()
         dyaw = (yaw1 - yaw0 + 180) % 360 - 180
         dpitch = pitch1 - pitch0
@@ -407,6 +478,7 @@ class Trader:
             if u >= 1.0:
                 break
             time.sleep(0.004)                                  # the call itself waits for the next frame
+        self.expect_rot = tuple(m.player_orientation())
         self.pump()
 
     def idle(self, secs):
@@ -422,7 +494,11 @@ class Trader:
                 return
             if left <= 0:
                 return
-            if not ANTI_AFK or self.gui.screen() is not None:
+            scr = self.gui.screen()
+            if scr is not None and WATCHDOG and not any(k in scr.cls for k in ("ChatScreen", "PauseScreen")):
+                # the trader opens nothing while it waits, so a menu appearing now was opened by someone else
+                raise Interrupt(f"a menu opened while waiting: {scr.title or scr.cls}")
+            if not ANTI_AFK or scr is not None:
                 self.sleep(min(left, 1.0))
                 continue
             nap = time.time() + min(left, random.uniform(15, 35))
@@ -975,6 +1051,7 @@ def _trade(gui, cap, dry, finish=False, compound=True):
         say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'}{' compounding' if t.compound else ''} | {t.slots_max} slots | "
             f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
         n = 0
+        interrupted = None
         try:
             while True:
                 n += 1
@@ -995,17 +1072,40 @@ def _trade(gui, cap, dry, finish=False, compound=True):
                     say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
                     break
                 t.idle(CYCLE_SECONDS * random.uniform(0.7, 1.3))   # never the same cycle length twice
+        except Interrupt as e:
+            interrupted = e.reason
         except Stop:
             pass
         finally:
-            try:
-                gui.close()
-            except Exception:
-                pass
             m.player_press_use(False)
             m.player_press_sneak(False)
+            if not interrupted:
+                try:
+                    gui.close()
+                except Exception:
+                    pass
             t.ledger.save()
             say("stopped.")
+        if interrupted:
+            alarm(gui, interrupted)
+
+
+def alarm(gui, reason):
+    """Tell the player loudly that something outside the trader happened. Leaves the game exactly as it is."""
+    log(f"ALERT {reason}")
+    m.echo(f"{TAG} §c§lSTOPPED: {reason}")
+    m.echo(f"{TAG} §cSomething the trader didn't do just happened. Take over. (END silences the alarm)")
+    try:
+        import winsound
+    except ImportError:
+        return
+    end = time.time() + ALERT_SECONDS
+    while time.time() < end:
+        if gui.key_down(STOP_KEY):
+            break
+        winsound.Beep(1200, 250)
+        winsound.Beep(800, 250)
+        time.sleep(0.4)
 
 
 def cmd_status():

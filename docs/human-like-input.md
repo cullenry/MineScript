@@ -22,7 +22,7 @@ Collected 2026-12-15 from a note the user shared (about a macroer named "Crin") 
 2. **Timing**: randomise every wait. No fixed delays, and no fixed cycle length: vary it (e.g. 90 s ± 30 %),
    with now and then a longer, human-sized pause.
 3. **Sessions**: don't run the same thing for very long stretches. Plan breaks and varied sessions.
-4. **React to interruptions** (idea, not built yet): watch for things the script didn't cause (camera moved, position
+4. **React to interruptions** (built into `\bzauto` 2026-12-15 as the WATCHDOG settings; reuse it in other scripts): watch for things the script didn't cause (camera moved, position
    jumped/teleport, an unexpected menu opened, a player name in chat). Then pause, play a sound or send a desktop
    alert, and wait for the user instead of carrying on blindly. `\bzauto` already closes unexpected menus; this
    would be the next step.
