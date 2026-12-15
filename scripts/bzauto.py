@@ -231,6 +231,7 @@ class Trader:
         self.watch()                       # remember where we stand and look
         self.refresh_market()              # names + index before the first log read, so resumed lines map to products
         self.recipes = []
+        self.inv_full_said = False
         if CRAFTING:
             try:
                 allowed, _ = unlocks.split_recipes(data.load_recipes(), unlocks.load_unlocks())
@@ -907,10 +908,18 @@ class Trader:
         Claiming a finished order removes it and the list shifts, so the list is re-read before every click."""
         claimed = False
         tried = set()
+        full = False
         for _ in range(30):
+            full = self.free_inventory_slots() < 1
             mine = [o for o in self.T.parse_orders(s.slots)
-                    if o.to_claim and self.is_ours(o) and (o.side, o.name, o.price) not in tried]
+                    if o.to_claim and self.is_ours(o) and (o.side, o.name, o.price) not in tried
+                    and not (full and o.side == "BUY")]            # bought items need room; coins don't
             if not mine:
+                if full and not self.inv_full_said:
+                    say("§eInventory full: not collecting bought items until listing makes room")
+                    self.inv_full_said = True
+                elif not full:
+                    self.inv_full_said = False
                 return s, claimed
             o = mine[0]
             if self.dry:
@@ -1040,7 +1049,9 @@ class Trader:
                 continue
             pid = self.pid_of(o.name)
             prod = self.products.get(pid)
-            if o.side == "BUY":
+            if o.side == "SELL" and self.free_inventory_slots() < 1:
+                d = self.T.Decision("keep", "inventory full: can't take the items back to relist")
+            elif o.side == "BUY":
                 d = self.T.decide_buy(o, prod, self.tax, self.ledger, pid, self.ts,
                                       margin=lambda b, pid=pid: self.margin_for(pid, b))
             else:

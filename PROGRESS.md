@@ -38,6 +38,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Inventory full (2026-12-15 13:18, 1,106 Enchanted Copper Ingot claimed): claim_all now skips BUY claims while no
+  inventory slot is free (coin claims still go), says so once; SELL relists are kept (a cancel refunds items).
+- Real cause of the gemstone-name bug: text from the game arrives as UTF-8 decoded as cp1252 (mojibake: "âžœ" for
+  "➜", "î€ƒ" for U+E003). bzgui.clean now repairs runs of non-ASCII via cp1252->utf-8 before stripping colours/icons.
 - CRAFTING (2026-12-15, from the user's /craft recording): SkyBlock Menu slot 31 "Crafting Table" = /craft -> "Craft Item"
   (45 slots; grid 10-12/19-21/28-30, result 23, Quick Craft suggestions 16/25/34 carry sb_id, "More Quick Craft
   Options" 26 -> "Quick Crafting" list from slot 10). One click on a suggestion = one craft ("Craftable: 7x" -> 6x).

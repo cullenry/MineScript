@@ -139,8 +139,20 @@ _ICONS = re.compile(r"[\ue000-\uf8ff\u2742]")   # Hypixel's font icons, e.g. the
                                                  # (keep "➜": menu titles use it)
 
 
+_MOJI = re.compile(r"[\u0080-\uffff]{2,}")
+
+
+def _unmoji(m):
+    """UTF-8 bytes that were decoded as cp1252 on the way in ("âžœ" for "➜", "Â§" for "§"): undo it."""
+    try:
+        return m.group(0).encode("cp1252").decode("utf-8")
+    except UnicodeError:
+        return m.group(0)
+
+
 def clean(text: str) -> str:
-    t = _ICONS.sub("", _COLOR.sub("", fix_text(text or "")))
+    t = _MOJI.sub(_unmoji, fix_text(text or ""))
+    t = _ICONS.sub("", _COLOR.sub("", t))
     return re.sub(r"\s{2,}", " ", t).strip()
 
 
