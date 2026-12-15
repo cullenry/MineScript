@@ -209,6 +209,23 @@ class BuyTest(unittest.TestCase):
         self.assertFalse(fake.collected)
         self.assertEqual(fake.clicks, [("view", 31), ("confirm", 11)])
 
+    def test_chat_from_game_log(self):
+        import bzauto
+        path = os.path.join(tempfile.mkdtemp(), "latest.log")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("[21:00:00] [Render thread/INFO]: [System] [CHAT] old line\n")
+        old, bzauto.GAME_LOG = bzauto.GAME_LOG, path
+        try:
+            shop = ahshop.Shop(FakeAH(self.eq), self.eq)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("[21:11:28] [Render thread/INFO]: [System] [CHAT] \u00a7aYou purchased Rooted Peony Belt for 200,000 coins!\n"
+                        "[21:11:28] [Render thread/INFO]: [System] [CHAT] \u00a76[ahshop]\u00a7r buying x\n")
+            shop.log_read = 0
+            shop.pump()
+            self.assertEqual(shop.chat, ["You purchased Rooted Peony Belt for 200,000 coins!"])
+        finally:
+            bzauto.GAME_LOG = old
+
     def test_price_went_up(self):
         fake = FakeAH(self.eq, listed_price=500000)
         with self.assertRaisesRegex(RuntimeError, "price is now"):

@@ -88,6 +88,34 @@ class Shop:
     def __init__(self, gui, events):
         self.gui, self.events = gui, events
         self.chat = []
+        self.log_read = 0.0
+        try:                         # Hypixel's chat doesn't reach Minescript's chat listener: tail latest.log
+            self.log_pos = os.path.getsize(bzauto.GAME_LOG)
+        except (OSError, TypeError, AttributeError):
+            self.log_pos = None
+
+    def read_log(self):
+        """New [CHAT] lines from the game log (our own [ahshop]/[ahflip] lines skipped)."""
+        if self.log_pos is None or time.time() - self.log_read < 0.25:
+            return
+        self.log_read = time.time()
+        try:
+            size = os.path.getsize(bzauto.GAME_LOG)
+            if size < self.log_pos:              # latest.log was rotated
+                self.log_pos = 0
+            with open(bzauto.GAME_LOG, "rb") as f:
+                f.seek(self.log_pos)
+                chunk = f.read()
+        except OSError:
+            return
+        cut = chunk.rfind(b"\n") + 1
+        self.log_pos += cut
+        for raw in chunk[:cut].decode("utf-8", "replace").splitlines():
+            raw = bzgui.clean(raw)
+            if "[CHAT] " in raw:
+                msg = raw.split("[CHAT] ", 1)[1].strip()
+                if not msg.startswith(("[ahshop]", "[ahflip]")):
+                    self.chat.append(msg)
 
     # ---- events / safety
     def pump(self):
@@ -104,6 +132,7 @@ class Shop:
                 msg = re.sub(r"§.", "", getattr(ev, "message", "") or "")
                 if not msg.startswith("[ahshop]"):
                     self.chat.append(msg)
+        self.read_log()
         if self.gui.key_down(STOP_KEY):
             raise Stop()
 
@@ -233,6 +262,7 @@ class Shop:
         if self.gui.screen():
             self.gui.close()
         say("§acollected")
+        log(f"COLLECTED {uuid}")
         return True
 
 
@@ -373,12 +403,14 @@ def cmd_buy(o, rest):
 
 def cmd_claim(o):
     d = load_picks()
-    uuids = []
+    uuids, done = [], set()
     try:
         with open(LOG_FILE, encoding="utf-8") as f:
             for line in f:
                 if " BOUGHT " in line:
                     uuids.append(json.loads(line.split(" BOUGHT ", 1)[1])["uuid"])
+                elif " COLLECTED " in line:
+                    done.add(line.split(" COLLECTED ", 1)[1].strip())
     except (OSError, ValueError):
         pass
     if not uuids:
@@ -390,7 +422,7 @@ def cmd_claim(o):
         eq.register_chat_listener()
         shop = Shop(gui, eq)
         try:
-            for u in uuids[-10:]:
+            for u in [u for u in uuids if u not in done][-10:]:
                 shop.collect(u)
                 shop.sleep(human(1.0, 2.0))
         except Stop:
