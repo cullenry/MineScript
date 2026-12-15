@@ -19,11 +19,35 @@ Each entry records the date, what changed, decisions made, and what's next.
 | fanatic_hunter.py | mob hunter (SkyBlock) |
 | farm.py | Garden lane-farm macro that hands over to bzauto for a Bazaar cycle every 4-8 min (docs/farming.md). Old version: archive/farm_old.py |
 | ahshop.py | ranks Auction House farming gear by Farming Fortune per coin (bazaar/bz/ah.py) and buys named listings via /viewauction |
+| visitors.py | Garden visitors: tp to barn, open each offer, decide on cost vs rewards, /gfs + Bazaar instant buy, accept; called by \farm |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-15 22:10: \visitors (Garden visitors) + \farm calls it
+- **scripts/visitors.py** (new). It finds visitors as an NPC body (minecraft:player) under a "CLICK" armour stand, with
+  the name from the tag next to it. It walks there (curve_turn, forward held, hops when stuck), aims and checks
+  player_get_targeted_entity, then right clicks. `parse_offer` reads the Accept Offer lore ("Items Required:" lines
+  "Name xN"; "Rewards:" lines "+N Garden Experience / Farming XP / Brass|Copper / Bits", anything else = rare drop).
+  Rule: accept if cost (qty x Bazaar ask) <= MAX_COST 500k and cost - value <= MAX_LOSS 150k, with value = Garden XP x 1,500
+  (below Garden 15) + Brass x 2,000. Then /gfs (id, then name) and, for any shortfall, a Bazaar instant buy through
+  bzauto's open_product → Buy Instantly → Custom Amount sign (price guard 1.15x the ask). Then it reopens and accepts.
+  REFUSE_BAD False leaves bad offers waiting. The tab list (Pyjinn: getListedOnlinePlayers display names,
+  "Visitors: (N)") says whether anyone is waiting. `\visitors [nobuy|look]` standalone (takes the bzauto lock).
+- **farm.py**: VISITORS / VISIT_EVERY_MIN (20,35) / VISIT_FIRST_MIN (3,8). After a segment, `visit()` skips if the
+  tab list says 0, else it serves and then `rewarp("visitors")` (expect cleared first so verify_rot doesn't trip). Errors
+  turn visitors off for the run, like pest hunting.
+- Research (wiki Garden_Visitors, 2026-12-08): 5 max queue (Max Occupancy upgrades to 10), 15 min base interval; visitors
+  stay until handled; Garden XP base by Garden level 2,3,3,4,5,6,8,10,12,15 x rarity 1/2/5; no menu text on the wiki.
+- **Untested in game:** `/tptoplot barn`, the Accept Offer / Refuse Offer names and lore format, the tab line, the Bazaar
+  instant-buy custom amount flow (after the sign there may be a confirm screen: it clicks a slot naming the amount
+  with "click to buy"). Try `\visitors look` first.
+- Tests: bazaar/test_visitors.py (6: offer/tab parsing, a serve from sacks on a fake barn, too expensive → left,
+  short without buying → nothing clicked). test_farm_sim sets farm.VISITORS = False. The camera test is now seeded:
+  ~1 in 20 runs failed because the fake camera turn landed mid-warp, where it's ignored on purpose.
+  Note: running bzauto_sim in the same process as farm_sim gives 9 errors, also before this change (separate runs are OK).
 
 ## 2026-12-15 21:30: \ahshop (Auction House gear buyer) + bz/ah.py
 - **bazaar/bz/ah.py** (new, read-only): fetches every active auction (public API, 8 threads, cached 60 s in
@@ -47,7 +71,6 @@ Each entry records the date, what changed, decisions made, and what's next.
   Peony Belt 0.4m, Squeaky Peony Bracelet 0.3m = +134 FF for 9m (~24 h payback). docs/farming.md and README updated.
 - Tests: bazaar/test_ahshop.py (9: NBT decode, FF model, DIY reforge, planner, buy flow against a fake AH: buys and
   collects, price went up, wrong item, can't afford). All suites OK (farm 16, bzauto 50, trader 13, analyser 38, ahshop 9).
-- Next (user asked): Garden **visitors** automation.
 
 ## 2026-12-15 20:40: \farm pest hunting + exact shopping list
 - Pests (NEU mobs/pest_*.json) are invisible ArmorStands wearing a `<NAME>_CREATURE` head. Vacuums: hold right

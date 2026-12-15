@@ -29,6 +29,8 @@ Selling: before each Bazaar cycle it pulls the crop's enchanted items out of you
 inventory, books them in the trader's ledger at the instant-sell price, and bzauto lists them with a sell offer
 (best offer -0.1, never below instant-sell + margin). One sell offer per item; the sack holds the rest until it sells.
 It sells EVERY item of the crop's enchanted forms in your inventory, so don't keep your own there.
+Visitors: every VISIT_EVERY_MIN minutes, if the tab list shows any waiting (or it can't tell), it runs \visitors
+(teleport to the barn, serve the offers worth taking), then warps back to the farm start.
 """
 import json
 import math
@@ -104,6 +106,9 @@ HUNT_HEIGHT = 4.0              # fly this far above the farm start before lookin
 HUNT_MAX_SECS = 150            # give up a hunt after this long
 CHASE_SECS = 25                # ...or one pest after this long
 HUNT_AGAIN_SECS = 60           # earliest next hunt after a hunt that killed something...
+VISITORS = True               # serve Garden visitors between segments (scripts/visitors.py)
+VISIT_EVERY_MIN = (20, 35)
+VISIT_FIRST_MIN = (3, 8)       # first visit this long after starting
 HUNT_RETRY_SECS = 300          # ...or after one that found nothing
 TURN_RATE = (140, 260)         # degrees/s the camera follows a pest at (picked per hunt)
 PLOT_SIZE = 96                 # Garden plots are 96 x 96, centred on multiples of 96 (the barn is at 0, 0)
@@ -303,6 +308,8 @@ class Farmer:
         self.pests = 0                     # from the scoreboard
         self.hunting = False
         self.hunt_after = 0.0
+        self.visit_after = time.time() + random.uniform(*VISIT_FIRST_MIN) * 60
+        self.visitors = None
         self.killed = 0
         self.no_vac_said = False
         self.expect = None                 # the rotation the farm last set
@@ -983,6 +990,36 @@ class Farmer:
                            "booked_value": round(self.booked_value)}
         save_config(cfg)
 
+    # ---------------- visitors
+    def visit(self):
+        """Serve the Garden visitors, then warp back. The trader (if any) buys missing items."""
+        import visitors
+        self.visit_after = time.time() + random.uniform(*VISIT_EVERY_MIN) * 60
+        if self.visitors is None:
+            self.visitors = visitors.Visitors(self.gui, self.sleep_plain, self.t, buy=self.t is not None)
+        v = self.visitors
+        n = v.waiting()
+        if n == 0:
+            log("visitors: none waiting (tab list)")
+            return
+        release_all()
+        log(f"===== visitors ({n if n is not None else '?'} waiting) =====")
+        self.warping = True
+        try:
+            v.done.clear()
+            v.served = v.skipped = 0
+            v.serve()
+        finally:
+            release_all()
+            self.warping = False
+            if self.gui.screen() is not None:
+                self.gui.close()
+            self.expect = None
+            if self.hoe_slot is not None and selected_slot() != self.hoe_slot:
+                m.player_inventory_select_slot(self.hoe_slot)
+                self.slot = self.hoe_slot
+        self.rewarp("visitors")
+
     # ---------------- main loop
     def run(self):
         self.t_start = time.time()
@@ -1016,6 +1053,23 @@ class Farmer:
             if why == "hours":
                 say("§aTime's up.")
                 break
+            if VISITORS and time.time() >= self.visit_after:
+                try:
+                    self.visit()
+                except UserActive:
+                    self.wait_until_quiet()
+                except (Stop, Interrupt):
+                    raise
+                except Exception as e:             # a visitor bug mustn't stop the farm
+                    release_all()
+                    log(traceback.format_exc())
+                    say(f"§cVisitors failed ({e}); visitors are off for this run. Details in farming/farm.log.")
+                    self.visit_after = float("inf")
+                    self.expect = None
+                    try:
+                        self.rewarp("after visitors failed")
+                    except Interrupt:
+                        raise
             if self.t is not None:
                 try:
                     self.handoff()

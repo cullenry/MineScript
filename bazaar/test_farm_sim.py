@@ -61,6 +61,7 @@ bzauto.LOG_FILE = os.path.join(_TMP, "trader.log")
 farm.FARM_DIR = _TMP
 farm.LOG_FILE = os.path.join(_TMP, "farm.log")
 farm.CONFIG_FILE = os.path.join(_TMP, "farm.json")
+farm.VISITORS = False          # visitors have their own tests (test_visitors)
 
 
 class World:
@@ -275,6 +276,8 @@ class FarmSimTest(unittest.TestCase):
         self.assertGreaterEqual(f.lanes, 6)
 
     def test_camera_moved_by_someone_else_stops(self):
+        import random
+        random.seed(1)          # a camera turn that lands mid-warp is ignored on purpose; keep the timing fixed
         w = World("drop", lanes=4)
         install(w)
         f = make_farmer(w)

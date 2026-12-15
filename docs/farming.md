@@ -44,6 +44,18 @@ It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader ke
 Settings are at the top of `farm.py`. The log is `farming/farm.log`; trader lines still go to
 `bazaar/trader.log`. Offline tests: `cd bazaar; python -m unittest test_farm_sim`.
 
+### Visitors (`\visitors`, also run by `\farm`)
+Visitors queue at the barn (up to 5; a new one every 15 min, less with Better Advertising; 0.1 s off per crop broken,
+30 s per pest). Each accepted offer gives Garden XP (base 5 at Garden 5, x2 Rare, x5 Legendary+), Farming XP, Brass
+and Bits, with rare drops: Flowering Bouquet 1/50, Green Bandana 1/250 (Rare+), Overgrown Grass 1/1000. Requests are
+crops compacted to the highest tier, so at Garden 4-5 most offers cost only a few thousand to tens of thousands
+of coins. Garden XP to level up: 240 for Garden 5, then 600, 1,500, 2,000...
+`\farm` checks the tab list every 20-35 min, and if anyone is waiting it runs the pass: `/tptoplot barn`, walk to
+each NPC under a "CLICK" tag, right click, read **Accept Offer**, then `/gfs`, Bazaar instant buy for any shortfall,
+accept, and `/warp garden` back. Untested in game: `/tptoplot barn`, the menu names, the tab-list line, and whether
+Hypixel takes items straight from sacks (then the /gfs step does no harm). Every offer screen is logged to
+farming/visitors.log. Try `\visitors look` at the barn first.
+
 ### Pest hunting (from Garden 5)
 When the scoreboard shows `PEST_KILL_AT` (3) pests, one below the 4-pest fortune penalty, the farm:
 1. stops and switches to the vacuum in your hotbar (any `*VACUUM*` item);

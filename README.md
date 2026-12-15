@@ -52,6 +52,17 @@ Quick Crafts ingredient sets, and checks every confirm screen against the API pr
 Both stop with **END**. A key press or mouse movement pauses them. Anything they didn't cause (a teleport, a
 camera turn, a DM, staff in chat) stops them and sounds an alarm.
 
+### `\visitors`: serve the Garden visitors
+Teleports to the barn (`/tptoplot barn`) and walks up to each visitor. It reads the offer, and takes it if the cost is
+under 500k and the cost minus the rewards (Garden XP valued at 1.5k, Brass at 2k) is under 150k. Items come from your
+sacks (`/gfs`), and any shortfall is bought instantly on the Bazaar. `\farm` runs it every 20-35 minutes. Garden XP is
+what unlocks crops, plots and gear.
+
+```
+\visitors                      serve everyone waiting        \visitors nobuy   sacks/inventory only
+\visitors look                 show the offers, change nothing
+```
+
 ### `\ahshop`: buy farming gear on the Auction House
 Ranks every active BIN listing of the farming gear (armour, Peony/Blossom equipment, Farmer/Rancher's Boots,
 vacuums, Mooshroom/Elephant pets, Green Bandana) by Farming Fortune per coin. It reads each item's actual reforge,
@@ -92,7 +103,7 @@ tools/       deploy.ps1 (repo -> game), pull.ps1 (game -> repo)
 
 ```powershell
 powershell -File tools/deploy.ps1            # copy scripts/ into the game (-WhatIf for a dry run)
-cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim, ahshop)
+cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim, ahshop, visitors)
 ```
 You can't run the game from here. Scripts are tested in game, and errors show in chat and in
 `<profile>/logs/latest.log`.
