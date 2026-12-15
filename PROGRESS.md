@@ -38,6 +38,10 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- New command `\afkmode on|off`: saves the current video settings to afkmode_saved.json (game scripts folder),
+  then sets render distance 2, FAST preset, entity distance 50%, 30 FPS, no vsync/clouds/shadows/smooth lighting,
+  minimal particles, biome blend 0, mipmaps 0; `off` restores. Uses Options.*() OptionInstance get/set + save()
+  (26.4 names checked with javap). Enums read with name(). Not tested in-game yet.
 - 20m run used only ~11-12m: limited by 14 order slots (a flip needs a buy order then a sell offer) and per-item
   market caps, not a bug. User wants size to follow sell-side volume: engine.Settings.max_sell_hours (new, default
   off) caps each batch at what buyers' flow clears in that time; bzauto uses PLAN_MAX_SELL_HOURS=1.5 and
