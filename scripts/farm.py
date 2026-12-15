@@ -228,7 +228,7 @@ def next_row(getblock, pos, f, crops):
     return None
 
 
-AUTO_PITCH = 70.0              # \farm auto: look this far down (crosshair on the crop you stand in)
+AUTO_PITCH = 78.0              # \farm auto: look this far down (crosshair on the crop you stand in, not the next)
 AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
 
 
@@ -409,6 +409,7 @@ class Farmer:
         self.hoe_slot = self.slot
         self.pests = 0                     # from the scoreboard
         self.hunting = False
+        self.turn_rate = random.uniform(*TURN_RATE)    # camera follow speed when flying (a hunt picks its own)
         self.hunt_after = 0.0
         self.visit_after = time.time() + random.uniform(*VISIT_FIRST_MIN) * 60
         self.visitors = None
@@ -758,18 +759,25 @@ class Farmer:
         return (target - p[self.lane_axis]) * sign
 
     def back_into_lane(self):
-        """Slid past the last crop: strafe back until on it (never off the end of the rows)."""
+        """At a lane's end, get onto the last crop: strafe on if it stopped short (sneaking, so it can't slide off
+        the rows), back if it slid past."""
         time.sleep(0.15)                                    # let the slide finish
-        if self.lane_left(m.player().position) >= -0.4:
+        left = self.lane_left(m.player().position)
+        if -0.4 <= left <= 0.4:
             return
-        back = "left" if self.dir == "right" else "right"
-        self.press_dir(back, True)
-        end = time.time() + 1.5
+        d = self.dir if left > 0 else ("left" if self.dir == "right" else "right")
+        m.player_press_sneak(True)
+        self.press_dir(d, True)
+        end = time.time() + 2.5
         try:
-            while time.time() < end and self.lane_left(m.player().position) < -0.15:
+            while time.time() < end:
+                left = self.lane_left(m.player().position)
+                if (left <= 0.15) if d == self.dir else (left >= -0.15):
+                    break
                 time.sleep(0.02)
         finally:
-            self.press_dir(back, False)
+            self.press_dir(d, False)
+            m.player_press_sneak(False)
         time.sleep(0.1)
 
     def next_lane(self, forward):

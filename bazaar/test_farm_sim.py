@@ -117,6 +117,16 @@ class World:
                 if self.pos[1] <= self.fall_to:
                     self.fall_to = None
                 continue
+            if self.mode == "rows":                  # a /desk preset: see RowsWorld
+                self.rows_step(d)
+                continue
+            if self.mode == "free":                  # walk where you face (sneaking: slower)
+                if self.keys["forward"]:
+                    yaw = math.radians(self.rot[0])
+                    v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
+                    self.pos[0] += -math.sin(yaw) * v * d
+                    self.pos[2] += math.cos(yaw) * v * d
+                continue
             dx = (-1 if self.keys["left"] else 0) + (1 if self.keys["right"] else 0)
             self.pos[0] = min(self.L, max(0.0, self.pos[0] + dx * self.SPEED * d))
             if self.mode == "step" and self.keys["forward"]:
@@ -322,6 +332,132 @@ class FarmSimTest(unittest.TestCase):
         f.events.q.put(types.SimpleNamespace(type="key", key=65, action=1))
         with self.assertRaises(farm.UserActive):
             f.segment(1.0)
+
+
+class RowsWorld(World):
+    """A Potato preset facing east (yaw -90): crop columns x 0..7 and 9..16, a beam (full block) at x 8; rows along
+    z 0..19 with walls at z -1 and 20. Strafing right goes +z. Walking into the beam stops you unless you're mid-jump.
+    You slide 0.3 blocks after letting go of a strafe key."""
+    BEAM = 8
+    COLS = [x for x in range(0, 17) if x != 8]
+
+    def __init__(self):
+        super().__init__("rows")
+        self.start = (0.5, 100.0, 0.5)
+        self.pos = list(self.start)
+        self.end = (16.5, 100.0, 0.5)
+        self.ground_y = 100.0
+        self.rot = [-90.0, 70.0]
+        self.air = 0.0
+        self.vz = 0.0
+        self.beam_hits = 0
+        self.on_beam_col = 0          # time spent standing in the beam column on the ground
+        self.lane_ends = []
+
+    def rows_step(self, d):
+        if self.keys["jump"] and self.air <= 0:
+            self.air = 0.6
+        if self.air > 0:
+            self.air -= d
+        dz = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
+        if dz:
+            self.vz = dz * self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
+        elif self.vz:                                     # sliding to a stop (0.3 blocks)
+            self.vz = self.vz * max(0.0, 1 - d * self.SPEED / 0.3 / abs(self.vz) * abs(self.vz) / self.SPEED)
+            if abs(self.vz) < 0.2:
+                self.vz = 0.0
+        self.pos[2] = min(19.7, max(0.3, self.pos[2] + self.vz * d))
+        k = (1 if self.keys["forward"] else 0) - (1 if self.keys["backward"] else 0)
+        if k:                                             # walk where you face
+            yaw = math.radians(self.rot[0])
+            v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0) * k
+            mx, mz = -math.sin(yaw) * v * d, math.cos(yaw) * v * d
+            nx = self.pos[0] + mx
+            side = 0.3 if mx > 0 else -0.3
+            if mx and math.floor(nx + side) == self.BEAM and math.floor(self.pos[0] + side) != self.BEAM \
+                    and self.air <= 0:
+                self.beam_hits += 1
+            else:
+                self.pos[0] = min(16.7, max(0.3, nx))
+            self.pos[2] = min(19.7, max(0.3, self.pos[2] + mz))
+        if self.air <= 0 and math.floor(self.pos[0]) == self.BEAM:
+            self.on_beam_col += d
+
+    def getblock(self, x, y, z):
+        if y != 100:
+            return "minecraft:air"
+        if z in (-1, 20):
+            return "minecraft:cobblestone"
+        if x == self.BEAM:
+            return "minecraft:spruce_planks"
+        if x in self.COLS and 0 <= z <= 19:
+            return "minecraft:potatoes[age=7]"
+        return "minecraft:air"
+
+
+class RowsSimTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+
+    def test_laps_the_preset_without_leaving_the_rows(self):
+        w = RowsWorld()
+        install(w)
+        M.getblock = w.getblock
+        M.player_press_backward = lambda on: w.keys.__setitem__("backward", on)
+        w.keys["backward"] = False
+        cfg = {"crop": "potato", "start": list(w.start), "end": list(w.end), "yaw": -90.0, "pitch": 70.0,
+               "slot": 0, "dir": "right", "step": "rows", "span": [0.5, 19.5], "along": "z"}
+        f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
+        zs = []
+        orig = f.back_into_lane
+
+        def spy():
+            orig()
+            zs.append((math.floor(w.pos[0]), w.pos[2]))
+        f.back_into_lane = spy
+        f.segment(2.5)
+        cols = {c for c, _ in zs}
+        self.assertTrue(set(w.COLS) <= cols, f"every crop column farmed: {sorted(cols)}")
+        self.assertNotIn(w.BEAM, cols)
+        self.assertTrue(all(abs(z - 0.5) < 0.45 or abs(z - 19.5) < 0.45 for _, z in zs),
+                        f"every lane ends on its last crop: {zs}")
+        self.assertEqual(w.beam_hits, 0, "jumped every beam")
+        self.assertGreaterEqual(f.rewarps - 1, 1, "finished a lap")
+        self.assertLess(w.on_beam_col, 0.5, "never stood on the beam column")
+        self.assertFalse(any(w.keys.values()))
+
+
+class GoToStartTest(unittest.TestCase):
+    """\\farm auto: from anywhere near the farm it flies over, lands and walks onto the start (no warp)."""
+    def tearDown(self):
+        restore()
+
+    def farmer(self, w):
+        cfg = {"crop": "potato", "start": list(w.start), "end": [w.start[0] + 60, 100.0, w.start[2]], "yaw": -90.0,
+               "pitch": 70.0, "slot": 0, "dir": "right", "step": "rows", "span": [0.5, 93.5], "along": "z"}
+        return farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
+
+    def test_flies_over_and_lands_on_the_start(self):
+        w = World("free")
+        install(w)
+        w.start = (-44.5, 100.0, 0.5)
+        w.pos[:] = [40.0, 100.0, 70.0]            # ~110 blocks away (e.g. paused, then wandered off)
+        f = self.farmer(w)
+        f.go_to_start()
+        self.assertLess(farm.xz_dist(w.pos, w.start), 0.3)
+        self.assertFalse(w.flying)
+        self.assertEqual(w.warps, 0)
+        self.assertFalse(any(w.keys.values()))
+
+    def test_rewarp_flies_back_instead_of_warping(self):
+        w = World("free")
+        install(w)
+        w.start = (-44.5, 100.0, 0.5)
+        w.pos[:] = [15.0, 100.0, 0.5]             # the farm's far end
+        f = self.farmer(w)
+        f.rewarp("farm done")
+        self.assertLess(farm.xz_dist(w.pos, w.start), 0.3)
+        self.assertEqual(w.warps, 0)
 
 
 class PestTest(unittest.TestCase):

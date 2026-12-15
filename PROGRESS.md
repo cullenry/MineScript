@@ -52,6 +52,11 @@ Each entry records the date, what changed, decisions made, and what's next.
   `\bzauto run 40m ah 15m`. `ahflip.Sniper` runs between cycles every 150-240 s: refresh, claim, sell, then buy at most
   1 flip with ROI >= 15%, profit >= 500k, >= 2 sales/day, within the AH cap. Any error turns snipes off for the run
   (trading carries on); END raises bzauto.Stop. Tests: 3 in test_ahflip. The AH listing menus are still untested in game.
+- Crash: go_to_start -> fly_to_point -> aim_step used self.turn_rate, which only hunt() set (AttributeError on every
+  fly back). It's now set in __init__. New sims in test_farm_sim: GoToStartTest (fly over, land, walk onto the start;
+  rewarp without a warp) and RowsSimTest (a preset with a beam: every column farmed, no beam bumps, each lane ends on
+  its last crop, laps). Lanes stopped ~1.5 blocks short in the sim, so back_into_lane now sneaks on to the last crop (or
+  back if it slid past). AUTO_PITCH is 78 (at 70 the crosshair could reach the next column).
 
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.
