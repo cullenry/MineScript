@@ -82,6 +82,12 @@ Each entry records the date, what changed, decisions made, and what's next.
   amount, and place_sell types in ONLY the trader's amount (the user keeps their own ~12k essence). Both confirm screens
   now refuse "Too many orders!" cleanly, and a sell confirm showing more than the trader's amount is refused.
   Sim: EssenceTest (inventory full, 3,814 of the player's own essence untouched). 72 tests pass.
+- 14:34 LIVE run (cap 25m): the Quick Craft fix works (Crafted 3+3+1 Absolute Ender Pearl, 3 sold for 69,610). It
+  picked up the user's essence offer from the log, then relisted it when undercut (455.3 -> 455.0). The relist was
+  refused by the new guard: "the confirm screen sells 20,310 Undead Essence, more than the trader's 8,248". A LEFT click
+  on Create Sell Offer offers ALL essence; only a RIGHT click ("Right-Click to pick amount!") opens the amount screen.
+  Fix: Trader.click(button=) and place_sell right-clicks for STORAGE_PREFIXES. The sim's fake models both clicks.
+  The 8,248 essence sat unlisted until the restart with this fix.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 

@@ -445,7 +445,7 @@ class Trader:
         self.ledger.save()
 
     # ---------------- GUI primitives
-    def click(self, slot, wait=True, nav=True):
+    def click(self, slot, wait=True, nav=True, button=0):
         """Click a slot once the menu really shows it. nav=True: the click opens another menu, so wait until the
         title changes (Hypixel updates contents before it switches menus; a second click too early lands on
         the next menu). nav=False (claiming): wait for any change in the contents."""
@@ -463,8 +463,8 @@ class Trader:
             cur = self.gui.wait_for(shows, 3.0)
             if cur is None:
                 raise RuntimeError(f"button {slot.name!r} is no longer on screen")
-        log(f"click {slot.index} {slot.name!r} on {cur.title!r}")
-        self.gui.click(slot.index)
+        log(f"{'right-' if button else ''}click {slot.index} {slot.name!r} on {cur.title!r}")
+        self.gui.click(slot.index, button)
         if not wait:
             return None
         if nav:
@@ -987,7 +987,9 @@ class Trader:
         s = self.open_product(pid)
         if not s:
             return False
-        s = self.click(find(s, "create_sell"))
+        # essence: a LEFT click offers ALL of it (20,310, the player's own too: seen 2026-12-15 14:35); only a
+        # RIGHT click ("Right-Click to pick amount!") opens "How many are you selling?"
+        s = self.click(find(s, "create_sell"), button=1 if self.in_storage(pid) else 0)
         s = self.wait(lambda s: find(s, "best_minus") is not None or
                       (title_has(s, "sell_amount_title") and find(s, "custom_amount") is not None))
         if s is not None and find(s, "best_minus") is None:            # the quantity step

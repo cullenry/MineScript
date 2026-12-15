@@ -218,7 +218,8 @@ class FakeBazaar:
                                     price=self.pending["price"], claimed=0))
             self.chat.append(f"[Bazaar] Buy Order Setup! {self.pending['amount']}x {cur['name']} for 1 coins.")
             self.screen_ = None
-        elif name == "Create Sell Offer" and self.cur.startswith("ESSENCE_"):   # recorded 2026-12-15
+        elif name == "Create Sell Offer" and self.cur.startswith("ESSENCE_") and button == 1:
+            # essence: only a RIGHT click asks for the amount (a left click offers ALL of it), seen 2026-12-15
             self.screen_ = bzgui.Screen("container", "x", "How many are you selling?", 11, [
                 S(10, "Sell 50!", 50, ""), S(14, "Sell all your Essence!", 1, ""),
                 S(16, "Custom Amount", 1, "", ["Sell Offer Quantity"]), S(30, "Go Back", 1, "", ["To " + cur["name"]])])
@@ -230,11 +231,13 @@ class FakeBazaar:
         elif name == "Best Offer -0.1":
             p = round(cur["ask"] - 0.1, 1)
             self.pending["price"] = p
-            self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [
-                S(13, "Sell Offer", 1, "", [f"Price per unit: {p:,.1f} coins"])])
+            lore = [f"Price per unit: {p:,.1f} coins"]
+            if self.cur.startswith("ESSENCE_"):
+                lore.append(f"Selling: {self.pending.get('sell_qty', self.storage.get(self.cur, 0)):,}x {cur['name']}")
+            self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [S(13, "Sell Offer", 1, "", lore)])
         elif name == "Sell Offer":
             if self.cur.startswith("ESSENCE_"):
-                qty = self.pending.pop("sell_qty")
+                qty = self.pending.pop("sell_qty", self.storage.get(self.cur, 0))
                 self.storage[self.cur] -= qty
             else:
                 qty = self.held(self.cur)
