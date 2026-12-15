@@ -92,6 +92,10 @@ Each entry records the date, what changed, decisions made, and what's next.
 - `\bzauto run <cap>` now compounds by default: cap = base + profit banked since this run started (losses shrink
   it); `\bzauto run <cap> fixed` keeps it flat. Restarting resets the base (start with the bigger number).
   grow projection from 1m (incl. crafts, optimistic): daily % falls 172% -> 41% by 75m, i.e. growth flattens.
+- 2026-12-15: added docs/human-like-input.md (server sees 20 updates/s; flags repetitive timing, snaps, endless
+  sessions; staff macro checks). ABCurves checked and rejected as overkill (1 kHz mouse texture never reaches the
+  server). bzauto cycle length now varies 63-117 s. Idea for later: detect interruptions (camera/position/menu
+  changes the script didn't cause) and alert the user.
 
 ## 2026-12-14: account-aware defaults
 - The import now also saves `account` in unlocks.json: coins (purse 91k + personal bank 76.24m = 76.33m; co-op bank not visible),

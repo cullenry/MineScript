@@ -44,6 +44,7 @@ docs/
   mappings.md               Fabric/NeoForge name mappings, \install_mappings
   site-overview.md          minescript.net: install, downloads, featured scripts, links, community
   quick-reference.md        condensed cheat sheet of the API + gotchas (start here)
+  human-like-input.md       what the server sees, rules for camera/timing/sessions, ABCurves verdict
   bazaar-how-it-works.md    Bazaar mechanics, API field meanings (the sides are inverted!), tax, limits, traps
 scripts/                    the user's Minescript scripts (deployable; flat; file name = in-game command)
 templates/                  starting points for new scripts (python + pyjinn)
@@ -90,6 +91,7 @@ tools/pull.ps1              copy game minescript folder → scripts/ (pick up sc
 - Use `entities(type=..., sort="nearest", limit=N, max_distance=R)` filters rather than scanning everything.
 - Don't busy-loop: `time.sleep(0.05)` (1 tick) is a good default.
 - `§` colour codes work in `echo()` (e.g. `§a` green, `§c` red, `§e` yellow, `§7` grey).
+- Human-like input (camera turns, timing, sessions): follow `docs/human-like-input.md` and reuse `bzauto.py`'s `turn_to`/`smooth_look`.
 - Keep one script = one command. Shared helpers go in a `.py` library in `scripts/` that both Python and Pyjinn can import, if compatible.
 
 ## 5. Workflow

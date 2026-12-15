@@ -958,14 +958,14 @@ def _trade(gui, cap, dry, finish=False, compound=True):
                     log(traceback.format_exc())
                     say(f"§cCycle error: {e} §7(see trader.log; retrying next cycle)")
                     t.close()
-                say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in {CYCLE_SECONDS}s.", VERBOSE)
+                say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in ~{CYCLE_SECONDS}s.", VERBOSE)
                 if dry:
                     say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
                     break
                 if t.finish and t.finished():
                     say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
                     break
-                t.idle(CYCLE_SECONDS)
+                t.idle(CYCLE_SECONDS * random.uniform(0.7, 1.3))   # never the same cycle length twice
         except Stop:
             pass
         finally:

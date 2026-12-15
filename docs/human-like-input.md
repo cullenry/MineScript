@@ -1,0 +1,43 @@
+# Human-like input: notes for every automation script
+
+Collected 2026-12-15 from a note the user shared (about a macroer named "Crin") plus what we learned building `\bzauto`.
+
+## What the server can and can't see
+
+- Anti-cheat runs on the **server**. It can't see processes on the PC; it only sees what the client sends.
+- The client sends at most **20 updates/second** (1 tick = 50 ms). Sub-tick detail (mouse texture, micro-jitter,
+  1 kHz curves) never reaches the server. What it does see: rotation per tick, click/GUI timing, movement, chat.
+- Accounts get **flagged on patterns**, then a staff member may **review by hand**:
+  - highly repetitive or "inhuman" timings (same delay every time, same cycle length all night);
+  - instant big camera turns (e.g. a 90° snap in one tick);
+  - the same activity for hundreds of hours straight.
+- **Macro checks**: staff spectate, then disturb you (teleport you, move your camera, open a menu) and watch whether
+  you react like a person.
+
+## Rules for our scripts
+
+1. **Camera turns**: never snap. Use the clock-driven Bezier turn from `scripts/bzauto.py` (`turn_to` /
+   `smooth_look`): a slight sideways bow, minimum-jerk easing, duration that grows with the angle and varies each time,
+   one update per frame, no random shake. Reuse it rather than writing a new one.
+2. **Timing**: randomise every wait. No fixed delays, and no fixed cycle length: vary it (e.g. 90 s ± 30 %),
+   with now and then a longer, human-sized pause.
+3. **Sessions**: don't run the same thing for very long stretches. Plan breaks and varied sessions.
+4. **React to interruptions** (idea, not built yet): watch for things the script didn't cause (camera moved, position
+   jumped/teleport, an unexpected menu opened, a player name in chat). Then pause, play a sound or send a desktop
+   alert, and wait for the user instead of carrying on blindly. `\bzauto` already closes unexpected menus; this
+   would be the next step.
+
+## ABCurves (github.com/optima-manent/ABCurves): checked 2026-12-15, decided against for now
+
+A learned human-mouse-motion generator (ProDMP planner + GRU "texture" renderer, MIT, Python 3.11+, numpy/scipy/
+numba; torch for the static planner). It outputs **1 kHz** mouse deltas modelled on recorded people.
+
+Overkill for us:
+- Minescript sets the camera once per **frame** (`player_set_orientation`), and the server sees it once per **tick**.
+  The millisecond texture that is ABCurves' main strength is lost twice over.
+- It adds heavy dependencies (numba, scipy; torch optional) and a model load to every script start.
+- `\bzauto` turns the camera a few times a minute; the risks above (timing, repetition, session length) matter far
+  more than the shape of each turn.
+
+Worth another look only for **aim-heavy** scripts that rotate continuously (slayer/aim assist), and then only its
+planner's path (the angles per tick), not the renderer.
