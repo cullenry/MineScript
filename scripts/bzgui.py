@@ -135,8 +135,13 @@ def fix_text(text: str) -> str:
         return text.encode("utf-8", "replace").decode("utf-8")
 
 
+_ICONS = re.compile(r"[\ue000-\uf8ff\u2742]")   # Hypixel's font icons, e.g. the gem before "Fine Sapphire Gemstone"
+                                                 # (keep "➜": menu titles use it)
+
+
 def clean(text: str) -> str:
-    return _COLOR.sub("", fix_text(text or "")).strip()
+    t = _ICONS.sub("", _COLOR.sub("", fix_text(text or "")))
+    return re.sub(r"\s{2,}", " ", t).strip()
 
 
 @dataclass

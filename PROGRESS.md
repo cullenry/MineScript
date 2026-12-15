@@ -38,6 +38,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Fine Sapphire Gemstone orders were never claimed (and it bought twice): the order name carries a Hypixel font icon
+  (private-use char) before "Fine Sapphire Gemstone", so it never matched a product. bzgui.clean now strips
+  U+E000-F8FF and the gem symbol (keeps the menu arrow). Ledger patched (buy_started) so its 2 orders count as ours.
 - Watchdog vs the user's own input: key presses + mouse buttons (EventQueue, incl. register_mouse_listener) and
   mouse movement (MouseHandler.getScaledX/YPos polled in watch) count as YOU. Then: no alarm; the trader raises
   UserActive, says it's paused, waits until USER_QUIET=30 s with no input, re-baselines position/camera/hotbar
