@@ -26,6 +26,23 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 night: chain crafter built (planner + trader), comparisons
+- User is buying Bazaar Flipper (5 days). Asked for the chain crafter built properly, then comparisons.
+- Built: see docs/crafting-plan.md Step 2 for the full design. In short:
+  - engine: steps carry units per craft and `final`; chain_footprint (raw items compressed on arrival); Quick Craft
+    click time in hours for every craft (secs_per_click 1.1); max_chain_roi 500%.
+  - bzauto: craft_chain step-by-step with ledger intermediates (craft_mid), chain_plan/chain_sets/chain_progress/
+    chain_cost/chain_fit, MAX_CLICKS_PER_PASS 150, one chain at a time, write-off of unsellable leftovers, plan with vs
+    without chains (keeps the better), PLAN log shows "CHAIN".
+  - Ledger: new ItemState fields `craft_steps`, `craft_mid` (default empty, so old state files load).
+    NOTE: an OLD bzauto/trader.py would fail to load a state file with these keys, so restart with the new code.
+- Tests: 5 sim ChainTests + engine footprint test. 102 tests pass (sim + trader + analyser).
+- Comparison (38m, trader settings, ~18:30): flips+crafts 41.5 / 54.8 / 64.4m/day at 14 / 21 / 28 slots. Chains add
+  nothing today once click time counts. The best chains are Ench Eye of Ender ~4.2m/day and Absolute Ender Pearl
+  ~3.0m/day, below the weakest chosen flip. Bazaar Flipper ~ +13m/day (21 slots) / +23m/day (28).
+- Next: when a chain gets picked live, watch for Quick Craft offering vanilla steps (Blaze Powder, Block of Coal).
+  Once Flipper lands, set `account.bazaar_flipper` in unlocks.json (the trader reads slots and tax from it).
+
 ## 2026-12-15 evening: skip list + multi-step chains in the planner (trader execution deliberately not built)
 - `NO_TRADE_PREFIXES` in bzauto now skips ENCHANTMENT_SMARTY_PANTS* and PLANTBOY_ADVANCE (search never opens their
   page) and BOX_OF_FISHING_BAIT_MYTHIC (Quick Craft never offers it). This applies to flips, craft products and

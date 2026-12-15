@@ -88,7 +88,7 @@ def describe(p, names) -> str:
     verb = "buy order" if o.buy == "order" else "instant-buy"
     legs = ", ".join(f"{n * q:,}x {names.get(i)} @ {fmt_price(p.buy_prices[i])}" for i, q in o.inputs)
     sell = "sell offer" if o.sell == "offer" else "instant-sell"
-    steps = "".join(f"craft {n * c:,}x {names.get(i)}  ->  " for i, c, _ in o.steps)
+    steps = "".join(f"craft {n * c:,}x {names.get(i)}  ->  " for i, c, *_ in o.steps)
     return f"{verb} {legs}  ->  {steps}craft {n:,}x  ->  {sell} {p.units_out:,}x @ {fmt_price(p.sell_price)}"
 
 

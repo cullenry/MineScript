@@ -187,6 +187,12 @@ class ItemState:
     # chased, cancelled and finished as a unit (a recipe with k ingredients = k buy orders + 1 sell offer).
     craft_n: int = 0                  # crafts still to make in this plan (0 = unknown / old ledger)
     craft_stop: bool = False          # the group was given up: cancel its buys, craft complete sets if that pays, sell the rest
+    # Multi-step crafts (chains): every member also carries the group's craft list, deepest first, the final last:
+    # [[item, crafts per final craft, units per craft, [[ingredient, qty], ...]], ...]. Bought (leaf) members have
+    # craft_q = units per final craft. Intermediates the trader crafted are members too (craft_mid=True, never bought,
+    # never sold while the group runs), so their cost is tracked from step to step.
+    craft_steps: list = field(default_factory=list)
+    craft_mid: bool = False
 
 
 class Ledger:

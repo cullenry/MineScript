@@ -247,7 +247,8 @@ class ChainTest(unittest.TestCase):
         self.assertEqual(len(opps), 1)
         o = opps[0]
         self.assertEqual((o.output, o.inputs, o.buy, o.sell), ("BLOCK", (("RAW", 25_600),), "order", "offer"))
-        self.assertEqual(o.steps, (("ENCH", 160, (("RAW", 160),)),))
+        self.assertEqual(o.steps, (("ENCH", 160, 1, (("RAW", 160),)),))
+        self.assertEqual(o.final, (("ENCH", 160),))
         self.assertIn("+1 step", o.route)
 
     def test_buying_is_cheaper_so_no_chain(self):
@@ -265,6 +266,13 @@ class ChainTest(unittest.TestCase):
         odd = [{"output": "BLOCK", "count": 1, "ingredients": {"ENCH": 3}, "requires": []},
                {"output": "ENCH", "count": 2, "ingredients": {"RAW": 1}, "requires": []}]   # 3 isn't whole crafts of 2
         self.assertEqual(engine.enumerate_chains(ps, odd), [])
+
+    def test_footprint_compresses_one_ingredient_steps(self):
+        steps = (("ENCH", 4, 1, (("RAW", 10),)),)
+        self.assertEqual(engine.chain_footprint((("RAW", 40),), steps, (("ENCH", 4),)), ({}, {"RAW"}))
+        resting, comp = engine.chain_footprint((("IRON", 1), ("RAW", 20)), (("ENCH", 2, 1, (("RAW", 10),)),),
+                                               (("ENCH", 2), ("IRON", 1)))
+        self.assertEqual((resting, comp), ({"IRON": 1, "ENCH": 2}, {"RAW"}))
 
     def test_shared_leaf_is_summed_and_sized_on_leaves(self):
         r = [{"output": "OUT", "count": 1, "ingredients": {"MID": 2, "RAW": 10}, "requires": []},

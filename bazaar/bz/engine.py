@@ -40,6 +40,8 @@ class Settings:
     max_sell_hours: float | None = None  # size each batch so the SELL side (buyers' flow) clears it within this many hours
     multi_craft_units: int | None = None  # crafts with 2+ ingredients: a batch's ingredients must all fit in this many
                                           # item units at once (the auto-trader holds a whole set in one inventory)
+    secs_per_click: float = 1.1      # one Quick Craft click = one craft (with the trader's human-like delays)
+    chain_max_loads: float = 12.0    # multi-step crafts: raw items compressed on arrival may need this many loads
     upside_cap: float = 0.05         # never count on more than +5% price drift
     spike_z: float = 2.0             # live price this many std-devs above its 7d mean = spike
     crash_slope: float = -3.0        # %/day downtrend (with decent fit) that counts as crashing
@@ -47,6 +49,8 @@ class Settings:
     min_leg_coins_day: float = 5e6   # every leg needs this much real daily coin flow at OUR price (kills lowball-bait markets)
     max_flip_roi: float = 0.30       # flips above this per cycle are almost always broken/manipulated markets
     max_craft_roi: float = 1.00      # crafts above this are almost always bad recipe data or dead markets
+    max_chain_roi: float = 5.00      # ...but raw-item compaction chains really do return 100-400%: raw items are dumped
+                                     # in bulk (Ender Pearl 176M/week at 6.4). Inventory loads are what limit them.
     allow_suspicious: bool = False
     use_trends: bool = True
 
@@ -60,7 +64,8 @@ class Opportunity:
     buy: str                         # "order" | "instant"
     sell: str                        # "offer" | "instant"
     steps: tuple = ()                # multi-step craft: intermediates crafted first, in order (deepest first):
-                                     # ((intermediate id, crafts per final craft, ((ingredient, qty), ...)), ...)
+                                     # ((intermediate id, crafts per final craft, units per craft, ((ing, qty), ...)), ...)
+    final: tuple = ()                # multi-step craft: the final recipe's own ingredients ((id, qty), ...)
 
     @property
     def route(self) -> str:
@@ -121,7 +126,35 @@ def enumerate_opportunities(products: dict[str, Product], recipes: list[dict]) -
     return opps
 
 
-CHAIN_DEPTH = 3          # crafting levels in a multi-step chain, the final craft included
+def _merge_steps(steps: list) -> tuple:
+    """One step per intermediate (an intermediate needed in two branches is crafted once, in its first place)."""
+    merged: dict = {}
+    for mid, crafts, cnt, ings in steps:
+        if mid in merged:
+            merged[mid] = (mid, merged[mid][1] + crafts, cnt, ings)
+        else:
+            merged[mid] = (mid, crafts, cnt, ings)
+    return tuple(merged.values())
+
+
+def chain_footprint(inputs, steps, final) -> tuple[dict, set]:
+    """Inventory use of a multi-step craft, per final craft. An item whose ONLY use is a one-ingredient step (raw ->
+    enchanted) is compressed as soon as it arrives, so it never has to be held in full. Everything else (the inputs
+    of multi-ingredient steps, and of the final craft) waits until its whole set is there.
+    -> ({item: units per final craft that must be held at once}, {bought items that are compressed on arrival})"""
+    units = dict(inputs)
+    for mid, crafts, cnt, _ in steps:
+        units[mid] = units.get(mid, 0) + crafts * cnt
+    users: dict[str, list] = {}
+    for mid, _, _, ings in list(steps) + [("", 1, 1, final)]:
+        for ing, _ in ings:
+            users.setdefault(ing, []).append(len(ings))
+    compressed = {i for i, n in users.items() if all(k == 1 for k in n)}
+    resting = {i: u for i, u in units.items() if i not in compressed}
+    return resting, {i for i, _ in inputs if i in compressed}
+
+
+CHAIN_DEPTH = 3         # crafting levels in a multi-step chain, the final craft included
 CHAIN_MAX_LEAVES = 8     # bought items a chain may need (each is a buy order, so an order slot)
 
 
@@ -171,9 +204,10 @@ def enumerate_chains(products: dict[str, Product], recipes: list[dict], depth: i
             if sub is None:
                 leaves[ing] = leaves.get(ing, 0) + mult * q
             else:
-                crafts = mult * q // sub[0]["count"]
+                cnt = sub[0]["count"]
+                crafts = mult * q // cnt
                 flatten(sub, crafts, leaves, steps)
-                steps.append((ing, crafts, tuple(sorted(sub[0]["ingredients"].items()))))
+                steps.append((ing, crafts, cnt, tuple(sorted(sub[0]["ingredients"].items()))))
 
     opps, seen = [], set()
     for out, p in products.items():
@@ -193,12 +227,13 @@ def enumerate_chains(products: dict[str, Product], recipes: list[dict], depth: i
                 flatten((r, subs), 1, leaves, steps)
                 if len(leaves) > max_leaves or out in leaves or any(i not in products for i in leaves):
                     continue
-                key = (out, r["count"], tuple(sorted(leaves.items())), tuple(steps))
+                steps = _merge_steps(steps)
+                key = (out, r["count"], tuple(sorted(leaves.items())), steps)
                 if key in seen:
                     continue
                 seen.add(key)
                 opps.append(Opportunity("craft", out, r["count"], tuple(sorted(leaves.items())),
-                                        "order", "offer", tuple(steps)))
+                                        "order", "offer", steps, tuple(sorted(r["ingredients"].items()))))
     return opps
 
 
@@ -307,9 +342,11 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
         if opp.kind != "craft":
             return s.flip_hours
         loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / s.inventory_units)
-        return s.craft_hours * (1 + len(opp.steps)) + loads * s.secs_per_load / 3600
-    per_craft_hands = (sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load / 3600
-                       if opp.kind == "craft" else 0.0)
+        return (s.craft_hours * (1 + len(opp.steps)) + loads * s.secs_per_load / 3600
+                + n_ * clicks * s.secs_per_click / 3600)
+    clicks = 1 + sum(st[1] for st in opp.steps)        # Quick Craft: one click per craft, every step included
+    per_craft_hands = ((sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load
+                        + clicks * s.secs_per_click) / 3600 if opp.kind == "craft" else 0.0)
     hands_on = hands_on_for(1)
 
     caps = [capital_cap / est]
@@ -322,7 +359,14 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
             caps.append(0.5 * depth(p.asks) / q)
     out_flow = out.bought_week if opp.sell == "offer" else out.sold_week
     caps.append(s.max_week_frac * out_flow / opp.count)
-    if s.multi_craft_units and opp.kind == "craft" and len(opp.inputs) > 1:
+    if s.multi_craft_units and opp.kind == "craft" and opp.steps:
+        resting, compressed = chain_footprint(opp.inputs, opp.steps, opp.final)
+        if resting:                                      # what must sit in the inventory together
+            caps.append(s.multi_craft_units / sum(resting.values()))
+        for i, q in opp.inputs:                          # raw items compressed on arrival: a few loads at most
+            if i in compressed:
+                caps.append(s.chain_max_loads * s.multi_craft_units / q)
+    elif s.multi_craft_units and opp.kind == "craft" and len(opp.inputs) > 1:
         caps.append(s.multi_craft_units / sum(q for _, q in opp.inputs))
     if s.max_sell_hours and sell_h_per > 0:            # adaptive size: as big as the buyers' volume can absorb quickly
         caps.append(s.max_sell_hours / sell_h_per)
@@ -419,7 +463,7 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
 def viable(pos: Position | None, s: Settings) -> bool:
     if pos is None or pos.score <= 0 or pos.roi < s.min_roi or "FALLING" in pos.flags:
         return False
-    cap = s.max_flip_roi if pos.opp.kind == "flip" else s.max_craft_roi
+    cap = s.max_flip_roi if pos.opp.kind == "flip" else (s.max_chain_roi if pos.opp.steps else s.max_craft_roi)
     if pos.profit / pos.cost > cap:
         if not s.allow_suspicious:
             return False

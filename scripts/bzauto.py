@@ -64,6 +64,12 @@ CRAFTING = True             # also plan crafts: buy the ingredients, Quick Craft
                             # Unlocked crafting-table recipes whose ingredients ALL come from the Bazaar (one buy
                             # order per ingredient; together they are one craft group, bought and dropped as a unit).
 CRAFT_MAX_LOADS = 3         # a ONE-ingredient craft buys at most this many inventories-full (each load = 1 cycle)
+CHAINS = True               # also plan multi-step crafts: an ingredient crafted from its own parts when that's cheaper
+                            # than buying it (raw -> enchanted -> block, or an ingredient not sold on the Bazaar).
+                            # Each step is a Quick Craft; raw items with a one-ingredient step are compressed as they
+                            # arrive, so a chain may buy up to CHAIN_MAX_LOADS inventories of them.
+CHAIN_MAX_LOADS = 12
+MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
 PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (planner default 4 = a person)
@@ -993,6 +999,59 @@ class Trader:
     def craft_groups(self):
         return list(dict.fromkeys(it.craft_to for it in self.ledger.items.values() if it.craft_to))
 
+    def craft_leaves(self, out):
+        """The BOUGHT members of a group (a chain's intermediates are crafted, never bought)."""
+        return {pid: it for pid, it in self.craft_members(out).items() if not it.craft_mid}
+
+    def chain_steps(self, out):
+        """A chain group's craft list (deepest first, the final last); [] for a one-step craft."""
+        return next((it.craft_steps for it in self.craft_members(out).values() if it.craft_steps), [])
+
+    def chain_items(self):
+        """Every item a running chain crafts (intermediates are often not Bazaar products)."""
+        return {st[0] for it in self.ledger.items.values() if it.craft_to for st in it.craft_steps}
+
+    @staticmethod
+    def chain_plan(steps, held, finals):
+        """Top-down: to make `finals` final crafts from what's `held` (intermediates are used first), how many
+        crafts each step needs and how many units of every item are needed. -> (crafts, need)"""
+        need, crafts = {}, {}
+        for i, (item, _, cnt, ings) in enumerate(reversed(steps)):
+            n = finals if i == 0 else math.ceil(max(0, need.get(item, 0) - held.get(item, 0)) / cnt)
+            crafts[item] = n
+            for ing, q in ings:
+                need[ing] = need.get(ing, 0) + q * n
+        return crafts, need
+
+    def chain_held(self, out, inv=None):
+        """Units of each member the trader holds (per the ledger, and, given inv, also in the inventory)."""
+        return {pid: (it.lot.qty if inv is None else min(it.lot.qty, inv.get(pid, 0)))
+                for pid, it in self.craft_members(out).items()}
+
+    def chain_sets(self, out, inv=None):
+        """Complete final crafts a chain group could still finish from what it holds (leaves + intermediates)."""
+        steps, leaves = self.chain_steps(out), self.craft_leaves(out)
+        held = self.chain_held(out, inv)
+        crafted = {st[0] for st in steps}
+
+        def ok(k):
+            _, need = self.chain_plan(steps, held, k)
+            return all(need.get(i, 0) <= held.get(i, 0) for i in need if i not in crafted)
+        lo, hi = 0, max([it.craft_n for it in leaves.values()] + [0]) + 1
+        while lo + 1 < hi:                      # largest k that's feasible (feasibility only shrinks as k grows)
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if ok(mid) else (lo, mid)
+        return lo
+
+    def chain_progress(self, out, inv=None):
+        """Can any step of a running chain craft at least once now (raw items compressed as they arrive)?"""
+        steps = self.chain_steps(out)
+        held = self.chain_held(out, inv)
+        finals = max([it.craft_n for it in self.craft_leaves(out).values()] + [0])
+        crafts, _ = self.chain_plan(steps, held, finals)
+        return any(crafts.get(item, 0) >= 1 and all(held.get(i, 0) >= q for i, q in ings)
+                   for item, _, _, ings in steps)
+
     @staticmethod
     def sets_held(members, inv=None):
         """Complete ingredient sets the trader holds (per the ledger, and, given inv, also in the inventory)."""
@@ -1004,6 +1063,8 @@ class Trader:
     def craft_cost(self, out, prices=None):
         """Coins per craft of `out`: per ingredient, the part held at its cost and the part still to buy at
         prices[pid] (default: top bid +0.1). None if a missing part has no price."""
+        if self.chain_steps(out):
+            return self.chain_cost(out, prices)
         members = self.craft_members(out)
         if not members:
             return None
@@ -1020,6 +1081,27 @@ class Trader:
             total += (held * it.lot.cost + (need - held) * (price or 0.0)) / need * it.craft_q
         return total
 
+    def chain_cost(self, out, prices=None):
+        """Coins per final craft of a chain: everything the group holds at its cost (leaves AND intermediates already
+        crafted from them), plus the bought items still missing at prices[pid] (default: top bid +0.1)."""
+        leaves = self.craft_leaves(out)
+        finals = max([it.craft_n for it in leaves.values()] + [0])
+        if not leaves or finals < 1:
+            return None
+        held = self.chain_held(out)
+        _, need = self.chain_plan(self.chain_steps(out), held, finals)
+        total = sum(it.lot.qty * it.lot.cost for it in self.craft_members(out).values())
+        for pid, it in leaves.items():
+            missing = max(0, need.get(pid, 0) - held.get(pid, 0))
+            if missing:
+                price = (prices or {}).get(pid)
+                if price is None and getattr(self.products.get(pid), "bid", None):
+                    price = self.buy_price(pid, missing)
+                if price is None:
+                    return None
+                total += missing * price
+        return total / finals
+
     def craft_pays(self, out, members):
         """For a group that was given up: is a complete set worth more crafted than sold as ingredients?"""
         o = self.products.get(out)
@@ -1027,7 +1109,7 @@ class Trader:
             return False
         cnt = max(1, next(iter(members.values())).craft_count)
         as_ingredients = sum(it.craft_q * max(0.0, (getattr(self.products.get(pid), "ask", 0) or 0) - 0.1)
-                             for pid, it in members.items())
+                             for pid, it in members.items() if not it.craft_mid)
         return (o.ask - 0.1) * cnt >= as_ingredients
 
     def drop_group(self, out, why):
@@ -1042,8 +1124,14 @@ class Trader:
 
     def end_group(self, out):
         """The plan is over: the ingredients become ordinary stock (leftovers are sold)."""
-        for it in self.craft_members(out).values():
+        for pid, it in self.craft_members(out).items():
+            if it.craft_mid and it.lot.qty and not getattr(self.products.get(pid), "ask", None):
+                # crafted halfway and not sold on the Bazaar: the trader can't sell it, so its cost is a loss
+                say(f"§e{it.lot.qty:,} {self.names.get(pid, pid)} left over from the {self.names.get(out, out)} "
+                    f"chain (not on the Bazaar): they're yours now; their cost is booked as a loss")
+                self.ledger.sold(pid, it.lot.qty, 0.0)
             it.craft_to, it.craft_q, it.craft_count, it.craft_n, it.craft_stop = "", 0, 1, 0, False
+            it.craft_steps, it.craft_mid = [], False
         self.craft_fails.pop(out, None)
         self.ledger.save()
 
@@ -1065,6 +1153,22 @@ class Trader:
             n -= 1
         return n
 
+    def chain_fit(self, opp):
+        """Most chain crafts to buy at once: what must wait in the inventory together (inputs of multi-ingredient
+        steps, the product) fits in the free slots, and raw items compressed on arrival take <= CHAIN_MAX_LOADS loads."""
+        free = self.free_inventory_slots() - CRAFT_SPARE_SLOTS
+        if free < 1:
+            return 0
+        resting, compressed = self.engine.chain_footprint(opp.inputs, opp.steps, opp.final)
+        caps = [CHAIN_MAX_LOADS * free * self.stack(i) // q for i, q in opp.inputs if i in compressed]
+
+        def slots(n):
+            return sum(math.ceil(n * u / self.stack(i)) for i, u in resting.items()) + math.ceil(n * opp.count / 64)
+        n = min(caps + [free * 64])
+        while n > 0 and slots(n) > free:
+            n = n - 1 if slots(n) <= free + 2 else n * free // max(1, slots(n))
+        return max(0, n)
+
     def craft_failed(self, what):
         """Log the crafting menu and just close it ('Go Back' there leads to the SkyBlock Menu, not the Bazaar)."""
         s = self.gui.screen()
@@ -1076,6 +1180,8 @@ class Trader:
     def craft(self, out):
         """Turn complete ingredient sets we hold into `out` with Hypixel's Quick Craft (/craft), one craft per
         click, and move the cost from the ingredient lots to the product's. Returns crafts made."""
+        if self.chain_steps(out):
+            return self.craft_chain(out)
         members = self.craft_members(out)
         if not members:
             return 0
@@ -1090,6 +1196,93 @@ class Trader:
         if self.dry:
             say(f"§7DRY: would craft {k} {oname} from {iname}")
             return 0
+        if not self.quick_craft(out, k):
+            return 0
+        after = self.inventory_counts()
+        crafted = min(max(0, have[pid] - after.get(pid, 0)) // it.craft_q for pid, it in members.items())
+        if crafted:
+            cost = sum(it.lot.cost * it.craft_q for it in members.values())     # coins per craft
+            for it in members.values():
+                it.lot.qty -= crafted * it.craft_q
+                if it.lot.qty <= 0:
+                    it.lot = self.T.Lot()
+                it.craft_n = max(0, it.craft_n - crafted)
+            self.ledger.bought(out, crafted * cnt, cost / cnt)
+            self.ledger.save()
+            used = " + ".join(f"{crafted * it.craft_q:,} {self.names.get(pid, pid)}" for pid, it in members.items())
+            say(f"§aCrafted§7 {crafted * cnt:,} {oname} from {used}", VERBOSE)
+        else:
+            log(f"craft: clicking Quick Craft for {oname} used none of {iname}")
+        return crafted
+
+    def craft_chain(self, out):
+        """One pass over a chain group, deepest step first: craft every step as far as the held items allow and the
+        plan still needs (raw items get compressed as they arrive), then the final product once a set is there.
+        Costs move step by step: an intermediate's cost = what it used. A dropped chain only crafts toward complete
+        final crafts. Returns crafts made (all steps)."""
+        members, steps = self.craft_members(out), self.chain_steps(out)
+        leaves = self.craft_leaves(out)
+        if not members or not steps or not leaves:
+            return 0
+        lead = next(iter(leaves.values()))
+        inv = self.inventory_counts()
+        held = self.chain_held(out, inv)
+        dropped = any(it.craft_stop for it in members.values())
+        finals = self.chain_sets(out, inv) if dropped else max(it.craft_n for it in leaves.values())
+        need_crafts, _ = self.chain_plan(steps, held, finals)
+        made_total = clicks = 0
+        for item, per_final, cnt, ings in steps:
+            final = item == out
+            possible = min(held.get(i, 0) // q for i, q in ings)
+            n = min(need_crafts.get(item, 0), possible, MAX_CLICKS_PER_PASS - clicks)
+            if n < 1:
+                continue
+            name = self.names.get(item, item)
+            used = " + ".join(f"{n * q:,} {self.names.get(i, i)}" for i, q in ings)
+            if self.dry:
+                say(f"§7DRY: would craft {n * cnt:,} {name} from {used}")
+                for i, q in ings:
+                    held[i] = held.get(i, 0) - n * q
+                held[item] = held.get(item, 0) + n * cnt
+                continue
+            before = self.inventory_counts()
+            if not self.quick_craft(item, n):
+                break
+            after = self.inventory_counts()
+            made = min(max(0, before.get(i, 0) - after.get(i, 0)) // q for i, q in ings)
+            if made < 1:
+                log(f"chain {out}: clicking Quick Craft for {name} used none of {used}")
+                break
+            cost = 0.0                                   # coins per craft of this step
+            for i, q in ings:
+                it = self.ledger.get(i)
+                cost += q * it.lot.cost
+                it.lot.qty -= made * q
+                if it.lot.qty <= 0:
+                    it.lot = self.T.Lot()
+                held[i] = held.get(i, 0) - made * q
+            self.ledger.bought(item, made * cnt, cost / cnt)
+            held[item] = held.get(item, 0) + made * cnt
+            if final:
+                for it in members.values():
+                    it.craft_n = max(0, it.craft_n - made)
+            else:
+                it = self.ledger.get(item)
+                it.craft_to, it.craft_q, it.craft_count = out, per_final * cnt, lead.craft_count
+                it.craft_n, it.craft_stop, it.craft_steps, it.craft_mid = lead.craft_n, lead.craft_stop, steps, True
+                members[item] = it
+            self.ledger.save()
+            made_total += made
+            clicks += made
+            say(f"§aCrafted§7 {made * cnt:,} {name} from "
+                + " + ".join(f"{made * q:,} {self.names.get(i, i)}" for i, q in ings), VERBOSE)
+            if made < n:
+                break                                    # Quick Craft stopped early: the next cycle carries on
+        return made_total
+
+    def quick_craft(self, out, k):
+        """Open /craft and click Quick Craft for `out` k times (one craft per click). False if it's not offered."""
+        oname = self.names.get(out, out)
         self.close()
         m.execute("/craft")
 
@@ -1123,22 +1316,7 @@ class Trader:
         self.sleep(0.6)
         self.close()                          # anything left on the cursor drops back into the inventory
         self.sleep(0.4)
-        after = self.inventory_counts()
-        crafted = min(max(0, have[pid] - after.get(pid, 0)) // it.craft_q for pid, it in members.items())
-        if crafted:
-            cost = sum(it.lot.cost * it.craft_q for it in members.values())     # coins per craft
-            for it in members.values():
-                it.lot.qty -= crafted * it.craft_q
-                if it.lot.qty <= 0:
-                    it.lot = self.T.Lot()
-                it.craft_n = max(0, it.craft_n - crafted)
-            self.ledger.bought(out, crafted * cnt, cost / cnt)
-            self.ledger.save()
-            used = " + ".join(f"{crafted * it.craft_q:,} {self.names.get(pid, pid)}" for pid, it in members.items())
-            say(f"§aCrafted§7 {crafted * cnt:,} {oname} from {used}", VERBOSE)
-        else:
-            log(f"craft: clicking Quick Craft for {oname} used none of {iname}")
-        return crafted
+        return True
 
     @staticmethod
     def in_storage(pid):
@@ -1430,10 +1608,11 @@ class Trader:
 
     def inventory_counts(self):
         counts = {}
+        chain = self.chain_items()                 # a chain's intermediates may not be Bazaar products
         inv = self.gui.inventory()
         self.learn_stacks(inv)
         for sl in inv:
-            pid = sl.sb_id if sl.sb_id in self.products else self.pid_of(sl.name)
+            pid = sl.sb_id if sl.sb_id in self.products or sl.sb_id in chain else self.pid_of(sl.name)
             if pid:
                 counts[pid] = counts.get(pid, 0) + sl.count
         return counts
@@ -1549,7 +1728,12 @@ class Trader:
         for out in self.craft_groups():
             members = self.craft_members(out)
             dropped = any(it.craft_stop for it in members.values())
-            if self.sets_held(members, inv) >= 1 and (not dropped or self.craft_pays(out, members)):
+            chain = bool(self.chain_steps(out))
+            if chain:                          # a chain compresses raw items as they arrive; dropped: finish sets only
+                can = self.chain_sets(out, inv) >= 1 if dropped else self.chain_progress(out, inv)
+            else:
+                can = self.sets_held(members, inv) >= 1
+            if can and (not dropped or self.craft_pays(out, members)):
                 made = self.craft(out)
                 inv = self.inventory_counts()
                 if made or self.dry:
@@ -1559,7 +1743,12 @@ class Trader:
                     if self.craft_fails[out] >= 2:
                         self.drop_group(out, "Quick Craft made nothing twice in a row")
                         dropped = True
-            if not any(it.buy_started for it in members.values()) and (dropped or self.sets_held(members, inv) < 1):
+            members = self.craft_members(out)
+            if chain:
+                idle = not (self.chain_sets(out, inv) >= 1 if dropped else self.chain_progress(out, inv))
+            else:
+                idle = self.sets_held(members, inv) < 1
+            if not any(it.buy_started for it in members.values()) and (dropped or idle):
                 log(f"craft group {out} over ({'dropped' if dropped else 'done'}); leftovers sell as normal")
                 self.end_group(out)
         # one sell offer per item: more stock (e.g. crafted each cycle) waits for the next relist, which cancels and
@@ -1607,8 +1796,13 @@ class Trader:
             members = self.craft_members(out)
             if self.dry or any(it.craft_stop for it in members.values()):
                 continue
+            if self.chain_steps(out):          # a chain: what's missing after the intermediates already crafted
+                _, needs = self.chain_plan(self.chain_steps(out), self.chain_held(out),
+                                           max(it.craft_n for it in self.craft_leaves(out).values()))
             for i, it in members.items():
-                need = it.craft_n * it.craft_q - it.lot.qty
+                if it.craft_mid:
+                    continue                   # crafted, never bought
+                need = (needs.get(i, 0) if self.chain_steps(out) else it.craft_n * it.craft_q) - it.lot.qty
                 if it.buy_started or need < 1 or n_orders >= self.slots_max or self.cooling():
                     continue
                 price = self.buy_price(i, need)
@@ -1637,8 +1831,13 @@ class Trader:
             log(f"budget {budget:,.0f} too small for new orders")
             return
         start_spent = self.spent_cycle
+        chain_placed = False
         for p in self.pick_flips(budget, free)[: self.ts.max_new_per_cycle]:
             left = budget - (self.spent_cycle - start_spent)
+            if getattr(p.opp, "steps", ()):
+                if chain_placed:
+                    continue                   # one chain at a time
+                chain_placed = True
             if p.opp.kind == "craft":
                 out, ings = p.opp.output, list(p.opp.inputs)
                 if free < len(ings) + 1:
@@ -1651,15 +1850,21 @@ class Trader:
                 if not all(prices.values()):
                     continue
                 per_craft = sum(q * prices[i] for i, q in ings)
-                n = min(p.n, int(left / (per_craft * (1 + self.ts.price_tolerance))), self.craft_fit(ings, p.opp.count))
+                steps = getattr(p.opp, "steps", ())
+                fit = self.chain_fit(p.opp) if steps else self.craft_fit(ings, p.opp.count)
+                n = min(p.n, int(left / (per_craft * (1 + self.ts.price_tolerance))), fit)
                 if n < 1:
                     log(f"craft {out}: no room (budget {left:,.0f}, {self.free_inventory_slots()} free slots)")
                     continue
+                full = ([[a, c, k, [list(x) for x in g]] for a, c, k, g in steps]
+                        + [[out, 1, p.opp.count, [list(x) for x in p.opp.final]]]) if steps else []
                 for i, q in ings:              # the group: every ingredient points at the same product
                     it = self.ledger.get(i)
                     it.craft_to, it.craft_q, it.craft_count, it.craft_n, it.craft_stop = out, q, p.opp.count, n, False
+                    it.craft_steps, it.craft_mid = full, False
                 log(f"craft plan: {n} x {self.names.get(out)} from "
-                    + " + ".join(f"{n * q:,} {self.names.get(i)}" for i, q in ings))
+                    + " + ".join(f"{n * q:,} {self.names.get(i)}" for i, q in ings)
+                    + ("".join(f" -> {n * c * k:,} {self.names.get(a)}" for a, c, k, _ in steps) if steps else ""))
                 placed = 0
                 for i, q in ings:
                     if self.place_buy(i, n * q, prices[i], jumped=targets[i][1]):
@@ -1696,23 +1901,36 @@ class Trader:
         busy = {pid for pid, it in self.ledger.items.items()
                 if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
         busy |= {it.craft_to for it in self.ledger.items.values() if it.craft_to}      # a running craft group
+        busy |= self.chain_items()                                                    # ...and what its chain crafts
         settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
                               flip_hours=PLAN_FLIP_HOURS, max_hours=PLAN_MAX_HOURS,
                               max_position_frac=PLAN_MAX_POSITION, max_sell_hours=PLAN_MAX_SELL_HOURS,
                               craft_hours=0.03, secs_per_load=CYCLE_SECONDS,
                               inventory_units=max(1, self.free_inventory_slots()) * 64,
-                              multi_craft_units=max(1, self.free_inventory_slots() - CRAFT_SPARE_SLOTS - 1) * 64)
+                              multi_craft_units=max(1, self.free_inventory_slots() - CRAFT_SPARE_SLOTS - 1) * 64,
+                              chain_max_loads=CHAIN_MAX_LOADS)
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
-        opps = [o for o in e.enumerate_opportunities(self.products, self.recipes)
+        opps = e.enumerate_opportunities(self.products, self.recipes)
+        if CHAINS and self.recipes and not any(self.chain_steps(g) for g in self.craft_groups()):
+            opps += e.enumerate_chains(self.products, self.recipes)     # one chain at a time: they share the inventory
+        opps = [o for o in opps
                 if o.buy == "order" and o.sell == "offer" and o.output not in busy
-                and not any(i in busy for i, _ in o.inputs)
-                and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES)
-                                                   for x in [o.output] + [i for i, _ in o.inputs]))]
+                and not any(i in busy for i, _ in o.inputs) and not any(st[0] in busy for st in o.steps)
+                and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES) for x in
+                                                   [o.output] + [i for i, _ in o.inputs] + [st[0] for st in o.steps]))]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         self.trends.update(ctx.trends or {})          # for spike-proof margins while buying/chasing
         plan, _ = self.planner.build_plan(ctx, opps, capital)
+        if any(o.steps for o in opps):
+            # the allocation is greedy: a chain can push out two flips that earn more together (14 slots,
+            # 2026-12-15: 40.2m/day with chains vs 41.7m without). Keep whichever plan earns more.
+            plain, _ = self.planner.build_plan(ctx, [o for o in opps if not o.steps], capital)
+            day = lambda ps: sum(p.daily_profit(ctx.settings) for p in ps)
+            if day(plain) >= day(plan):
+                plan = plain
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)
-        log("PLAN " + "; ".join(f"{'CRAFT ' if p.opp.kind == 'craft' else ''}{p.opp.output} n={p.n} cost={p.cost:,.0f}"
+        log("PLAN " + "; ".join(f"{('CHAIN ' if p.opp.steps else 'CRAFT ') if p.opp.kind == 'craft' else ''}"
+                                f"{p.opp.output} n={p.n} cost={p.cost:,.0f}"
                                 for p in plan))
         return plan
 
@@ -1875,6 +2093,8 @@ def cmd_status():
             state = ("buying " if it.buy_started else "") + ("listed " if it.listed else "")
             if it.craft_to:
                 state += (f"for {it.craft_n}x {names.get(it.craft_to)} ({it.craft_q} each"
+                          f"{', crafted step' if it.craft_mid else ''}"
+                          f"{', chain of ' + str(len(it.craft_steps)) if it.craft_steps else ''}"
                           f"{', dropped' if it.craft_stop else ''}) ")
             say(f"§f{names.get(pid)}§7: hold {it.lot.qty:,} @ {it.lot.cost:,.1f} {state}profit {fmt.fmt(it.profit)}")
 

@@ -57,29 +57,63 @@ inventory, and the planner knows about that cap too (`Settings.multi_craft_units
    filled → craft → sell, and one ingredient outbid while the other is held.
 7. **Live test.** `\bzauto dry`, then a small cap. Watch for `PLAN CRAFT` and "Crafted" in `bazaar/trader.log`.
 
-## Step 2: multi-step chains (PLANNER DONE 2026-12-15; trader execution NOT built, on purpose)
+## Step 2: multi-step chains (BUILT 2026-12-15 evening: planner + trader; awaiting a live chain)
 
 Example chain: raw -> enchanted -> enchanted block, or an input that is itself cheaper to craft than to buy.
 
-- **Planner (done).** `engine.enumerate_chains()` gives every item its cheapest source right now: a buy order at the
-  top bid +0.1, or crafting it from its own cheapest parts, recursively up to `CHAIN_DEPTH = 3` levels (memoised; recipe
-  cycles end at the depth limit). A product gets a chain opportunity when at least one ingredient is crafted rather
-  than bought. `Opportunity.inputs` are the bought (leaf) items per final craft, and `Opportunity.steps` are the
-  intermediates in craft order. So `size()` prices, times, slot-counts (leaves + 1) and load-counts the chain like any
-  craft, and charges `craft_hours` per step. Intermediates must come out in whole crafts, and there are at most 8 leaves.
-  Use it with `python bazaar_analyser.py plan --chains`. Tests: `ChainTest`.
-- **Result on 2026-12-15 ~17:55 (38m, trader settings):** 38 chains enumerated, **none chosen**. The plan was the same
-  with and without chains (33.5m/day, 13/14 slots, 15.5m used). Why:
-  - Deep 160:1 chains (Ench Emerald/Diamond/Slime Block, Null Edge, Tessellated Ender Pearl) need 400-2,000 stacks of raw
-    items per unit: hours of buy-order fills and 13-67 inventory loads per unit, for 2-25k profit per load.
-  - Chains with a multi-ingredient intermediate (Molten Powder, Griffin stones, Water Orbs, Soulflow) need 5-17 buy
-    orders. Order slots are the binding limit (a 2-slot flip earns 4-11m/day), so they lose.
-  - The few that pass the trader's limits (raw Ender Pearl -> Absolute Ender Pearl, Ench Eye of Ender, Ench Iron)
-    show 100-460% ROI: suspicious, low-volume NPC-priced raw items. They're rejected.
-- **Trader execution, if a chain ever ranks:** store `steps` on the craft group; in `craft()`, Quick Craft each step's
-  intermediate bottom-up (k sets x crafts per final), then the final; move the cost from the leaf lots to the product
-  only at the end. Keep the "whole set fits in the inventory" rule (no partial intermediates in the ledger).
-  Re-check now and then with `plan --chains` before building it.
+**Planner** (`bz/engine.py`):
+- `enumerate_chains()` gives every item its cheapest source right now: a buy order (top bid +0.1), or crafting it from
+  its own cheapest parts, recursively up to `CHAIN_DEPTH = 3` levels (memoised; recipe cycles end at the depth limit).
+  A product gets a chain when at least one ingredient is crafted rather than bought (cheaper, or not on the Bazaar).
+  - `Opportunity.inputs` = bought (leaf) items per final craft (summed across branches).
+  - `steps` = intermediates in craft order, `(item, crafts per final, units per craft, ingredients)`, merged per
+    intermediate.
+  - `final` = the final recipe's own ingredients. At most 8 leaves; intermediates must come out in whole crafts.
+- `chain_footprint()`: an item whose ONLY use is a one-ingredient step (raw -> enchanted) is compressed as it arrives.
+  Everything else (inputs of multi-ingredient steps) must be held together. `size()` caps chains by that footprint, and
+  raw compressed items by `chain_max_loads` (12) inventories.
+- Hands-on time counts **Quick Craft clicks**: one click per craft, every step included, `secs_per_click` 1.1 s, for
+  every craft (one-step too). One Absolute Ender Pearl from raw pearls = 81 clicks.
+- `viable()`: chains have their own ROI ceiling `max_chain_roi` (500%). Raw compaction really returns 100-400% because
+  raw items are dumped in bulk (Ender Pearl 176M/week, top bid 6.4; Iron Ingot 158M/week at 0.7). It's inventory and
+  clicks that limit it, not fake markets.
+- `python bazaar_analyser.py plan --chains`.
+
+**Trader** (`scripts/bzauto.py`, `CHAINS = True`):
+- Ledger: every leaf member carries `craft_steps` (the full craft list, the final last). Intermediates the trader
+  crafts become members with `craft_mid=True` (never bought, never sold while the group runs). Cost moves step by step.
+- `craft_chain()`: each cycle it goes deepest step first, crafting each step as far as held items allow and the plan
+  still needs (`chain_plan`: top-down, intermediates already made are used first), then the final once a set is there.
+  At most `MAX_CLICKS_PER_PASS = 150` clicks per pass (the rest next cycle). A dropped chain only crafts toward
+  complete finals (`chain_sets`).
+- Buy top-ups use what's missing after the intermediates already made. `margin_for` values the whole chain
+  (`chain_cost`: everything held at cost + the missing leaves at the buy price).
+- Sizing `chain_fit()`: what waits together + the product fits the free slots, and compressed raw items take
+  <= `CHAIN_MAX_LOADS` inventories.
+- One chain at a time (they share the inventory). Step items of a running chain are "busy" for other trades.
+  `inventory_counts` recognises intermediates by SkyBlock id even when they aren't Bazaar products.
+- When a group ends, intermediates the Bazaar doesn't sell are written off as a loss (and left to the player).
+  Ones it does sell are listed.
+- `pick_flips` builds the plan with and without chains and keeps the better one. The greedy allocation would otherwise
+  let one chain push out two better flips.
+- Tests: `ChainTest` in test_bzauto_sim.py (deep chain compressed on arrival, two-ingredient final, dropped chain
+  write-off, chain_plan/sets, fit) and `ChainTest` in test_bazaar_analyser.py.
+
+**Comparison, 2026-12-15 ~18:30, 38m, trader settings** (planner m/day; optimistic, it assumes 48 re-runs a day):
+
+| Slots | Flips + crafts | With chains | Best chain (not chosen) |
+|---|---|---|---|
+| 14 | 41.5m | 41.5m | Ench Eye of Ender 4.2m/day, Absolute Ender Pearl 3.0m/day |
+| 21 | 54.8m | 54.8m | same |
+| 28 | 64.4m | 64.4m | same |
+
+Before click time was modelled, chains added +1.0m/day at 21 slots and +6.6m/day at 28. With clicks they lose to the
+weakest flip at every slot count on today's market. The trader picks them up automatically when that changes.
+Bazaar Flipper is worth about +13m/day at 21 slots and +23m/day at 28 (same snapshot).
+
+**Unverified live:** that Quick Craft offers vanilla steps (Blaze Rod -> Blaze Powder, Coal -> Block of Coal) and NEU's
+alternate recipes (160 Block of Coal -> 9 Enchanted Coal). The first live chain will show it. Two "not offered"
+failures in a row drop the group as usual.
 
 ## Out of scope
 

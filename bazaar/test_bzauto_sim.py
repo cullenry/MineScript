@@ -434,6 +434,144 @@ class CraftMarginTest(unittest.TestCase):
                                    trader.flip_margin(100.0, bz.ask - 0.1, t.tax))
 
 
+class ChainTest(unittest.TestCase):
+    """Multi-step crafts. Made-up recipes: 10 Ender Pearl -> 1 Ench Pearl (one-ingredient step, compressed as pearls
+    arrive), 4 Ench Pearl -> 1 Absolute Pearl; and 2 Ench Pearl + 1 Enchanted Iron -> 1 Pearl Gizmo."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        self.addCleanup(self.m.stop)
+        bz = self.bz = FakeBazaar(bid=100.0, ask=110.0)
+        bz.add("PEARL", "Ender Pearl", 5.0, 6.0)
+        bz.add("ENCH_PEARL", "Ench Pearl", 60.0, 70.0)               # 10 x 5.1 = 51 < 60.1: crafting it is cheaper
+        bz.add("ABS_PEARL", "Absolute Pearl", 240.0, 260.0)          # 40 x 5.1 = 204 -> 259.9 (~25%)
+        bz.add("ENCHANTED_IRON", "Enchanted Iron", 300.0, 320.0)
+        bz.add("GIZMO", "Pearl Gizmo", 400.0, 450.0)                 # 20 x 5.1 + 300.1 = 402.1 -> 449.9
+        bz.recipes["ENCH_PEARL"] = ({"PEARL": 10}, 1)
+        bz.recipes["ABS_PEARL"] = ({"ENCH_PEARL": 4}, 1)
+        bz.recipes["GIZMO"] = ({"ENCH_PEARL": 2, "ENCHANTED_IRON": 1}, 1)
+        self.exec.side_effect = bz.execute
+        self.t = make_trader(bz, self.tmp)
+        self.t.purse = lambda: 20_000_000
+
+    STEP = ("ENCH_PEARL", 4, 1, (("PEARL", 10),))
+    ABS = types.SimpleNamespace(opp=types.SimpleNamespace(
+        kind="craft", output="ABS_PEARL", count=1, inputs=(("PEARL", 40),), steps=(STEP,),
+        final=(("ENCH_PEARL", 4),)), n=5)
+    GIZMO = types.SimpleNamespace(opp=types.SimpleNamespace(
+        kind="craft", output="GIZMO", count=1, inputs=(("ENCHANTED_IRON", 1), ("PEARL", 20)),
+        steps=(("ENCH_PEARL", 2, 1, (("PEARL", 10),)),), final=(("ENCH_PEARL", 2), ("ENCHANTED_IRON", 1))), n=5)
+
+    def order(self, side, name):
+        return next((o for o in self.bz.orders if o["side"] == side and o["name"] == name), None)
+
+    def start(self, plan):
+        t = self.t
+        t.pick_flips = lambda cap, free: [plan]
+        t.cycle()
+        flush(t, self.bz)
+        t.pick_flips = lambda cap, free: []
+        for it in t.craft_leaves(plan.opp.output).values():
+            it.buy_started -= 60
+
+    def run_cycles(self, n):
+        for _ in range(n):
+            self.t.cycle()
+            flush(self.t, self.bz)
+
+    def test_deep_chain_compresses_as_raw_items_arrive(self):
+        t, bz = self.t, self.bz
+        self.start(self.ABS)
+        pearl = self.order("BUY", "Ender Pearl")
+        self.assertEqual((pearl["amount"], pearl["price"]), (200, 5.1))      # 5 x 40 raw pearls, one buy order
+        self.assertEqual(len(bz.orders), 1)
+        self.assertEqual(t.chain_steps("ABS_PEARL")[-1][0], "ABS_PEARL")       # the craft list ends with the final
+        self.assertAlmostEqual(t.margin_for("PEARL", 5.1), trader.flip_margin(204.0, 259.9, t.tax))
+
+        pearl["filled"] = 35                            # 35 pearls: 3 Ench Pearls now (not enough for a final)
+        self.run_cycles(1)
+        mid = t.ledger.get("ENCH_PEARL")
+        self.assertEqual((mid.lot.qty, mid.craft_mid, mid.craft_to), (3, True, "ABS_PEARL"))
+        self.assertAlmostEqual(mid.lot.cost, 51.0)
+        self.assertEqual(t.ledger.get("PEARL").lot.qty, 5)
+        self.assertIsNone(self.order("SELL", "Ench Pearl"))                   # an intermediate is never sold
+        self.assertEqual(self.order("BUY", "Ender Pearl")["amount"], 200)     # still buying the rest
+
+        pearl["filled"] = 200                           # the rest: 17 more Ench Pearls, then 5 Absolute Pearls
+        self.run_cycles(1)
+        out = t.ledger.get("ABS_PEARL")
+        self.assertEqual(out.lot.qty, 5)
+        self.assertAlmostEqual(out.lot.cost, 204.0)                           # 40 pearls x 5.1, carried step to step
+        self.assertEqual((t.ledger.get("PEARL").lot.qty, t.ledger.get("ENCH_PEARL").lot.qty), (0, 0))
+        self.assertEqual(self.order("SELL", "Absolute Pearl")["amount"], 5)
+        self.order("SELL", "Absolute Pearl")["filled"] = 5
+        self.run_cycles(2)
+        self.assertEqual(t.craft_groups(), [])
+        self.assertAlmostEqual(t.ledger.realised, 5 * (259.9 * 0.9875 - 204.0), places=0)
+
+    def test_chain_with_a_two_ingredient_final(self):
+        t, bz = self.t, self.bz
+        self.start(self.GIZMO)
+        pearl, iron = self.order("BUY", "Ender Pearl"), self.order("BUY", "Enchanted Iron")
+        self.assertEqual((pearl["amount"], iron["amount"]), (100, 5))
+        pearl["filled"] = 100                           # pearls compress to 10 Ench Pearls; no iron yet
+        self.run_cycles(1)
+        self.assertEqual(t.ledger.get("ENCH_PEARL").lot.qty, 10)
+        self.assertEqual(t.ledger.get("GIZMO").lot.qty, 0)
+        iron["filled"] = 5
+        self.run_cycles(1)
+        gizmo = t.ledger.get("GIZMO")
+        self.assertEqual(gizmo.lot.qty, 5)
+        self.assertAlmostEqual(gizmo.lot.cost, 20 * 5.1 + 300.1)
+        self.assertEqual(self.order("SELL", "Pearl Gizmo")["amount"], 5)
+
+    def test_dropped_chain_writes_off_unsellable_intermediates(self):
+        t, bz = self.t, self.bz
+        del t.products["ENCH_PEARL"]                    # an intermediate the Bazaar doesn't sell
+        self.start(self.ABS)
+        pearl = self.order("BUY", "Ender Pearl")
+        pearl["filled"] = 30
+        self.run_cycles(1)
+        self.assertEqual(t.ledger.get("ENCH_PEARL").lot.qty, 3)               # counted by its SkyBlock id
+        set_price(t, bz, "PEARL", bid=20.0)             # pearls outbid far: the chain no longer pays
+        set_price(t, bz, "ABS_PEARL", ask=100.0)
+        self.run_cycles(2)
+        self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])
+        self.assertEqual(t.craft_groups(), [])          # no complete Absolute Pearl: the group is over...
+        self.assertEqual(t.ledger.get("ENCH_PEARL").lot.qty, 0)               # ...the 3 Ench Pearls written off
+        self.assertAlmostEqual(t.ledger.realised, -3 * 51.0)
+
+    def test_chain_plan_and_sets(self):
+        steps = [["ENCH_PEARL", 2, 1, [["PEARL", 10]]], ["GIZMO", 1, 1, [["ENCH_PEARL", 2], ["ENCHANTED_IRON", 1]]]]
+        crafts, need = bzauto.Trader.chain_plan(steps, {"ENCH_PEARL": 3}, 4)   # 3 Ench Pearls already made
+        self.assertEqual(crafts, {"GIZMO": 4, "ENCH_PEARL": 5})
+        self.assertEqual((need["PEARL"], need["ENCHANTED_IRON"]), (50, 4))
+        t = self.t
+        for pid, q in (("PEARL", 20), ("ENCHANTED_IRON", 1)):
+            it = t.ledger.get(pid)
+            it.craft_to, it.craft_q, it.craft_n, it.craft_steps = "GIZMO", q, 4, steps
+            it.lot = trader.Lot(qty={"PEARL": 25, "ENCHANTED_IRON": 4}[pid], cost=1.0)
+        mid = t.ledger.get("ENCH_PEARL")
+        mid.craft_to, mid.craft_q, mid.craft_n, mid.craft_steps, mid.craft_mid = "GIZMO", 2, 4, steps, True
+        mid.lot = trader.Lot(qty=3, cost=10.0)
+        self.assertEqual(t.chain_sets("GIZMO"), 2)      # 3 made + 25 pearls (2 more) = 5 Ench Pearls -> 2 Gizmos
+        self.assertEqual(set(t.craft_leaves("GIZMO")), {"PEARL", "ENCHANTED_IRON"})
+
+    def test_chain_fit_counts_only_what_waits(self):
+        t, bz = self.t, self.bz
+        bz.inv = [("Dirt", 64)] * 26                    # 10 free - 2 spare = 8 slots
+        bz.add("DIRT", "Dirt", 1.0, 2.0)
+        # pearls are compressed on arrival (12 loads x 8 slots x 64 / 40 = 153); only the product waits
+        self.assertEqual(t.chain_fit(self.ABS.opp), 12 * 8 * 64 // 40)
+        # Gizmo: Ench Pearls (2) + iron (1) wait for each other, plus the product: 4 a craft -> ~2 slots per 32
+        n = t.chain_fit(self.GIZMO.opp)
+        self.assertLessEqual(math.ceil(2 * n / 64) + math.ceil(n / 64) + math.ceil(n / 64), 8)
+        self.assertGreater(n, 100)
+
+
 class CraftGroupTest(unittest.TestCase):
     """A 2-ingredient craft: 2 Enchanted Coal + 1 Enchanted Iron -> 1 Tarantula Silk (made-up recipe)."""
     PLAN = types.SimpleNamespace(opp=types.SimpleNamespace(
