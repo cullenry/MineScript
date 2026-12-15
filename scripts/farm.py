@@ -611,7 +611,10 @@ class Farmer:
         log(f"rewarp ({why})")
         self.sleep(human(0.25, 0.9))
         pos = tuple(m.player().position)
-        if xz_dist(pos, self.start) > 1.0:
+        if self.rows and self.probe is not None and xz_dist(pos, self.start) < 2 * PLOT_SIZE:
+            self.last_pos = pos                     # in the Garden near the farm: fly back, no warp
+            self.go_to_start()
+        elif xz_dist(pos, self.start) > 1.0:
             self.warping = True
             try:
                 landed = False
@@ -900,12 +903,12 @@ class Farmer:
                 return True
             if on and not st["mayfly"]:
                 return False
-            for _tap in range(2):
+            for _tap in range(2):                    # each press/release spans 1-2 ticks, both inside the 7-tick window
                 m.player_press_jump(True)
-                self.sleep(human(0.05, 0.1))
+                time.sleep(human(0.06, 0.09))
                 m.player_press_jump(False)
-                self.sleep(human(0.07, 0.14))
-            self.sleep(human(0.25, 0.45))
+                time.sleep(human(0.06, 0.09))
+            self.sleep(human(0.3, 0.45))
         return self.probe.player_state()["flying"] == on
 
     def land(self):
@@ -1028,10 +1031,12 @@ class Farmer:
         sx, sy, sz = self.start
         p = m.player().position
         if xz_dist(p, self.start) > START_RADIUS or abs(p[1] - sy) > 2.5:
-            if self.probe is None or not self.fly(True):
+            if self.probe is None:
                 raise Interrupt(f"can't fly to the farm start ({sx:.0f} {sy:.0f} {sz:.0f}); stand on it and start again")
             self.hunting = True                     # (the watchdog allows flying speeds and distances)
             try:
+                if not self.fly(True):
+                    raise Interrupt(f"couldn't switch flying on to reach the farm start ({sx:.0f} {sy:.0f} {sz:.0f})")
                 self.climb(max(p[1], sy) + 5)
                 if not self.fly_to_point((sx, sy + 5 + 1.62, sz), near=1.0, secs=45.0):
                     raise Interrupt(f"couldn't fly to the farm start ({sx:.0f} {sy:.0f} {sz:.0f})")

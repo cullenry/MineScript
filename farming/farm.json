@@ -14,5 +14,18 @@
  "pitch": 70.0,
  "slot": 5,
  "dir": "right",
- "step": "rows"
+ "step": "rows",
+ "span": [
+  -142.5,
+  -49.5
+ ],
+ "along": "z",
+ "last_run": {
+  "at": "2026-12-15 22:33",
+  "farm_min": 0.3,
+  "lanes": 0,
+  "laps": 0,
+  "booked": {},
+  "booked_value": 0
+ }
 }

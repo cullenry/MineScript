@@ -10,6 +10,8 @@ Usage (in-game chat, Booster Cookie on, coins in your purse):
     \\ahflip status              ledger: bought / listed / sold, realised profit
     \\ahflip run 20m [hours H]   all of it on a loop: claim, relist, scan each API update, buy the best flips
                                 with at most 20m tied up. Try scan/buy/sell/claim by hand first.
+    \\bzauto run 40m ah 15m      Bazaar flipping, plus AH snipes between cycles: only really good deals
+                                (SNIPE_* below), at most 15m tied up in them.
 
 How to stop: END (checked between clicks) or \\killjob. Ledger: bazaar/ah_flips.json. Log: bazaar/ahflip.log (screen dumps
 when a menu doesn't match). Menu names for creating an auction (Create Auction / Manage Auctions / Create BIN Auction /
@@ -330,6 +332,73 @@ class Flipper(ahshop.Shop):
 
 
 # ---------------------------------------------------------------- commands
+
+# ---------------------------------------------------------------- snipes inside \bzauto
+SNIPE_EVERY_SECS = (150, 240)  # \bzauto run ... ah <cap>: look at the AH this often (the API updates each minute)
+SNIPE_MIN_ROI = 0.15          # only really good deals: 15%+ after fees...
+SNIPE_MIN_PROFIT = 500_000    # ...and 500k+ profit...
+SNIPE_MIN_PER_DAY = 2.0       # ...on something that sells at least twice a day
+SNIPE_MAX_BUYS = 1            # per look
+
+
+class Sniper:
+    """AH flips as a side job of \bzauto: between Bazaar cycles, collect sold auctions, list what it holds, and buy
+    a flip only when it's a really good deal. Any error turns it off for the run; the Bazaar trading carries on."""
+
+    def __init__(self, gui, events, cap):
+        self.fl = Flipper(gui, events)
+        self.cap = cap
+        self.next_at = time.time() + random.uniform(20, 60)
+        self.off = False
+
+    def due(self):
+        return not self.off and time.time() >= self.next_at
+
+    def step(self):
+        """One look. Raises bzauto.Stop on END."""
+        self.next_at = time.time() + random.uniform(*SNIPE_EVERY_SECS)
+        fl = self.fl
+        try:
+            fl.refresh()
+            fl.claim_all()
+            fl.sell_all()
+            room = self.cap - fl.led.tied_up()
+            p = purse()
+            budget = min(room, p) if p is not None else room
+            slots = MAX_AUCTIONS - sum(1 for it in fl.led.items if it.get("status") in ("bought", "listed"))
+            bought = 0
+            if budget > 0 and slots > 0:
+                fs = [f for f in fl.flips(budget, auto=True) if f.roi >= SNIPE_MIN_ROI and f.profit >= SNIPE_MIN_PROFIT
+                      and f.per_day >= SNIPE_MIN_PER_DAY and f.listing.price <= budget]
+                for f in fs[:min(SNIPE_MAX_BUYS, slots)]:
+                    say(f"§bdeal§r: {f.listing.name} for {fmt(f.listing.price)} → ~{fmt(f.profit)} profit "
+                        f"({f.roi * 100:.0f}%)")
+                    try:
+                        if fl.buy_flip(f.to_json()):
+                            bought += 1
+                    except RuntimeError as e:
+                        say(f"§7missed {f.listing.name}: {e}")
+                        if fl.gui.screen():
+                            fl.gui.close()
+            if bought:
+                fl.sell_all()
+            log(f"snipe look: tied up {fmt(fl.led.tied_up())}, realised {fmt(fl.led.realised)}, bought {bought}")
+        except Stop:
+            raise bzauto.Stop()
+        except bzauto.Stop:
+            raise
+        except Exception as e:
+            log(traceback.format_exc())
+            say(f"§cAH snipes off for this run: {e} (see ahflip.log). Bazaar trading carries on.")
+            self.off = True
+            try:
+                if fl.gui.screen():
+                    fl.gui.close()
+            except Exception:
+                pass
+        finally:
+            fl.led.save()
+
 
 def save_picks(lst):
     os.makedirs(os.path.dirname(PICKS_FILE), exist_ok=True)

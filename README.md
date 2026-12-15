@@ -45,6 +45,7 @@ Quick Crafts ingredient sets, and checks every confirm screen against the API pr
 ```
 \bzauto dry                    one full cycle that stops at every confirm screen (try this first)
 \bzauto run 40m                trade with at most 40m tied up (profit compounds; add "fixed" to stop that)
+\bzauto run 40m ah 15m          same, plus AH snipes between cycles (really good deals only, at most 15m in them)
 \bzauto finish                 stop buying, sell what it holds, then stop
 \bzauto status                 ledger and realised profit
 ```

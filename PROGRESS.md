@@ -44,6 +44,14 @@ Each entry records the date, what changed, decisions made, and what's next.
   step rows. Saves farm.json and starts. `go_to_start` flies over (watchdog in hunting mode), lands and sneaks onto the
   column centre. It runs at the start of a run, and when /warp garden lands within 2 plots of the start (so no
   /setspawn is needed). Tests: test_farm_rows (11).
+- Flight: fly() tapped jump through self.sleep (pump + watchdog, slow), so the double tap missed the 7-tick window
+  ("can't fly to the farm start"). Now plain time.sleep, 60-90 ms per press/release.
+- The watchdog's "N blocks from the farm" fired while taking off after /warp garden landed at the barn (hunting mode was
+  set only after fly()). Fixed. In rows mode a rewarp within 2 plots of the start now flies back instead of warping.
+- The user judged farming less profitable than Bazaar/AH flipping. Added AH snipes to bzauto:
+  `\bzauto run 40m ah 15m`. `ahflip.Sniper` runs between cycles every 150-240 s: refresh, claim, sell, then buy at most
+  1 flip with ROI >= 15%, profit >= 500k, >= 2 sales/day, within the AH cap. Any error turns snipes off for the run
+  (trading carries on); END raises bzauto.Stop. Tests: 3 in test_ahflip. The AH listing menus are still untested in game.
 
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.

@@ -5,6 +5,8 @@ Usage (in-game chat):
   \\bzauto run <capital>   -> trade for real, never tying up more than <capital> (orders + stock it holds). e.g. \\bzauto run 1m
                             Profit is compounded: the cap grows by what this run has banked (and shrinks on losses).
   \\bzauto run <capital> fixed -> same, but the cap stays at <capital>
+  \\bzauto run <capital> ah <cap> -> also AH snipes between cycles (really good deals only, at most <cap> in them;
+                            see ahflip.py SNIPE_*)
   \\bzauto run <capital> slots 21 -> your order limit, if it isn't 14 + 7 per Bazaar Flipper level in unlocks.json
                             (it lowers it itself if Hypixel says "too many orders")
   \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
@@ -2113,12 +2115,13 @@ def cmd_trade(gui, args, dry, finish=False):
     try:
         compound = not finish and not any(a.lower() == "fixed" for a in args[1:])
         slots = next((int(b) for a, b in zip(args[1:], args[2:]) if a.lower() == "slots" and b.isdigit()), None)
-        _trade(gui, cap, dry, finish, compound, slots)
+        ah_cap = next((fmt.parse_amount(b) for a, b in zip(args[1:], args[2:]) if a.lower() == "ah"), None)
+        _trade(gui, cap, dry, finish, compound, slots, ah_cap)
     finally:
         drop_lock()
 
 
-def _trade(gui, cap, dry, finish=False, compound=True, slots=None):
+def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
     from bz import fmt
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§bFINISH (no buying; selling what it holds)" if finish else "§cLIVE"
     with EventQueue() as events:
@@ -2132,7 +2135,15 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None):
         t.finish = finish
         t.compound = compound and cap is not None
         say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'}{' compounding' if t.compound else ''} | {t.slots_max} slots | "
-            f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
+            f"{'/bz' if t.use_cmd else 'NPC'}{f' | AH snipes up to {fmt.fmt(ah_cap)}' if ah_cap else ''} | END stops")
+        sniper = None
+        if ah_cap and not dry and not finish:
+            try:
+                import ahflip
+                sniper = ahflip.Sniper(gui, events, ah_cap)
+            except Exception as e:
+                log(traceback.format_exc())
+                say(f"§cAH snipes unavailable: {e}")
         n = 0
         interrupted = None
         next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
@@ -2167,6 +2178,9 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None):
                         t.wait_until_quiet()
                     next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
                     continue
+                if sniper is not None and sniper.due():
+                    t.close()
+                    sniper.step()
                 try:
                     t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
                 except UserActive:

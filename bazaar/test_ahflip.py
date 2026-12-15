@@ -251,5 +251,74 @@ class SellTest(unittest.TestCase):
         self.assertEqual(it2["expired"], 1)
 
 
+class _Deal:
+    def __init__(self, name, price, profit, roi, per_day):
+        self.listing = types.SimpleNamespace(name=name, price=price)
+        self.profit, self.roi, self.per_day = profit, roi, per_day
+
+    def to_json(self):
+        return {"name": self.listing.name}
+
+
+class _FakeFlipper:
+    def __init__(self, gui, events):
+        self.gui = types.SimpleNamespace(screen=lambda: None, close=lambda: None)
+        self.led = types.SimpleNamespace(tied_up=lambda: 0.0, realised=0.0, items=[], save=lambda: None)
+        self.bought, self.calls, self.fail = [], [], None
+        self.deals = []
+
+    def refresh(self):
+        self.calls.append("refresh")
+        if self.fail:
+            raise self.fail
+
+    def claim_all(self):
+        self.calls.append("claim")
+
+    def sell_all(self):
+        self.calls.append("sell")
+
+    def flips(self, budget, auto=False):
+        return self.deals
+
+    def buy_flip(self, pick):
+        self.bought.append(pick["name"])
+        return True
+
+
+class SniperTest(unittest.TestCase):
+    def setUp(self):
+        self._fl, self._purse = ahflip_script.Flipper, ahflip_script.purse
+        ahflip_script.Flipper = _FakeFlipper
+        ahflip_script.purse = lambda: 50_000_000
+
+    def tearDown(self):
+        ahflip_script.Flipper, ahflip_script.purse = self._fl, self._purse
+
+    def test_only_really_good_deals(self):
+        sn = ahflip_script.Sniper(None, None, 20_000_000)
+        sn.fl.deals = [_Deal("ok deal", 2_000_000, 300_000, 0.15, 5),      # profit under 500k
+                       _Deal("great", 5_000_000, 1_500_000, 0.30, 4),
+                       _Deal("too dear", 30_000_000, 6_000_000, 0.2, 4)]   # over the cap
+        sn.step()
+        self.assertEqual(sn.fl.bought, ["great"])
+        self.assertEqual(sn.fl.calls, ["refresh", "claim", "sell", "sell"])
+        self.assertFalse(sn.due())                                         # next look minutes away
+
+    def test_an_error_turns_it_off_not_the_trader(self):
+        sn = ahflip_script.Sniper(None, None, 20_000_000)
+        sn.fl.fail = ValueError("menu changed")
+        sn.step()
+        self.assertTrue(sn.off)
+        self.assertFalse(sn.due())
+
+    def test_end_stops_the_trader(self):
+        sn = ahflip_script.Sniper(None, None, 20_000_000)
+        sn.fl.fail = ahshop.Stop()
+        import bzauto
+        with self.assertRaises(bzauto.Stop):
+            sn.step()
+
+
 if __name__ == "__main__":
     unittest.main()
