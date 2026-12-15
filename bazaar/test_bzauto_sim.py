@@ -718,6 +718,16 @@ class CraftGroupTest(unittest.TestCase):
         self.assertIsNone(self.order("SELL", "Enchanted Iron"))           # held for the craft
         self.assertFalse(t.ledger.get("ENCHANTED_COAL").craft_stop)
 
+    def test_outbid_ingredient_in_a_penny_war_jumps(self):
+        t, bz = self.t, self.bz
+        coal, iron = self.start_craft()
+        iron["filled"] = 50
+        set_price(t, bz, "ENCHANTED_COAL", bid=105.0)
+        t.products["ENCHANTED_COAL"].bids[0]["orders"] = 8       # 8 rivals at the top: a penny war
+        self.run_cycles(1)
+        # an ingredient steps into the spread (10% of 105 -> 110 = 0.5), not +0.1, so the held iron isn't stuck
+        self.assertEqual(self.order("BUY", "Enchanted Coal")["price"], 105.5)
+
     def test_outbid_ingredient_drops_the_whole_craft(self):
         t, bz = self.t, self.bz
         coal, iron = self.start_craft()

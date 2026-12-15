@@ -5,6 +5,8 @@ Usage (in-game chat):
   \\bzauto run <capital>   -> trade for real, never tying up more than <capital> (orders + stock it holds). e.g. \\bzauto run 1m
                             Profit is compounded: the cap grows by what this run has banked (and shrinks on losses).
   \\bzauto run <capital> fixed -> same, but the cap stays at <capital>
+  \\bzauto run <capital> slots 21 -> your order limit, if it isn't 14 + 7 per Bazaar Flipper level in unlocks.json
+                            (it lowers it itself if Hypixel says "too many orders")
   \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
@@ -837,12 +839,14 @@ class Trader:
                 return parse_num(line.split(":", 1)[-1])
         return None
 
-    def jump(self, pid, side):
+    def jump(self, pid, side, chase=False):
         """How far a NEW order steps past the best price: 0.1, or into the spread when the top is crowded
-        (a penny war). Never on relists, so undercut wars can't walk the price down in big steps."""
+        (a penny war). Not on relists, so undercut wars can't walk the price down in big steps; except chase=True:
+        an outbid craft INGREDIENT, whose penny war would otherwise hold the rest of the set idle (2026-12-15: a
+        Glistening Scale outbid by 0.1 six times in an hour while a 905k Hydra Heart waited for it)."""
         prod = self.products.get(pid)
         it = self.ledger.items.get(pid)
-        if not prod or (it and [t for t in it.relists if time.time() - t < 3600]):
+        if not prod or (not chase and it and [t for t in it.relists if time.time() - t < 3600]):
             return 0.1
         from bz.book import near_top_orders
         rivals = near_top_orders((prod.bids if side == "buy" else prod.asks) or [])
@@ -901,6 +905,11 @@ class Trader:
     def confirm_blocked(self, s, name):
         """Confirm screens that can't be confirmed: all 14 slots used, or the placing cooldown."""
         if self.too_many_orders(s):
+            n = len(getattr(self, "last_orders", None) or [])
+            if 14 <= n < self.slots_max:       # Hypixel's real limit is lower than we thought: learn it
+                log(f"Hypixel says the order slots are full at {n}; slots {self.slots_max} -> {n}")
+                say(f"§eHypixel allows {n} orders, not {self.slots_max}; using {n}.")
+                self.slots_max = n
             return self.fail(f"all order slots are in use; {name} skipped", s) or True
         if any("on cooldown" in l.lower() for sl in s.slots for l in sl.lore):
             self.cooldown_until = time.time() + COOLDOWN_S
@@ -1006,13 +1015,13 @@ class Trader:
         top = self.real_top(pid, "bid", qty)
         return top + 0.1 if top else None
 
-    def buy_target(self, pid, qty=1):
+    def buy_target(self, pid, qty=1, chase=False):
         """A NEW buy order's price: bait-free top + the jump (more than 0.1 in a penny war), kept below the best
         offer. -> (price, jumped)"""
         top = self.real_top(pid, "bid", qty)
         if not top:
             return None, False
-        p = top + self.jump(pid, "buy")
+        p = top + self.jump(pid, "buy", chase)
         ask = self.real_top(pid, "ask")
         if ask and p >= ask - 0.1:
             p = max(top + 0.1, ask - 0.2)
@@ -1873,11 +1882,16 @@ class Trader:
 
         # 3) re-place outbid buys
         for pid, qty in rebuy:
-            price = self.buy_price(pid, qty)
+            it = self.ledger.get(pid)
+            if it.craft_to:                    # a craft ingredient: step into the spread so the set isn't held idle
+                price, jumped = self.buy_target(pid, qty, chase=True)
+                if price and self.margin_for(pid, price) < self.ts.min_margin:
+                    price, jumped = self.buy_price(pid, qty), False
+            else:
+                price, jumped = self.buy_price(pid, qty), False
             if price and self.cap and self.committed(orders, cancelled) + qty * price > self.cap:
                 qty = int((self.cap - self.committed(orders, cancelled)) / price)
-            it = self.ledger.get(pid)
-            if qty >= 1 and n_orders < self.slots_max and price and self.place_buy(pid, qty, price):
+            if qty >= 1 and n_orders < self.slots_max and price and self.place_buy(pid, qty, price, jumped=jumped):
                 n_orders += 1
             elif it.craft_to and not self.cooling():   # one ingredient short = no complete sets: drop the unit
                 self.drop_group(it.craft_to, f"couldn't re-place the {self.names.get(pid)} order")
@@ -2085,12 +2099,13 @@ def cmd_trade(gui, args, dry, finish=False):
         return
     try:
         compound = not finish and not any(a.lower() == "fixed" for a in args[1:])
-        _trade(gui, cap, dry, finish, compound)
+        slots = next((int(b) for a, b in zip(args[1:], args[2:]) if a.lower() == "slots" and b.isdigit()), None)
+        _trade(gui, cap, dry, finish, compound, slots)
     finally:
         drop_lock()
 
 
-def _trade(gui, cap, dry, finish=False, compound=True):
+def _trade(gui, cap, dry, finish=False, compound=True, slots=None):
     from bz import fmt
     mode = "§eDRY RUN (no confirms, no cancels)" if dry else "§bFINISH (no buying; selling what it holds)" if finish else "§cLIVE"
     with EventQueue() as events:
@@ -2098,6 +2113,9 @@ def _trade(gui, cap, dry, finish=False, compound=True):
         events.register_mouse_listener()
         events.register_chat_listener()
         t = Trader(gui, events, dry, cap)
+        if slots:                              # \bzauto run 40m slots 21: what the Manage Orders menu allows
+            t.slots_max = max(1, slots)
+            t.flipper = max(0, (slots - 14) // 7)
         t.finish = finish
         t.compound = compound and cap is not None
         say(f"{mode}§7 | cap {fmt.fmt(cap) if cap else 'purse'}{' compounding' if t.compound else ''} | {t.slots_max} slots | "

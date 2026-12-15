@@ -26,6 +26,18 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 19:25: craft ingredients jump penny wars; order-slot override
+- The Box of Whale Bait craft sat ~30 min: the Glistening Scale buy (23 rival orders at the top) was outbid by 0.1 six
+  times in an hour, hit the 6 relists/hour limit, and a 905k Hydra Heart plus an Enchanted Raw Cod waited idle. An outbid
+  craft INGREDIENT now relists with the crowded-book jump (10% of spread, capped at 0.75% of price; kept only if the
+  ingredient still clears min margin), not +0.1. Flips keep +0.1 on relists. Test added (101 pass).
+- User says they have more order slots now. The Hypixel profile API shows no Bazaar Flipper upgrade yet (only
+  coins_allowance, island_size, minion_slots; nothing upgrading), so unlocks.json stays at 0. New arg:
+  `\bzauto run 40m slots 21`. If Hypixel answers "too many orders" with >= 14 open, slots_max drops to that count.
+- `\bzauto inv` at 18:59 showed nothing truly stuck: the 10 sand stacks were mid-relist (back on offer at 19:00).
+  Ghost ledger stock not in the inventory: 4 shard types, 6 Rusty Coin, 1 Shuriken, 128 Cobblestone (~410k at cost).
+  Clear at the next stop.
+
 ## 2026-12-15 19:00: quicker menus, inventory diagnosis
 - Pacing: every menu wait is now a random (log-normal) amount in a named range, scaled by `MENU_SPEED` (1.0).
   CLICK_DELAY 0.35-0.8 -> 0.2-0.5; HESITATE 3% 1.2-4 s -> 2% 0.8-2.5 s. These fixed waits became ranges:
