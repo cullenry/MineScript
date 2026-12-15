@@ -38,6 +38,8 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- NEXT SESSION: multi-ingredient crafts, then multi-step chains. Full plan + numbers in docs/crafting-plan.md
+  (multi-ingredient crafts like Tarantula Silk / Precursor Apparatus / Whale Bait Box score 7-14m/day vs flips 4-5m).
 - Mouse detection too touchy (tabbing out paused the trader): bzgui.mouse_pos also returns mc.isWindowActive();
   unfocused = ignored (and re-baselined), 2 s settle after refocus, movement must exceed MOUSE_MIN_MOVE=4 GUI px on
   two checks in a row. USER_QUIET 30 -> 5 s (user's request). Tests: MouseTest.
