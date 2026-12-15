@@ -10,8 +10,9 @@ Usage (in-game chat, Booster Cookie on, coins in your purse):
     \\ahflip status              ledger: bought / listed / sold, realised profit
     \\ahflip run 20m [hours H]   all of it on a loop: claim, relist, scan each API update, buy the best flips
                                 with at most 20m tied up. Try scan/buy/sell/claim by hand first.
-    \\bzauto run 40m ah 15m      Bazaar flipping, plus AH snipes between cycles: only really good deals
-                                (SNIPE_* below), at most 15m tied up in them.
+    \\bzauto run 40m ah 15m      Bazaar flipping, plus AH sniping: a background watcher judges every new listing
+                                each AH update; a really good deal (bz/ahflip.py judge_snipe) pulls the trader out
+                                of its Bazaar cycle at once to buy it. At most 15m tied up in AH items.
 
 How to stop: END (checked between clicks) or \\killjob. Ledger: bazaar/ah_flips.json. Log: bazaar/ahflip.log (screen dumps
 when a menu doesn't match). Menu names for creating an auction (Create Auction / Manage Auctions / Create BIN Auction /
@@ -334,70 +335,127 @@ class Flipper(ahshop.Shop):
 # ---------------------------------------------------------------- commands
 
 # ---------------------------------------------------------------- snipes inside \bzauto
-SNIPE_EVERY_SECS = (150, 240)  # \bzauto run ... ah <cap>: look at the AH this often (the API updates each minute)
-SNIPE_MIN_ROI = 0.15          # only really good deals: 15%+ after fees...
-SNIPE_MIN_PROFIT = 500_000    # ...and 500k+ profit...
-SNIPE_MIN_PER_DAY = 2.0       # ...on something that sells at least twice a day
-SNIPE_MAX_BUYS = 1            # per look
+# What counts as a deal: bz/ahflip.py judge_snipe (SNIPE_* there). Here: how fast and how much.
+SNIPE_EVERY_SECS = (150, 240)  # housekeeping between Bazaar cycles: collect sold auctions, list what it bought
+SNIPE_MAX_BUYS = 2            # per interrupt (best first)
+SNIPE_STALE_SECS = 90         # a deal found longer ago than this is gone: skip it
+SNIPE_CLICK_WAIT = (0.12, 0.28)   # quicker clicks while sniping (someone else is trying for the same listing)
 
 
 class Sniper:
-    """AH flips as a side job of \bzauto: between Bazaar cycles, collect sold auctions, list what it holds, and buy
-    a flip only when it's a really good deal. Any error turns it off for the run; the Bazaar trading carries on."""
+    """AH sniping alongside \\bzauto. A background SnipeFeed watches every AH update and queues really good deals;
+    bzauto leaves its cycle at the next safe point (hot()) and calls snipe_now(), which buys them at once and lists
+    them. step() (between cycles) collects sold auctions and lists anything still held. Any error turns sniping off
+    for the run; the Bazaar trading carries on."""
 
-    def __init__(self, gui, events, cap):
+    def __init__(self, gui, events, cap, feed=None):
         self.fl = Flipper(gui, events)
         self.cap = cap
-        self.next_at = time.time() + random.uniform(20, 60)
+        self.purse = purse()
+        self.feed = feed or self.fl.F.SnipeFeed(self.fl.neu, hist=self.fl.hist, me=self.fl.me, budget=self.budget)
+        self.fl.market = self.feed.market          # one market, kept fresh by the feed
+        self.fl.cofl = self.feed.cofl
+        if not self.feed.is_alive() and feed is None:
+            self.feed.start()
+        self.next_at = time.time() + random.uniform(60, 120)
         self.off = False
+        self.handling = False
+        self.sniped = 0
+
+    def budget(self):
+        """Most a snipe may cost now (read by the feed thread: uses the purse read in the main thread)."""
+        room = self.cap - self.fl.led.tied_up()
+        return max(0.0, min(room, self.purse) if self.purse is not None else room)
+
+    def hot(self):
+        return not self.off and not self.handling and not self.feed.deals.empty()
 
     def due(self):
         return not self.off and time.time() >= self.next_at
 
-    def step(self):
-        """One look. Raises bzauto.Stop on END."""
-        self.next_at = time.time() + random.uniform(*SNIPE_EVERY_SECS)
-        fl = self.fl
+    def close(self):
+        self.feed.stop()
+
+    def _guard(self, what, fn):
         try:
-            fl.refresh()
-            fl.claim_all()
-            fl.sell_all()
-            room = self.cap - fl.led.tied_up()
-            p = purse()
-            budget = min(room, p) if p is not None else room
-            slots = MAX_AUCTIONS - sum(1 for it in fl.led.items if it.get("status") in ("bought", "listed"))
-            bought = 0
-            if budget > 0 and slots > 0:
-                fs = [f for f in fl.flips(budget, auto=True) if f.roi >= SNIPE_MIN_ROI and f.profit >= SNIPE_MIN_PROFIT
-                      and f.per_day >= SNIPE_MIN_PER_DAY and f.listing.price <= budget]
-                for f in fs[:min(SNIPE_MAX_BUYS, slots)]:
-                    say(f"§bdeal§r: {f.listing.name} for {fmt(f.listing.price)} → ~{fmt(f.profit)} profit "
-                        f"({f.roi * 100:.0f}%)")
-                    try:
-                        if fl.buy_flip(f.to_json()):
-                            bought += 1
-                    except RuntimeError as e:
-                        say(f"§7missed {f.listing.name}: {e}")
-                        if fl.gui.screen():
-                            fl.gui.close()
-            if bought:
-                fl.sell_all()
-            log(f"snipe look: tied up {fmt(fl.led.tied_up())}, realised {fmt(fl.led.realised)}, bought {bought}")
+            return fn()
         except Stop:
             raise bzauto.Stop()
         except bzauto.Stop:
             raise
         except Exception as e:
             log(traceback.format_exc())
-            say(f"§cAH snipes off for this run: {e} (see ahflip.log). Bazaar trading carries on.")
+            say(f"§cAH snipes off for this run ({what}: {e}; see ahflip.log). Bazaar trading carries on.")
             self.off = True
+            self.feed.stop()
             try:
-                if fl.gui.screen():
-                    fl.gui.close()
+                if self.fl.gui.screen():
+                    self.fl.gui.close()
             except Exception:
                 pass
         finally:
-            fl.led.save()
+            self.fl.led.save()
+
+    def step(self):
+        """Housekeeping between Bazaar cycles."""
+        self.next_at = time.time() + random.uniform(*SNIPE_EVERY_SECS)
+
+        def go():
+            self.purse = purse()
+            if not self.feed.primed:
+                return                              # (the market isn't read yet: can't tell what's sold)
+            self.fl.sync_listings()
+            self.fl.claim_all()
+            self.fl.sell_all()
+            log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
+                f"{self.feed.updates} AH updates read, sniped {self.sniped}")
+        self._guard("housekeeping", go)
+
+    def snipe_now(self):
+        """Buy the waiting deals, best (profit per day held) first."""
+        self.handling = True
+        old = ahshop.CLICK_WAIT
+        ahshop.CLICK_WAIT = SNIPE_CLICK_WAIT
+
+        def go():
+            deals = []
+            while not self.feed.deals.empty():
+                deals.append(self.feed.deals.get_nowait())
+            deals.sort(key=lambda d: -self.fl.F.snipe_rate(d[1]))
+            held = {it.get("key") for it in self.fl.led.open_items()}
+            bought = 0
+            for found, f in deals:
+                li = f.listing
+                if bought >= SNIPE_MAX_BUYS:
+                    break
+                if time.time() - found > SNIPE_STALE_SECS:
+                    log(f"snipe skipped (stale, {time.time() - found:.0f}s): {li.name} {fmt(li.price)}")
+                    continue
+                if li.key in held or li.price > self.budget():
+                    continue
+                say(f"§b§lSNIPE§r {li.name} for §e{fmt(li.price)}§r → ~{fmt(f.target)} "
+                    f"(+{fmt(f.profit)}, {f.roi * 100:.0f}%, sells {f.per_day:.1f}/day)")
+                log(f"SNIPE {json.dumps(f.to_json())} found {time.time() - found:.1f}s ago")
+                try:
+                    if self.fl.buy_flip(f.to_json()):
+                        bought += 1
+                        self.sniped += 1
+                        held.add(li.key)
+                        if self.purse is not None:
+                            self.purse -= li.price
+                except RuntimeError as e:
+                    say(f"§7missed {li.name}: {e}")
+                    if self.fl.gui.screen():
+                        self.fl.gui.close()
+            if bought:
+                self.purse = purse()
+                ahshop.CLICK_WAIT = old
+                self.fl.sell_all()
+        try:
+            self._guard("snipe", go)
+        finally:
+            ahshop.CLICK_WAIT = old
+            self.handling = False
 
 
 def save_picks(lst):

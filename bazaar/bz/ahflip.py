@@ -5,6 +5,7 @@ fees. Read-only here. The in-game buyer and seller is scripts/ahflip.py.
     python -m bz.ahflip scan --budget 50m  flips right now
     python -m bz.ahflip item PET_MOOSHROOM_COW;4;90-99
     python -m bz.ahflip status             the flip ledger (what \\ahflip bought, listed, sold)
+    python -m bz.ahflip snipes             really good deals as they're listed (what \\bzauto ... ah snipes)
 
 How a listing is valued (2026-12-16):
 - Items are grouped by a key: SkyBlock id, plus stars and recombobulator; pets by type, rarity, level band, held item
@@ -26,7 +27,9 @@ import re
 import sys
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 from . import ah
@@ -265,7 +268,19 @@ class Market:
         self.by_key = defaultdict(list)
         self.updated = 0
 
-    def refresh(self, raw=None):
+    def listing(self, a):
+        """A raw API auction -> Listing (None if it has no usable key)."""
+        ea = ah.decode_item(a.get("item_bytes") or "")
+        key, clean = item_key(ea, a.get("tier", ""), self.neu)
+        if not key:
+            return None
+        return Listing(a.get("uuid"), key, clean, str(ea.get("id", "")), re.sub(r"§.", "", a.get("item_name") or ""),
+                       a.get("tier", ""), float(a.get("starting_bid") or 0), (a.get("start") or 0) / 1000,
+                       (a.get("end") or 0) / 1000, a.get("auctioneer", ""), str(ea.get("uuid", "") or ""))
+
+    def refresh(self, raw=None, known=None):
+        """Rebuild from the API (or `raw`). `known`: listings already decoded by uuid. The new state is swapped in
+        at the end, so another thread reading the market never sees it half built."""
         if raw is None:
             raw, self.updated = fetch_raw()
         live = {}
@@ -273,23 +288,19 @@ class Market:
             if not a.get("bin") or a.get("claimed"):
                 continue
             u = a.get("uuid")
-            li = self.cache.get(u)
+            li = self.cache.get(u) or (known or {}).get(u)
             if li is None:
-                ea = ah.decode_item(a.get("item_bytes") or "")
-                key, clean = item_key(ea, a.get("tier", ""), self.neu)
-                if not key:
+                li = self.listing(a)
+                if li is None:
                     continue
-                li = Listing(u, key, clean, str(ea.get("id", "")), re.sub(r"§.", "", a.get("item_name") or ""),
-                             a.get("tier", ""), float(a.get("starting_bid") or 0), (a.get("start") or 0) / 1000,
-                             (a.get("end") or 0) / 1000, a.get("auctioneer", ""), str(ea.get("uuid", "") or ""))
             live[u] = li
-        self.cache = live
-        self.by_key = defaultdict(list)
+        by_key = defaultdict(list)
         for li in live.values():
             if li.clean:
-                self.by_key[li.key].append(li)
-        for v in self.by_key.values():
+                by_key[li.key].append(li)
+        for v in by_key.values():
             v.sort(key=lambda x: x.price)
+        self.cache, self.by_key = live, by_key
         return len(live)
 
     def lowest(self, key, exclude=(), seller_not=None):
@@ -357,7 +368,7 @@ class Cofl:
             pass
 
 
-def resale(key, market: Market, hist: History, exclude=(), me=None, cofl: Cofl | None = None):
+def resale(key, market: Market, hist: History, exclude=(), me=None, cofl: Cofl | None = None, cofl_min_vol=1.0):
     """-> (target price, n sales, sales/day, median, 'ok'|'thin'|why-not). 'ok' = backed by our history or Coflnet."""
     nxt = market.lowest(key, exclude, seller_not=me)
     n, per_day, med, _ = hist.stats(key)
@@ -365,7 +376,7 @@ def resale(key, market: Market, hist: History, exclude=(), me=None, cofl: Cofl |
     if n >= MIN_SALES:
         return (min(target, med) if target else med), n, per_day, med, "ok"
     cm = cofl.get(key) if cofl else None
-    if cm and cm[1] >= 1:
+    if cm and cm[1] >= cofl_min_vol:
         cmed, vol = cm
         return (min(target, cmed) if target else cmed), n, vol, cmed, "ok"
     if target is None:
@@ -432,6 +443,155 @@ def find_flips(market: Market, hist: History, budget=float("inf"), min_profit=MI
     if cofl:
         cofl.save()
     return out
+
+
+# ---------------------------------------------------------------- snipes: really good deals, the moment they're listed
+# A snipe must be (all of):
+#   backed by real sales (our history >= MIN_SALES, or Coflnet), clean, not ours, ending in more than 2 min;
+#   selling often enough for its price (SNIPE_MIN_PER_DAY: cheap things must move fast, dear things may move slowly);
+#   under its worth by enough for how slowly it sells: ROI >= snipe_roi_needed(sales a day, profit);
+#   worth the wait: profit >= SNIPE_MIN_PROFIT and profit per day held >= SNIPE_MIN_RATE.
+# Ranked by profit per day held, so a 20m profit on something that sells twice a day beats 1m on something that
+# sells hourly.
+SNIPE_MIN_PROFIT = 750_000
+SNIPE_MIN_RATE = 1_000_000        # coins of profit per day the coins are tied up (hold = 1 / sales a day + 6 h)
+SNIPE_BASE_ROI = 0.08             # needed ROI = base + liq / sqrt(sales a day), at most SNIPE_MAX_ROI
+SNIPE_LIQ_ROI = 0.15
+SNIPE_MAX_ROI = 0.25
+SNIPE_BIG_PROFIT = 5_000_000      # from this profit, the ROI bar drops by a quarter (never under 10%)
+SNIPE_MIN_PER_DAY = ((5_000_000, 2.0), (50_000_000, 1.0), (float("inf"), 0.3))   # (price under, sales a day)
+SNIPE_COFL_MIN_VOL = 0.3          # Coflnet sales a day that still count as backing for a valuation
+
+
+def snipe_roi_needed(per_day, profit):
+    req = min(SNIPE_MAX_ROI, SNIPE_BASE_ROI + SNIPE_LIQ_ROI / math.sqrt(max(per_day, 0.05)))
+    if profit >= SNIPE_BIG_PROFIT:
+        req = max(0.10, req * 0.75)
+    return req
+
+
+def snipe_min_per_day(price):
+    return next(v for top, v in SNIPE_MIN_PER_DAY if price < top)
+
+
+def judge_snipe(li: Listing, market: Market, hist: History, me=None, cofl: Cofl | None = None,
+                budget=float("inf")):
+    """A Flip if this listing is a really good deal (see above), else None."""
+    if (not li.clean or li.price < MIN_PRICE or li.price > budget or li.seller == me
+            or li.end < time.time() + 120):
+        return None
+    target, n, per_day, med, st = resale(li.key, market, hist, exclude={li.uuid}, me=me)
+    if target is None or net(target) - li.price < SNIPE_MIN_PROFIT:
+        return None                                   # not even the next listing makes it worth it
+    if st != "ok" and cofl is not None:
+        target, n, per_day, med, st = resale(li.key, market, hist, exclude={li.uuid}, me=me, cofl=cofl,
+                                             cofl_min_vol=SNIPE_COFL_MIN_VOL)
+    if st != "ok" or target is None:
+        return None
+    profit = net(target) - li.price
+    roi = profit / li.price
+    hold_d = 1 / per_day if per_day > 0 else 3.0
+    if (profit < SNIPE_MIN_PROFIT or per_day < snipe_min_per_day(li.price) or roi < snipe_roi_needed(per_day, profit)
+            or profit / (hold_d + 0.25) < SNIPE_MIN_RATE):
+        return None
+    return Flip(li, target, profit, roi, n, per_day, med, st, hold_d * 24, new=True)
+
+
+def snipe_rate(f: Flip):
+    return f.profit / (f.hold_h / 24 + 0.25)
+
+
+class SnipeFeed(threading.Thread):
+    """Watches the AH in the background. Waits for each API update (about every 60 s), fetches all pages at once and
+    judges every NEW listing as its page arrives, so a deal is known a few seconds after the API shows it. Deals go
+    to .deals (a Queue of (found_at, Flip)). It also keeps .market (all clean BINs) and .hist (sales) fresh, for
+    pricing what we hold. budget(): the most a snipe may cost right now."""
+
+    def __init__(self, neu, hist: History | None = None, me=None, budget=lambda: float("inf"), cofl=True,
+                 fetch_page=None, now=time.time, sleep=time.sleep):
+        super().__init__(daemon=True, name="snipe-feed")
+        self.neu, self.me, self.budget = neu, me, budget
+        self.hist = hist or History()
+        self.market = Market(neu)
+        self.cofl = Cofl(enabled=cofl)
+        self.deals = queue.Queue()
+        self.fetch_page = fetch_page or (lambda p: json.loads(http_get(ah.AUCTIONS_URL.format(p), 15, 1)))
+        self.now, self.sleep = now, sleep
+        self.last_updated = None
+        self.seen_at = 0.0
+        self.judged = set()
+        self.primed = False
+        self.stopped = False
+        self.updates = 0
+        self.error = None
+        self.last_hist = 0.0
+
+    def stop(self):
+        self.stopped = True
+
+    def run(self):
+        while not self.stopped:
+            try:
+                self.poll()
+                self.error = None
+            except Exception as e:                    # the network: try again shortly
+                self.error = str(e)
+                self.sleep(5)
+
+    def poll(self):
+        """One check: wait until an update is due, then (if there is one) read it."""
+        if self.last_updated is not None:
+            due = self.seen_at + 55 - self.now()
+            if due > 0:
+                self.sleep(min(due, 5))
+                return
+        first = self.fetch_page(0)
+        upd = first.get("lastUpdated")
+        if upd == self.last_updated:
+            self.sleep(1.5)                               # not yet: look again soon
+            return
+        self.last_updated, self.seen_at = upd, self.now()
+        self.read(first)
+
+    def read(self, first):
+        n = int(first.get("totalPages", 1))
+        raw, known = list(first.get("auctions", [])), {}
+        self.judge_page(first.get("auctions", []), known)
+        with ThreadPoolExecutor(8) as ex:
+            futs = [ex.submit(self.fetch_page, p) for p in range(1, n)]
+            for fu in as_completed(futs):
+                try:
+                    page = fu.result().get("auctions", [])
+                except Exception:
+                    continue
+                raw += page
+                self.judge_page(page, known)
+        if self.now() - self.last_hist > 120:
+            self.last_hist = self.now()
+            self.hist.update(self.neu, force=True, me=self.me)
+        self.market.refresh(raw, known)
+        self.market.updated = self.last_updated or 0
+        self.cofl.calls = 0
+        self.cofl.save()
+        self.primed = True
+        self.updates += 1
+
+    def judge_page(self, auctions, known):
+        if not self.primed:
+            return                                        # the first read only learns the market
+        budget = self.budget()
+        for a in auctions:
+            u = a.get("uuid")
+            if not a.get("bin") or a.get("claimed") or u in self.market.cache or u in self.judged:
+                continue
+            self.judged.add(u)
+            li = self.market.listing(a)
+            if li is None:
+                continue
+            known[u] = li
+            f = judge_snipe(li, self.market, self.hist, self.me, self.cofl, budget)
+            if f is not None:
+                self.deals.put((self.now(), f))
 
 
 # ---------------------------------------------------------------- flip ledger (written by scripts/ahflip.py)
@@ -525,6 +685,27 @@ def cmd_item(a):
             print(f"  {_fmt(li.price):>8}  {li.name}  ends in {(li.end - time.time()) / 3600:.1f}h")
 
 
+def cmd_snipes(a):
+    """Print really good deals as they're listed (what \\bzauto ... ah would snipe). Ctrl+C stops."""
+    neu = ah.load_neu_constants()
+    feed = SnipeFeed(neu, budget=lambda: a.budget)
+    feed.start()
+    print("reading the whole AH once, then watching each update for new listings ...")
+    try:
+        while True:
+            try:
+                t, f = feed.deals.get(timeout=5)
+            except queue.Empty:
+                if feed.error:
+                    print(f"  (network: {feed.error})")
+                continue
+            li = f.listing
+            print(f"{time.strftime('%H:%M:%S')} {_fmt(li.price):>8} -> {_fmt(f.target):>8}  +{_fmt(f.profit):>7} "
+                  f"({f.roi * 100:4.0f}%)  {f.per_day:5.1f}/day  {li.name} [{li.key}]  /viewauction {li.uuid}")
+    except KeyboardInterrupt:
+        pass
+
+
 def cmd_status(a):
     led = Ledger()
     print(f"realised {_fmt(led.realised)}, tied up {_fmt(led.tied_up())}")
@@ -552,6 +733,9 @@ def main(argv=None):
     i.add_argument("--listings", action="store_true")
     i.set_defaults(func=cmd_item)
     sub.add_parser("status").set_defaults(func=cmd_status)
+    sn = sub.add_parser("snipes", help="print really good deals the moment they're listed")
+    sn.add_argument("--budget", type=parse_amount, default=float("inf"))
+    sn.set_defaults(func=cmd_snipes)
     a = ap.parse_args(argv)
     a.func(a)
 

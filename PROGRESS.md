@@ -57,6 +57,21 @@ Each entry records the date, what changed, decisions made, and what's next.
   rewarp without a warp) and RowsSimTest (a preset with a beam: every column farmed, no beam bumps, each lane ends on
   its last crop, laps). Lanes stopped ~1.5 blocks short in the sim, so back_into_lane now sneaks on to the last crop (or
   back if it slid past). AUTO_PITCH is 78 (at 70 the crosshair could reach the next column).
+- User: leave farming for now; snipe hard on really good AH deals, interrupting the Bazaar trader.
+  - bz/ahflip.py `judge_snipe`: backed valuation (history >= MIN_SALES or Coflnet >= 0.3/day); min sales/day by
+    price (<5m: 2, <50m: 1, else 0.3); ROI >= min(25%, 8% + 15%/sqrt(sales/day)), cut by a quarter (floor 10%) from
+    5m profit; profit >= 750k; profit per day held (1/sales a day + 6 h) >= 1m. Ranked by profit per day held.
+  - `SnipeFeed` thread: waits for each AH update (polls page 0 from 55 s after the last), fetches all pages with
+    8 threads, judges each NEW listing as its page arrives, queues deals, then swaps in the rebuilt market (Market
+    now builds new dicts and swaps them, so threads never see it half built). The first read only learns the market.
+    hist.update every 2 min. CLI: `python -m bz.ahflip snipes [--budget]` prints deals live (first live run: Plasma
+    Nucleus 30m -> 37m, 133/day, within 5 min).
+  - scripts/ahflip.py `Sniper`: owns the feed; `hot()` -> bzauto `Trader.safe_point()` (start of open_manage /
+    open_product and every idle tick; never mid-order, never while you're using the game) raises SnipeNow; `_trade`
+    closes the menu and calls `snipe_now()`: up to 2 deals, best first, skip if found > 90 s ago or over budget,
+    faster clicks (0.12-0.28 s), then lists them. `step()` every 150-240 s: sync, claim, sell. Errors turn sniping off
+    for the run. bzauto `_trade` loop split into `_trade_step`.
+  - Tests: test_ahflip 23 (judging, feed with a fake API, sniper, safe point).
 
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.

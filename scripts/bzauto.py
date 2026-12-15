@@ -229,6 +229,10 @@ class UserActive(Exception):
     """You're using the game: pause quietly (not an alarm)."""
 
 
+class SnipeNow(Exception):
+    """A really good AH deal just appeared: drop what the Bazaar cycle is doing and go buy it."""
+
+
 class Interrupt(Stop):
     """Something the trader didn't cause: stop and alert."""
     def __init__(self, reason):
@@ -357,6 +361,7 @@ class Trader:
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
         self.no_trade = set()              # item ids never flipped or crafted (\\farm puts its crops here)
+        self.snipe_check = None            # () -> True when an AH snipe is waiting (\\bzauto run ... ah <cap>)
 
     # ---------------- events / pacing
     def pump(self):
@@ -379,6 +384,11 @@ class Trader:
                 continue                       # (old messages must not set off the alarm)
             self.route_chat(line)
         self.watch()
+
+    def safe_point(self):
+        """Between two Bazaar actions (nothing half done): if an AH snipe is waiting, leave the cycle for it."""
+        if self.snipe_check is not None and not self.pausing and self.snipe_check():
+            raise SnipeNow()
 
     def user_seen(self, what):
         """Real keyboard/mouse input on this PC. The trader's own clicks and turns don't produce any."""
@@ -680,6 +690,7 @@ class Trader:
         first = self.gui.screen()
         base = first.title if first is not None else None   # the menu it left open (the Bazaar) is its own
         while True:
+            self.safe_point()
             left = end - time.time()
             if self.wake and wakeable:               # react to a fill within a few seconds, like a person would
                 self.wake = False
@@ -701,6 +712,7 @@ class Trader:
             nap = time.time() + min(left, random.uniform(15, 35))
             while time.time() < nap and not self.wake:
                 self.sleep(0.25)
+                self.safe_point()
             if self.wake or time.time() >= end - 3:
                 continue
             yaw, pitch = m.player_orientation()
@@ -779,6 +791,7 @@ class Trader:
         return self.fail("couldn't open the Bazaar", self.gui.screen())
 
     def open_manage(self):
+        self.safe_point()
         s = self.open_bazaar()
         if not s:
             return None
@@ -788,6 +801,7 @@ class Trader:
         return s or self.fail("couldn't open Manage Orders", self.gui.screen())
 
     def open_product(self, pid):
+        self.safe_point()
         name = bzgui.clean(self.names.get(pid))
 
         def target(s):
@@ -2141,55 +2155,33 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
             try:
                 import ahflip
                 sniper = ahflip.Sniper(gui, events, ah_cap)
+                t.snipe_check = lambda: not t.user_recent() and sniper.hot()
             except Exception as e:
                 log(traceback.format_exc())
                 say(f"§cAH snipes unavailable: {e}")
         n = 0
         interrupted = None
-        next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
+        _next_break.pop(id(t), None)
         try:
             while True:
-                n += 1
-                log(f"===== cycle {n} =====")
                 try:
-                    t.cycle()
-                except UserActive:
-                    t.wait_until_quiet()
-                    continue
-                except Stop:
-                    raise
-                except Exception as e:
-                    log(traceback.format_exc())
-                    say(f"§cCycle error: {e} §7(see trader.log; retrying next cycle)")
-                    t.close()
-                say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in ~{CYCLE_SECONDS}s.", VERBOSE)
-                if dry:
-                    say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
-                    break
-                if t.finish and t.finished():
-                    say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
-                    break
-                if next_break and time.time() > next_break and not t.finish:
-                    mins = random.uniform(*BREAK_LENGTH_MIN)
-                    say(f"§7Short break, ~{mins:.0f} min (orders keep filling).")
+                    if _trade_step(t, n := n + 1, dry, sniper, fmt):
+                        break
+                except SnipeNow:
+                    log("AH snipe: leaving the Bazaar cycle")
+                    sniper.handling = True                   # (no second interrupt while it closes the menu)
                     try:
-                        t.idle(mins * 60, wakeable=False)
-                    except UserActive:
-                        t.wait_until_quiet()
-                    next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
-                    continue
-                if sniper is not None and sniper.due():
-                    t.close()
-                    sniper.step()
-                try:
-                    t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
-                except UserActive:
-                    t.wait_until_quiet()
+                        t.close()
+                    finally:
+                        sniper.handling = False
+                    sniper.snipe_now()
         except Interrupt as e:
             interrupted = e.reason
         except Stop:
             pass
         finally:
+            if sniper is not None:
+                sniper.close()
             m.player_press_use(False)
             m.player_press_sneak(False)
             if not interrupted:
@@ -2201,6 +2193,51 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
             say("stopped.")
         if interrupted:
             alarm(gui, interrupted)
+
+
+_next_break = {}
+
+
+def _trade_step(t, n, dry, sniper, fmt):
+    """One Bazaar cycle and the wait after it. True = the run is over. Raises SnipeNow at a safe point when a snipe waits."""
+    log(f"===== cycle {n} =====")
+    try:
+        t.cycle()
+    except UserActive:
+        t.wait_until_quiet()
+        return False
+    except (Stop, SnipeNow):
+        raise
+    except Exception as e:
+        log(traceback.format_exc())
+        say(f"§cCycle error: {e} §7(see trader.log; retrying next cycle)")
+        t.close()
+    say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in ~{CYCLE_SECONDS}s.", VERBOSE)
+    if dry:
+        say("§eDry run finished one cycle. Check trader.log, then try \\bzauto run.")
+        return True
+    if t.finish and t.finished():
+        say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
+        return True
+    nb = _next_break.setdefault(id(t), time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
+                                if BREAK_EVERY_MIN else None)
+    if nb and time.time() > nb and not t.finish:
+        mins = random.uniform(*BREAK_LENGTH_MIN)
+        say(f"§7Short break, ~{mins:.0f} min (orders keep filling).")
+        _next_break[id(t)] = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
+        try:
+            t.idle(mins * 60, wakeable=False)
+        except UserActive:
+            t.wait_until_quiet()
+        return False
+    if sniper is not None and sniper.due():
+        t.close()
+        sniper.step()
+    try:
+        t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
+    except UserActive:
+        t.wait_until_quiet()
+    return False
 
 
 def alarm(gui, reason):

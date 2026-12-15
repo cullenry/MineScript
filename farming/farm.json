@@ -11,7 +11,7 @@
   -142.5
  ],
  "yaw": -90.0,
- "pitch": 70.0,
+ "pitch": 78.0,
  "slot": 5,
  "dir": "right",
  "step": "rows",
@@ -21,8 +21,8 @@
  ],
  "along": "z",
  "last_run": {
-  "at": "2026-12-15 22:36",
-  "farm_min": 0.0,
+  "at": "2026-12-15 22:40",
+  "farm_min": 0.3,
   "lanes": 0,
   "laps": 0,
   "booked": {},

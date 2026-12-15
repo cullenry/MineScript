@@ -251,26 +251,134 @@ class SellTest(unittest.TestCase):
         self.assertEqual(it2["expired"], 1)
 
 
+class JudgeSnipeTest(unittest.TestCase):
+    """What counts as a snipe: under its worth by enough for how slowly it sells."""
+
+    def judge(self, price, nxt, stats, key="ITEM"):
+        mk = market(listing(key, price, uuid="deal"), listing(key, nxt))
+        return ahflip.judge_snipe(mk.cache["deal"], mk, FakeHist({key: stats}))
+
+    def test_fast_seller_needs_little(self):
+        # sells 100x a day at ~5m: needs ~9.5% -> 4m is plenty under
+        f = self.judge(4.0e6, 5.1e6, (300, 100.0, 5e6, 4.9e6))
+        self.assertIsNotNone(f)
+        self.assertEqual(f.target, 5e6)                              # capped by the median
+
+    def test_same_margin_on_a_slow_seller_is_not_enough(self):
+        self.assertIsNone(self.judge(4.5e6, 5.1e6, (6, 2.0, 5e6, 4.9e6)))       # 7% ROI, sells twice a day
+
+    def test_cheap_things_must_sell_fast(self):
+        self.assertIsNone(self.judge(1.0e6, 3e6, (6, 1.0, 2.5e6, 2.4e6)))       # 1m item that sells once a day
+
+    def test_dear_slow_item_with_a_big_return(self):
+        # 80m item selling every other day, worth ~105m: +21m (26%) clears the lowered bar for big profits
+        f = self.judge(80e6, 110e6, (6, 0.5, 105e6, 100e6))
+        self.assertIsNotNone(f)
+        self.assertGreater(f.profit, 20e6)
+
+    def test_dear_slow_item_with_a_thin_margin(self):
+        self.assertIsNone(self.judge(80e6, 110e6, (6, 0.5, 92e6, 90e6)))        # 11% on a slow seller
+
+    def test_unbacked_is_never_a_snipe(self):
+        self.assertIsNone(self.judge(1e6, 5e6, (2, 0.0, None, None)))           # only listings say it's cheap
+
+    def test_roi_bar(self):
+        self.assertAlmostEqual(ahflip.snipe_roi_needed(100, 1e6), 0.095)
+        self.assertEqual(ahflip.snipe_roi_needed(0.1, 1e6), 0.25)
+        self.assertGreaterEqual(ahflip.snipe_roi_needed(100, 10e6), 0.10)
+
+
+def raw(uuid, key, price, seller="s"):
+    return {"uuid": uuid, "bin": True, "starting_bid": price, "tier": "RARE", "item_name": key, "auctioneer": seller,
+            "start": time.time() * 1000, "end": (time.time() + 86400) * 1000, "item_bytes": key}
+
+
+class FeedTest(unittest.TestCase):
+    """SnipeFeed against a fake API: learns the market on the first update, judges only new listings after."""
+
+    def setUp(self):
+        self.pages = {}
+        self.upd = 1
+        self._listing = ahflip.Market.listing
+        ahflip.Market.listing = lambda mk, a: listing(a["item_bytes"], a["starting_bid"], uuid=a["uuid"],
+                                                      seller=a["auctioneer"])
+        self.hist = FakeHist({"HYPERION": (300, 20.0, 600e6, 590e6), "JUNK": (300, 50.0, 1e6, 1e6)})
+        self.hist.update = lambda *a, **k: 0
+        self.t = [1000.0]
+        self.feed = ahflip.SnipeFeed({}, hist=self.hist, cofl=False, fetch_page=self.page,
+                                     now=lambda: self.t[0], sleep=lambda s: self.t.__setitem__(0, self.t[0] + s))
+
+    def tearDown(self):
+        ahflip.Market.listing = self._listing
+
+    def page(self, p):
+        return {"lastUpdated": self.upd, "totalPages": 2, "auctions": self.pages.get(p, [])}
+
+    def test_first_read_learns_then_new_deals_are_queued(self):
+        self.pages = {0: [raw("a1", "HYPERION", 610e6), raw("old-deal", "HYPERION", 560e6)],
+                      1: [raw("a2", "HYPERION", 620e6), raw("j", "JUNK", 1e6)]}
+        self.feed.poll()
+        self.assertTrue(self.feed.primed)
+        self.assertTrue(self.feed.deals.empty(), "listings already there aren't snipes")
+        self.feed.poll()                                   # no new update yet: just waits
+        self.assertEqual(self.feed.updates, 1)
+        self.t[0] += 60
+        self.upd = 2
+        self.pages[1] = self.pages[1] + [raw("new", "HYPERION", 480e6), raw("j2", "JUNK", 0.9e6)]
+        self.feed.poll()
+        self.assertEqual(self.feed.updates, 2)
+        found, f = self.feed.deals.get_nowait()
+        self.assertEqual(f.listing.uuid, "new")
+        self.assertTrue(self.feed.deals.empty(), "the 0.9m junk isn't worth sniping")
+        self.assertIn("new", self.feed.market.cache)
+
+    def test_budget_and_own_listings(self):
+        self.feed.me = "me"
+        self.feed.budget = lambda: 100e6
+        self.pages = {0: [raw("a1", "HYPERION", 610e6)]}
+        self.feed.poll()
+        self.t[0] += 60
+        self.upd = 2
+        self.pages[0] = self.pages[0] + [raw("dear", "HYPERION", 480e6), raw("mine", "HYPERION", 50e6, seller="me")]
+        self.feed.poll()
+        self.assertTrue(self.feed.deals.empty())
+
+
 class _Deal:
-    def __init__(self, name, price, profit, roi, per_day):
-        self.listing = types.SimpleNamespace(name=name, price=price)
+    def __init__(self, name, price, profit, roi, per_day, key=None):
+        self.listing = types.SimpleNamespace(name=name, price=price, key=key or name, uuid=name)
         self.profit, self.roi, self.per_day = profit, roi, per_day
+        self.target = price + profit
+        self.hold_h = 24 / per_day
 
     def to_json(self):
         return {"name": self.listing.name}
 
 
+class _FakeFeed:
+    def __init__(self):
+        import queue
+        self.deals = queue.Queue()
+        self.market, self.cofl = None, None
+        self.primed, self.updates, self.stopped = True, 1, False
+
+    def is_alive(self):
+        return True
+
+    def stop(self):
+        self.stopped = True
+
+
 class _FakeFlipper:
     def __init__(self, gui, events):
         self.gui = types.SimpleNamespace(screen=lambda: None, close=lambda: None)
-        self.led = types.SimpleNamespace(tied_up=lambda: 0.0, realised=0.0, items=[], save=lambda: None)
+        self.led = types.SimpleNamespace(tied_up=lambda: 0.0, realised=0.0, items=[], save=lambda: None,
+                                         open_items=lambda: [])
+        self.F, self.neu, self.hist, self.me = ahflip, {}, None, "me"
         self.bought, self.calls, self.fail = [], [], None
-        self.deals = []
 
-    def refresh(self):
-        self.calls.append("refresh")
-        if self.fail:
-            raise self.fail
+    def sync_listings(self):
+        self.calls.append("sync")
 
     def claim_all(self):
         self.calls.append("claim")
@@ -278,10 +386,9 @@ class _FakeFlipper:
     def sell_all(self):
         self.calls.append("sell")
 
-    def flips(self, budget, auto=False):
-        return self.deals
-
     def buy_flip(self, pick):
+        if self.fail:
+            raise self.fail
         self.bought.append(pick["name"])
         return True
 
@@ -291,33 +398,53 @@ class SniperTest(unittest.TestCase):
         self._fl, self._purse = ahflip_script.Flipper, ahflip_script.purse
         ahflip_script.Flipper = _FakeFlipper
         ahflip_script.purse = lambda: 50_000_000
+        self.feed = _FakeFeed()
+        self.sn = ahflip_script.Sniper(None, None, 20_000_000, feed=self.feed)
+        self.sn.fl.F = types.SimpleNamespace(snipe_rate=lambda f: f.profit / (f.hold_h / 24 + 0.25))
 
     def tearDown(self):
         ahflip_script.Flipper, ahflip_script.purse = self._fl, self._purse
 
-    def test_only_really_good_deals(self):
-        sn = ahflip_script.Sniper(None, None, 20_000_000)
-        sn.fl.deals = [_Deal("ok deal", 2_000_000, 300_000, 0.15, 5),      # profit under 500k
-                       _Deal("great", 5_000_000, 1_500_000, 0.30, 4),
-                       _Deal("too dear", 30_000_000, 6_000_000, 0.2, 4)]   # over the cap
-        sn.step()
-        self.assertEqual(sn.fl.bought, ["great"])
-        self.assertEqual(sn.fl.calls, ["refresh", "claim", "sell", "sell"])
-        self.assertFalse(sn.due())                                         # next look minutes away
+    def test_buys_the_best_deals_first_and_lists_them(self):
+        now = time.time()
+        for d in (_Deal("ok", 2e6, 1e6, 0.5, 2), _Deal("best", 5e6, 3e6, 0.6, 10), _Deal("good", 3e6, 1e6, 0.33, 20),
+                  _Deal("stale", 1e6, 9e6, 9.0, 50), _Deal("too dear", 30e6, 9e6, 0.3, 50)):
+            self.feed.deals.put((now - (200 if d.listing.name == "stale" else 1), d))
+        self.assertTrue(self.sn.hot())
+        self.sn.snipe_now()
+        self.assertEqual(self.sn.fl.bought, ["best", "good"])         # 2 per interrupt, best profit per day first
+        self.assertEqual(self.sn.fl.calls, ["sell"])
+        self.assertFalse(self.sn.hot())
+        self.assertEqual(ahshop.CLICK_WAIT, (0.35, 0.9), "normal click pace restored")
 
-    def test_an_error_turns_it_off_not_the_trader(self):
-        sn = ahflip_script.Sniper(None, None, 20_000_000)
-        sn.fl.fail = ValueError("menu changed")
-        sn.step()
-        self.assertTrue(sn.off)
-        self.assertFalse(sn.due())
+    def test_housekeeping(self):
+        self.sn.step()
+        self.assertEqual(self.sn.fl.calls, ["sync", "claim", "sell"])
+        self.assertFalse(self.sn.due())
+
+    def test_an_error_turns_sniping_off_not_the_trader(self):
+        self.sn.fl.fail = ValueError("menu changed")
+        self.feed.deals.put((time.time(), _Deal("x", 1e6, 2e6, 2.0, 10)))
+        self.sn.snipe_now()
+        self.assertTrue(self.sn.off)
+        self.assertTrue(self.feed.stopped)
+        self.feed.deals.put((time.time(), _Deal("y", 1e6, 2e6, 2.0, 10)))
+        self.assertFalse(self.sn.hot())
 
     def test_end_stops_the_trader(self):
-        sn = ahflip_script.Sniper(None, None, 20_000_000)
-        sn.fl.fail = ahshop.Stop()
+        self.sn.fl.fail = ahshop.Stop()
+        self.feed.deals.put((time.time(), _Deal("x", 1e6, 2e6, 2.0, 10)))
         import bzauto
         with self.assertRaises(bzauto.Stop):
-            sn.step()
+            self.sn.snipe_now()
+
+    def test_bzauto_leaves_its_cycle_only_at_a_safe_point(self):
+        import bzauto
+        t = types.SimpleNamespace(snipe_check=lambda: True, pausing=False)
+        with self.assertRaises(bzauto.SnipeNow):
+            bzauto.Trader.safe_point(t)
+        t.pausing = True                                              # you're using the game: never
+        bzauto.Trader.safe_point(t)
 
 
 if __name__ == "__main__":
