@@ -26,6 +26,27 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 night: Personal Compactor support
+- The user has a Personal Compactor in the accessory bag. Hypixel API (profile Kiwi, decoded NBT): Personal Compactor
+  4000, slot `personal_compact_0` = ENCHANTED_ENDER_PEARL. The API listed it in the personal vault; the user says it's in the
+  bag (the API lags). Every 20 raw Ender Pearls that reach the inventory become 1 Enchanted Ender Pearl at once.
+- bzauto `COMPACTOR = ("ENCHANTED_ENDER_PEARL",)`. The raw input is found from the recipes (`self.compact`).
+  - `compactor_clash()`: never flip or one-step-craft a compactor input (it would vanish into its compacted form before
+    being listed or used). In a chain it may only feed the compactor's own step.
+  - `sync_compactor()`: in a chain, the compacted items that appeared beyond the ledger (no more than the trader's raw
+    items that left the inventory) are booked as made from those raw items. That step is never Quick Crafted.
+  - Planner `Settings.auto_crafted`: no click time for those steps.
+- Tests: ChainTest.test_compactor_does_the_raw_step and test_compactor_inputs_are_not_flipped_or_crafted (the fake
+  Bazaar has a compactor). 99 tests pass.
+- Same snapshot, trader pick_flips with and without the compactor: 43.1 vs 42.9m/day (14 slots), 56.5 vs 56.5 (21),
+  70.0 vs 69.3 (28). With the compactor, the Absolute Ender Pearl chain (buy raw pearls) makes the plan at 14 and 28 slots.
+  A small gain.
+- Ledger oddity: it still holds 320 Enchanted Ender Pearl @ 232.4 (74k, left from the 14:40-14:50 Absolute crafts)
+  that the trader never lists (they're not in the inventory). Being "held", Ench Ender Pearl counts as busy, which
+  blocks both the Absolute craft and the chain. Asked the user where they are (sacks?) before clearing the entry.
+- Idea, not built: `\bazaar import` could read the compactor slots from the accessory bag NBT automatically
+  (decoder in the session scratchpad; the API lags behind moves, so the constant stays the source of truth for now).
+
 ## 2026-12-15 night: chain crafter built (planner + trader), comparisons
 - User is buying Bazaar Flipper (5 days). Asked for the chain crafter built properly, then comparisons.
 - Built: see docs/crafting-plan.md Step 2 for the full design. In short:
@@ -36,7 +57,7 @@ Each entry records the date, what changed, decisions made, and what's next.
     without chains (keeps the better), PLAN log shows "CHAIN".
   - Ledger: new ItemState fields `craft_steps`, `craft_mid` (default empty, so old state files load).
     NOTE: an OLD bzauto/trader.py would fail to load a state file with these keys, so restart with the new code.
-- Tests: 5 sim ChainTests + engine footprint test. 102 tests pass (sim + trader + analyser).
+- Tests: 5 sim ChainTests + engine footprint test. 97 tests pass (sim + trader + analyser).
 - Comparison (38m, trader settings, ~18:30): flips+crafts 41.5 / 54.8 / 64.4m/day at 14 / 21 / 28 slots. Chains add
   nothing today once click time counts. The best chains are Ench Eye of Ender ~4.2m/day and Absolute Ender Pearl
   ~3.0m/day, below the weakest chosen flip. Bazaar Flipper ~ +13m/day (21 slots) / +23m/day (28).

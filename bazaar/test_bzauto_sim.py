@@ -79,6 +79,8 @@ class FakeBazaar:
         self.storage = {}             # ESSENCE_* pid -> amount (claimed essence never enters the inventory)
         self.cooldown = False         # "Placing orders is on cooldown!" on confirm screens
         self.flips = []               # (name, qty, price) of every Flip Order done
+        self.compactor = {}           # raw pid -> (compacted pid, raw per item): a Personal Compactor in the bag
+        self.crafted = []             # pid of every Quick Craft click
         self.screen_ = None
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
@@ -99,6 +101,13 @@ class FakeBazaar:
 
     def held(self, pid):
         return sum(c for n, c in self.inv if n == self.prods[pid]["name"])
+
+    def run_compactor(self):
+        for raw, (tgt, q) in self.compactor.items():
+            n = self.held(raw) // q
+            if n:
+                self.take(raw, n * q)
+                self.inv.append((self.prods[tgt]["name"], n))
 
     def take(self, pid, qty):
         name, left, out = self.prods[pid]["name"], qty, []
@@ -233,6 +242,7 @@ class FakeBazaar:
         if s.title == "Craft Item":
             if sl.sb_id in self.recipes:          # one click = one craft
                 ings, cnt = self.recipes[sl.sb_id]
+                self.crafted.append(sl.sb_id)
                 for i, q in ings.items():
                     self.take(i, q)
                 self.inv.append((self.prods[sl.sb_id]["name"], cnt))
@@ -304,6 +314,7 @@ class FakeBazaar:
                         self.storage[self.pid(oname)] = self.storage.get(self.pid(oname), 0) + new
                     else:
                         self.inv.append((oname, new))
+                        self.run_compactor()
                     self.chat.append(f"[Bazaar] Claimed {new}x {oname} worth {new * o['price']:,.1f} coins "
                                      f"bought for {o['price']} each!")
                 else:
@@ -543,6 +554,40 @@ class ChainTest(unittest.TestCase):
         self.assertEqual(t.craft_groups(), [])          # no complete Absolute Pearl: the group is over...
         self.assertEqual(t.ledger.get("ENCH_PEARL").lot.qty, 0)               # ...the 3 Ench Pearls written off
         self.assertAlmostEqual(t.ledger.realised, -3 * 51.0)
+
+    def test_compactor_does_the_raw_step(self):
+        t, bz = self.t, self.bz
+        bz.compactor = {"PEARL": ("ENCH_PEARL", 10)}
+        t.compact = {"PEARL": ("ENCH_PEARL", 10)}
+        self.start(self.ABS)
+        pearl = self.order("BUY", "Ender Pearl")
+        pearl["filled"] = 35                            # claimed -> the compactor makes 3 Ench Pearls, 5 pearls stay
+        self.run_cycles(1)
+        self.assertEqual(bz.inv.count(("Ench Pearl", 3)), 1)
+        mid = t.ledger.get("ENCH_PEARL")
+        self.assertEqual((mid.lot.qty, mid.craft_mid), (3, True))
+        self.assertAlmostEqual(mid.lot.cost, 51.0)
+        self.assertEqual(t.ledger.get("PEARL").lot.qty, 5)
+        pearl["filled"] = 200
+        self.run_cycles(1)
+        self.assertEqual(t.ledger.get("ABS_PEARL").lot.qty, 5)
+        self.assertAlmostEqual(t.ledger.get("ABS_PEARL").lot.cost, 204.0)
+        self.assertNotIn("ENCH_PEARL", bz.crafted)      # never Quick Crafted: the compactor did it
+        self.assertEqual(bz.crafted.count("ABS_PEARL"), 5)
+
+    def test_compactor_inputs_are_not_flipped_or_crafted(self):
+        t = self.t
+        t.compact = {"PEARL": ("ENCH_PEARL", 10)}
+        flip = types.SimpleNamespace(kind="flip", output="PEARL", inputs=(("PEARL", 1),), steps=(), final=())
+        craft = types.SimpleNamespace(kind="craft", output="ENCH_PEARL", inputs=(("PEARL", 10),), steps=(), final=())
+        mixed = types.SimpleNamespace(kind="craft", output="GIZMO", inputs=(("ENCHANTED_IRON", 1), ("PEARL", 21)),
+                                      steps=(("ENCH_PEARL", 2, 1, (("PEARL", 10),)),),
+                                      final=(("ENCH_PEARL", 2), ("ENCHANTED_IRON", 1), ("PEARL", 1)))
+        self.assertTrue(t.compactor_clash(flip))
+        self.assertTrue(t.compactor_clash(craft))
+        self.assertTrue(t.compactor_clash(mixed))       # a raw pearl in the final would be compacted away
+        self.assertFalse(t.compactor_clash(self.ABS.opp))
+        self.assertFalse(t.compactor_clash(self.GIZMO.opp))
 
     def test_chain_plan_and_sets(self):
         steps = [["ENCH_PEARL", 2, 1, [["PEARL", 10]]], ["GIZMO", 1, 1, [["ENCH_PEARL", 2], ["ENCHANTED_IRON", 1]]]]

@@ -111,6 +111,11 @@ Before click time was modelled, chains added +1.0m/day at 21 slots and +6.6m/day
 weakest flip at every slot count on today's market. The trader picks them up automatically when that changes.
 Bazaar Flipper is worth about +13m/day at 21 slots and +23m/day at 28 (same snapshot).
 
+**Personal Compactor** (added later the same night): `COMPACTOR` in bzauto lists what the user's compactor makes
+(Enchanted Ender Pearl). Its raw input is never flipped or one-step-crafted. In a chain, the compactor's step is booked by
+`sync_compactor()` (no clicks), and the planner skips its click time (`Settings.auto_crafted`). That lets the Absolute
+Ender Pearl chain (raw pearls) into the plan, worth ~+0.2m/day at 14 slots and ~+0.7m/day at 28.
+
 **Unverified live:** that Quick Craft offers vanilla steps (Blaze Rod -> Blaze Powder, Coal -> Block of Coal) and NEU's
 alternate recipes (160 Block of Coal -> 9 Enchanted Coal). The first live chain will show it. Two "not offered"
 failures in a row drop the group as usual.

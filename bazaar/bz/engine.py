@@ -40,6 +40,7 @@ class Settings:
     max_sell_hours: float | None = None  # size each batch so the SELL side (buyers' flow) clears it within this many hours
     multi_craft_units: int | None = None  # crafts with 2+ ingredients: a batch's ingredients must all fit in this many
                                           # item units at once (the auto-trader holds a whole set in one inventory)
+    auto_crafted: frozenset = frozenset()  # items your Personal Compactor makes by itself: those steps need no clicks
     secs_per_click: float = 1.1      # one Quick Craft click = one craft (with the trader's human-like delays)
     chain_max_loads: float = 12.0    # multi-step crafts: raw items compressed on arrival may need this many loads
     upside_cap: float = 0.05         # never count on more than +5% price drift
@@ -344,7 +345,7 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
         loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / s.inventory_units)
         return (s.craft_hours * (1 + len(opp.steps)) + loads * s.secs_per_load / 3600
                 + n_ * clicks * s.secs_per_click / 3600)
-    clicks = 1 + sum(st[1] for st in opp.steps)        # Quick Craft: one click per craft, every step included
+    clicks = 1 + sum(st[1] for st in opp.steps if st[0] not in s.auto_crafted)   # Quick Craft: a click per craft
     per_craft_hands = ((sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load
                         + clicks * s.secs_per_click) / 3600 if opp.kind == "craft" else 0.0)
     hands_on = hands_on_for(1)

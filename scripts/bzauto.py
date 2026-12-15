@@ -69,6 +69,10 @@ CHAINS = True               # also plan multi-step crafts: an ingredient crafted
                             # Each step is a Quick Craft; raw items with a one-ingredient step are compressed as they
                             # arrive, so a chain may buy up to CHAIN_MAX_LOADS inventories of them.
 CHAIN_MAX_LOADS = 12
+COMPACTOR = ("ENCHANTED_ENDER_PEARL",)   # what your Personal Compactor (accessory bag) makes on its own. Its raw
+                            # input (20 Ender Pearl) is compacted the moment it's claimed, so the trader never flips
+                            # or one-step-crafts it; in a chain, that step is done by the compactor (booked, no clicks).
+                            # Hypixel API 2026-12-15: Personal Compactor 4000, slot 0 = ENCHANTED_ENDER_PEARL.
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
@@ -280,6 +284,13 @@ class Trader:
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
         self.craft_fails = {}              # craft output -> Quick Craft attempts in a row that made nothing
         self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
+        self.compact = {}                  # raw id -> (compacted id, raw per item): your Personal Compactor's slots
+        for target in COMPACTOR:
+            r = next((r for r in self.recipes if r["output"] == target and r["count"] == 1
+                      and len(r["ingredients"]) == 1), None)
+            if r:
+                (raw, q), = r["ingredients"].items()
+                self.compact[raw] = (target, q)
         self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
@@ -1011,6 +1022,57 @@ class Trader:
         """Every item a running chain crafts (intermediates are often not Bazaar products)."""
         return {st[0] for it in self.ledger.items.values() if it.craft_to for st in it.craft_steps}
 
+    def auto_step(self, step):
+        """A chain step your Personal Compactor does by itself (raw -> its compacted form, nothing else)."""
+        item, _, cnt, ings = step
+        return len(ings) == 1 and cnt == 1 and self.compact.get(ings[0][0]) == (item, ings[0][1])
+
+    def compactor_clash(self, o):
+        """Would your Personal Compactor eat items of this trade before they're used or sold? A compactor input may
+        only be bought as a chain leaf whose sole use is the compactor's own step."""
+        raws = set(self.compact)
+        if not raws:
+            return False
+        steps = list(getattr(o, "steps", ()))
+        if o.output in raws or any(st[0] in raws for st in steps):
+            return True
+        if not steps:
+            return any(i in raws for i, _ in o.inputs)
+        uses = [st for st in steps if any(i in raws for i, _ in st[3])]
+        return any(i in raws for i, _ in o.final) or not all(self.auto_step(st) for st in uses)
+
+    def sync_compactor(self, out, inv):
+        """Book what the compactor made from a chain's raw items: the compacted items that appeared beyond the
+        ledger, but no more than the trader's raw items that left the inventory. -> crafts booked"""
+        booked = 0
+        for step in self.chain_steps(out):
+            if not self.auto_step(step):
+                continue
+            item, per_final, cnt, ((raw, q),) = step
+            r = self.ledger.items.get(raw)
+            if not r or r.craft_to != out or r.lot.qty < q:
+                continue
+            mid = self.ledger.items.get(item)
+            mine = mid.lot.qty if mid and mid.craft_to == out else 0
+            gone = max(0, r.lot.qty - inv.get(raw, 0)) // q             # raw pearls the compactor took
+            made = min(gone, max(0, inv.get(item, 0) - mine) // cnt)
+            if made < 1:
+                continue
+            cost = q * r.lot.cost
+            r.lot.qty -= made * q
+            if r.lot.qty <= 0:
+                r.lot = self.T.Lot()
+            self.ledger.bought(item, made * cnt, cost / cnt)
+            it = self.ledger.get(item)
+            lead = self.craft_leaves(out)
+            lead = next(iter(lead.values())) if lead else r
+            it.craft_to, it.craft_q, it.craft_count = out, per_final * cnt, lead.craft_count
+            it.craft_n, it.craft_stop, it.craft_steps, it.craft_mid = lead.craft_n, lead.craft_stop, lead.craft_steps, True
+            self.ledger.save()
+            booked += made
+            log(f"compactor made {made * cnt:,} {self.names.get(item, item)} from {made * q:,} {self.names.get(raw, raw)}")
+        return booked
+
     @staticmethod
     def chain_plan(steps, held, finals):
         """Top-down: to make `finals` final crafts from what's `held` (intermediates are used first), how many
@@ -1049,8 +1111,8 @@ class Trader:
         held = self.chain_held(out, inv)
         finals = max([it.craft_n for it in self.craft_leaves(out).values()] + [0])
         crafts, _ = self.chain_plan(steps, held, finals)
-        return any(crafts.get(item, 0) >= 1 and all(held.get(i, 0) >= q for i, q in ings)
-                   for item, _, _, ings in steps)
+        return any(crafts.get(st[0], 0) >= 1 and all(held.get(i, 0) >= q for i, q in st[3])
+                   for st in steps if not self.auto_step(st))
 
     @staticmethod
     def sets_held(members, inv=None):
@@ -1233,6 +1295,8 @@ class Trader:
         made_total = clicks = 0
         for item, per_final, cnt, ings in steps:
             final = item == out
+            if self.auto_step((item, per_final, cnt, ings)):
+                continue                                 # the Personal Compactor does this one (sync_compactor)
             possible = min(held.get(i, 0) // q for i, q in ings)
             n = min(need_crafts.get(item, 0), possible, MAX_CLICKS_PER_PASS - clicks)
             if n < 1:
@@ -1729,6 +1793,8 @@ class Trader:
             members = self.craft_members(out)
             dropped = any(it.craft_stop for it in members.values())
             chain = bool(self.chain_steps(out))
+            if chain and self.sync_compactor(out, inv):
+                members = self.craft_members(out)
             if chain:                          # a chain compresses raw items as they arrive; dropped: finish sets only
                 can = self.chain_sets(out, inv) >= 1 if dropped else self.chain_progress(out, inv)
             else:
@@ -1908,7 +1974,8 @@ class Trader:
                               craft_hours=0.03, secs_per_load=CYCLE_SECONDS,
                               inventory_units=max(1, self.free_inventory_slots()) * 64,
                               multi_craft_units=max(1, self.free_inventory_slots() - CRAFT_SPARE_SLOTS - 1) * 64,
-                              chain_max_loads=CHAIN_MAX_LOADS)
+                              chain_max_loads=CHAIN_MAX_LOADS,
+                              auto_crafted=frozenset(t for t, _ in self.compact.values()))
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
         opps = e.enumerate_opportunities(self.products, self.recipes)
         if CHAINS and self.recipes and not any(self.chain_steps(g) for g in self.craft_groups()):
@@ -1917,7 +1984,8 @@ class Trader:
                 if o.buy == "order" and o.sell == "offer" and o.output not in busy
                 and not any(i in busy for i, _ in o.inputs) and not any(st[0] in busy for st in o.steps)
                 and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES) for x in
-                                                   [o.output] + [i for i, _ in o.inputs] + [st[0] for st in o.steps]))]
+                                                   [o.output] + [i for i, _ in o.inputs] + [st[0] for st in o.steps]))
+                and not self.compactor_clash(o)]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         self.trends.update(ctx.trends or {})          # for spike-proof margins while buying/chasing
         plan, _ = self.planner.build_plan(ctx, opps, capital)
