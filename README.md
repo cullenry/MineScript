@@ -78,6 +78,22 @@ the item id and the price on screen.
 ```
 Offline version: `cd bazaar; python -m bz.ah --plan 10m` (`--all`, `--farming N`, `--garden N`).
 
+### `\ahflip`: Auction House flipping (first version)
+It finds Buy It Now listings priced well under what the same item resells for. The value comes from our own sales
+history, falling back to sky.coflnet.com's median while ours is short, and is capped at the next listing; profit is
+counted after listing fee, duration fee and the 1% tax. It buys through `/viewauction` (item and price checked on
+screen), lists as a 48 h BIN just under the next listing (never under cost + 2%), and collects coins or expired
+items. Items with extras it can't price (gemstones, attributes, skins...) are never bought.
+
+```
+\ahflip scan [budget]          verified flips now, numbered
+\ahflip buy 2 5                buy those          \ahflip sell     list what it bought
+\ahflip claim                  collect sold/expired auctions      \ahflip status   ledger + profit
+\ahflip run 20m [hours H]      the whole loop, at most 20m tied up (try the manual steps first)
+```
+Keep the sales history running on the PC: `cd bazaar; python -m bz.ahflip collect` (offline scan:
+`python -m bz.ahflip scan --budget 20m`).
+
 ### Others
 | Script | What it does |
 |---|---|
@@ -103,7 +119,7 @@ tools/       deploy.ps1 (repo -> game), pull.ps1 (game -> repo)
 
 ```powershell
 powershell -File tools/deploy.ps1            # copy scripts/ into the game (-WhatIf for a dry run)
-cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim, ahshop, visitors)
+cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim, ahshop, visitors, ahflip)
 ```
 You can't run the game from here. Scripts are tested in game, and errors show in chat and in
 `<profile>/logs/latest.log`.

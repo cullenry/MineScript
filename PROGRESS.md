@@ -20,11 +20,44 @@ Each entry records the date, what changed, decisions made, and what's next.
 | farm.py | Garden lane-farm macro that hands over to bzauto for a Bazaar cycle every 4-8 min (docs/farming.md). Old version: archive/farm_old.py |
 | ahshop.py | ranks Auction House farming gear by Farming Fortune per coin (bazaar/bz/ah.py) and buys named listings via /viewauction |
 | visitors.py | Garden visitors: tp to barn, open each offer, decide on cost vs rewards, /gfs + Bazaar instant buy, accept; called by \farm |
+| ahflip.py | Auction House flipper: scan (bz/ahflip.py) / buy (via ahshop) / sell (Create BIN Auction) / claim / run loop |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
+- **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.
+  Moulberry's feeds (lowestbin, auction_averages) are down (HTTP 525). Coflnet `/api/item/price/{TAG}?Rarity=&PetLevel=`
+  returns median/volume per day and works without a key: used as a second opinion. Decoding all ~42k BIN listings
+  takes ~2 s and the full page fetch ~15 s.
+- **bazaar/bz/ahflip.py:** `item_key` (id + stars + recomb; pets type;tier;level band[;held][;candy]; books single
+  enchant). "Dirty" = any ExtraAttribute outside BORING (gems, runes, attributes, skins, dyes, scrolls...), stacks >1,
+  ultimate enchants on gear; ~79% of BINs are clean. Fees: 1/2/2.5% list (10m/100m), duration 20/45/100/350/1200 for
+  1/6/12/24/48 h (from memory), 1% tax over 1m (capped to keep 1m). `History` = .cache/ah_sales.jsonl (3 days, clean
+  BIN sales by key; also our own sales by item uuid). `Market` = clean BINs by key. `resale` = next listing -0.2%,
+  capped at our median (>= 6 sales) else at Coflnet's median (volume >= 1/day), else "thin" (hidden by default;
+  `--thin`). `find_flips` ranks by ROI per hour held (24/sales per day). Ledger in bazaar/ah_flips.json (git-ignored).
+  CLI: collect / scan / item / status.
+- **scripts/ahflip.py:** scan/buy/sell/claim/status/run. Buy = ahshop.Shop.buy (item id + price checked). Sell =
+  /ah → Create Auction (or Manage Auctions → Create Auction) → Switch to BIN if needed → click the item in the
+  inventory (bzgui Screen.size + inv_slot) → Item Price sign → read the price back → Duration "2 Days" → Create BIN
+  Auction → Confirm → "BIN Auction started" → check the item left the inventory. Our live auctions are matched by
+  auctioneer = our uuid and item uuid. Claim = /viewauction → Collect Auction; if the item comes back it expired and is
+  relisted at 97% per expiry (never under cost +2% net). Run loop: refresh, claim, sell, buy up to 2 "ok" flips with
+  ROI >= 10%, profit >= 200k, >= 3 sales/day, within cap - tied up and purse, 14 auction slots.
+- **bzgui:** Screen.size (container slots before the inventory) + Screen.inv_slot(i); Slot.uuid (custom_data uuid).
+  Backwards compatible.
+- **First live scan (history ~10 min):** Mercenary Helmet 100k→300k, Starred Adaptive Boots 300k→898k, Starlight
+  Leggings 100k→300k, Megalodon L64 Epic 1.35m→1.8m (all backed by Coflnet volume 5-8/day).
+- **Untested in game:** every create-auction menu name, the duration names, "BIN Auction started", whether Collect
+  Auction appears for the seller. The collector was started in the background this session. It must keep running for
+  our own history: `python -m bz.ahflip collect`.
+- Tests: bazaar/test_ahflip.py (9: keys, fees, backed flip capped at median, thin hidden, median guard, own listings
+  ignored, ledger, listing through a fake Create BIN Auction menu, floor, claim sold/expired). All suites OK.
+- Next: verify menus in game; AH flipping inside \farm's handoff (like bzauto); a faster snipe mode (poll page 0's
+  lastUpdated and fetch only on change); smarter keys (enchants, gem slots) to cover more items.
 
 ## 2026-12-15 22:10: \visitors (Garden visitors) + \farm calls it
 - **scripts/visitors.py** (new). It finds visitors as an NPC body (minecraft:player) under a "CLICK" armour stand, with

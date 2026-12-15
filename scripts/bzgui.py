@@ -39,13 +39,16 @@ def item_desc(stack):
     for c in lore.lines():
       lines.append(c.getString())
   sid = ""
+  uid = ""
   cd = stack.get(DataComponents.CUSTOM_DATA)
   if cd is not None:
     try:
-      sid = cd.copyTag().getStringOr("id", "")
+      tag = cd.copyTag()
+      sid = tag.getStringOr("id", "")
+      uid = tag.getStringOr("uuid", "")
     except Exception as e:
       sid = ""
-  return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines) + FS + str(stack.getMaxStackSize())
+  return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines) + FS + str(stack.getMaxStackSize()) + FS + uid
 
 def mouse_pos():
   mc = Minecraft.getInstance()
@@ -65,8 +68,8 @@ def screen_info():
     menu = s.getMenu()
   except Exception as e:
     return "other" + FS + head
-  parts = ["container" + FS + head + FS + str(menu.containerId)]
   n = menu.slots.size() - 36
+  parts = ["container" + FS + head + FS + str(menu.containerId) + FS + str(n)]
   for i in range(n):
     st = menu.slots.get(i).getItem()
     if not st.isEmpty():
@@ -168,6 +171,7 @@ class Slot:
     sb_id: str                       # SkyBlock item id from custom_data (may be "" for menu buttons)
     lore: list = field(default_factory=list)
     max_stack: int = 0               # how many fit in one slot (Enchanted Ender Pearl: 16); 0 = unknown
+    uuid: str = ""                   # SkyBlock's per-item uuid (custom_data "uuid"; unstackable items only)
 
     def text(self) -> str:
         return self.name + "\n" + "\n".join(self.lore)
@@ -180,6 +184,11 @@ class Screen:
     title: str
     container_id: int = -1
     slots: list = field(default_factory=list)
+    size: int = 0                    # container slots before the player's inventory (54 for a double chest)
+
+    def inv_slot(self, inv_index: int) -> int:
+        """Menu slot index of player inventory slot inv_index (0-8 hotbar, 9-35 main) while this menu is open."""
+        return self.size + (inv_index - 9 if inv_index >= 9 else 27 + inv_index)
 
     def find(self, *needles: str, exact: bool = False) -> Slot | None:
         """First slot whose name contains any needle (case-insensitive). exact=True: name equals it."""
@@ -208,7 +217,8 @@ def _parse_items(records) -> list:
         idx, name, count, sid = int(f[0]), clean(f[1]), int(f[2]), f[3]
         lore = [clean(x) for x in f[4].split(LS)] if len(f) > 4 and f[4] else []
         max_stack = int(f[5]) if len(f) > 5 and f[5].isdigit() else 0
-        out.append(Slot(idx, name, count, sid, lore, max_stack))
+        uid = f[6] if len(f) > 6 else ""
+        out.append(Slot(idx, name, count, sid, lore, max_stack, uid))
     return out
 
 
@@ -243,7 +253,8 @@ class Gui:
         kind, cls, title = head[0], head[1], clean(head[2])
         if kind != "container":
             return Screen(kind, cls, title)
-        return Screen(kind, cls, title, int(head[3]), _parse_items(recs[1:]))
+        size = int(head[4]) if len(head) > 4 and head[4].isdigit() else 0
+        return Screen(kind, cls, title, int(head[3]), _parse_items(recs[1:]), size)
 
     def inventory(self) -> list:
         """Player's 36 main slots (0-8 hotbar, 9-35 main), non-empty only."""

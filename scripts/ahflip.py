@@ -1,0 +1,508 @@
+"""\\ahflip: Auction House flipping. Buys BIN listings priced well under what the same item resells for (bazaar/bz/ahflip.py
+values them from our sales history and Coflnet), lists them as BIN auctions just under the next listing, and collects
+the coins when they sell.
+
+Usage (in-game chat, Booster Cookie on, coins in your purse):
+    \\ahflip scan [budget]       verified flips now, numbered (saved for `buy`)
+    \\ahflip buy 2 5             buy flips 2 and 5 from the last scan (checked on screen: item id and price)
+    \\ahflip sell                list everything it bought that isn't listed yet (BIN, 48 h)
+    \\ahflip claim               collect sold auctions (coins) and expired ones (item comes back; `sell` relists)
+    \\ahflip status              ledger: bought / listed / sold, realised profit
+    \\ahflip run 20m [hours H]   all of it on a loop: claim, relist, scan each API update, buy the best flips
+                                with at most 20m tied up. Try scan/buy/sell/claim by hand first.
+
+How to stop: END (checked between clicks) or \\killjob. Ledger: bazaar/ah_flips.json. Log: bazaar/ahflip.log (screen dumps
+when a menu doesn't match). Menu names for creating an auction (Create Auction / Manage Auctions / Create BIN Auction /
+Item Price / Duration / Confirm BIN Auction / Confirm) are from memory: untested.
+"""
+import json
+import os
+import random
+import re
+import sys
+import time
+import traceback
+
+import minescript as m
+from minescript import EventQueue
+
+import ahshop
+import bzauto
+import bzgui
+from bzauto import STOP_KEY, WORKSPACE, human
+from ahshop import Stop, parse_coins
+
+# ---------------------------------------------------------------- CONFIG
+TAG = "§b[ahflip]§r"
+PICKS_FILE = os.path.join(WORKSPACE, ".cache", "ahflip_picks.json")
+LOG_FILE = os.path.join(WORKSPACE, "ahflip.log")
+LIST_HOURS = 48
+MAX_AUCTIONS = 14             # active auction slots (base; ended-but-unclaimed count too)
+AUTO_MIN_ROI = 0.10           # run mode: stricter than the scan
+AUTO_MIN_PROFIT = 200_000
+AUTO_MIN_PER_DAY = 3.0        # run mode: only things that sell at least 3 times a day
+AUTO_MAX_BUYS = 2             # per scan
+FLOOR_ROI = 0.02              # never list below cost + 2% after fees
+RELIST_DROP = 0.97            # an expired item is relisted at 97% of the new target (still >= floor)
+CYCLE_SECS = (55, 80)
+TITLE_AH = ("Auction House",)
+TITLE_MANAGE = ("Manage Auctions", "Your Auctions")
+TITLE_CREATE = ("Create BIN Auction", "Create Auction")
+TITLE_CONFIRM = ("Confirm BIN Auction", "Confirm")
+BTN_CREATE = ("Create Auction",)
+BTN_MANAGE = ("Manage Auctions", "Your Auctions")
+BTN_TO_BIN = ("Switch to BIN",)
+BTN_PRICE = ("Item Price", "BIN Price", "Price")
+BTN_DURATION = ("Duration",)
+BTN_SUBMIT = ("Create BIN Auction",)
+BTN_CONFIRM = ("Confirm",)
+DURATION_NAMES = {1: "1 Hour", 6: "6 Hours", 12: "12 Hours", 24: "24 Hours", 48: "2 Days"}
+CHAT_LISTED = re.compile(r"BIN Auction started for", re.I)
+CHAT_SOLD = re.compile(r"\[Auction\] (.+?) bought (.+?) for ([\d,]+) coins", re.I)
+# ----------------------------------------------------------------------
+
+ahshop.LOG_FILE = LOG_FILE      # the shared buyer logs here when run from \ahflip
+
+
+def log(msg):
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def say(msg):
+    m.echo(f"{TAG} {msg}")
+    log(re.sub(r"§.", "", msg))
+
+
+def fmt(n):
+    from bz.fmt import fmt as f
+    return f(n)
+
+
+def my_uuid():
+    try:
+        return str(m.player().uuid).replace("-", "").lower()
+    except Exception:
+        return None
+
+
+def purse():
+    try:
+        from bz import trader as T
+        return T.parse_purse(bzauto.scoreboard_lines())
+    except Exception:
+        return None
+
+
+class Flipper(ahshop.Shop):
+    def __init__(self, gui, events):
+        super().__init__(gui, events)
+        from bz import ah, ahflip
+        self.F = ahflip
+        self.neu = ah.load_neu_constants()
+        self.hist = ahflip.History()
+        self.market = ahflip.Market(self.neu)
+        self.cofl = ahflip.Cofl()
+        self.led = ahflip.Ledger()
+        self.me = my_uuid()
+        self.last_refresh = 0.0
+
+    # ---- data
+    def refresh(self):
+        say("§7reading the Auction House ...")
+        self.hist.update(self.neu, force=True, me=self.me)
+        self.market.refresh()
+        self.last_refresh = time.time()
+        self.sync_listings()
+
+    def sync_listings(self):
+        """Match our live auctions (auctioneer = us) to ledger items by item uuid."""
+        if not self.me:
+            return
+        live = {li.item_uuid: li for li in self.market.cache.values() if li.seller == self.me and li.item_uuid}
+        for it in self.led.items:
+            li = live.get(it.get("item_uuid"))
+            if li and it.get("status") in ("bought", "listed"):
+                it["status"], it["listed_auction"], it["listed_price"] = "listed", li.uuid, li.price
+        self.led.save()
+
+    def flips(self, budget, auto=False):
+        fs = self.F.find_flips(self.market, self.hist, budget, me=self.me, cofl=self.cofl)
+        if auto:
+            fs = [f for f in fs if f.status == "ok" and f.roi >= AUTO_MIN_ROI and f.profit >= AUTO_MIN_PROFIT
+                  and f.per_day >= AUTO_MIN_PER_DAY]
+        held = {it.get("key") for it in self.led.open_items()}
+        return [f for f in fs if f.listing.key not in held]          # one of each item at a time
+
+    # ---- buying
+    def buy_flip(self, pick):
+        if self.buy(pick, 1.0):
+            self.led.items.append({"item_uuid": pick.get("item_uuid", ""), "item_id": pick["item_id"],
+                                   "key": pick["key"], "name": pick["name"], "cost": float(pick["price"]),
+                                   "target": float(pick["target"]), "bought_at": time.time(), "status": "bought",
+                                   "bought_auction": pick["uuid"]})
+            self.led.save()
+            return True
+        return False
+
+    # ---- selling
+    def target_for(self, it):
+        """Live resale price for a held item, never under the floor (cost + FLOOR_ROI after fees)."""
+        tgt, n, per_day, med, st = self.F.resale(it["key"], self.market, self.hist, me=self.me, cofl=self.cofl)
+        if tgt is None:
+            tgt = it.get("target", 0)
+        if it.get("expired"):
+            tgt *= RELIST_DROP ** it["expired"]
+        floor = it["cost"] * (1 + FLOOR_ROI)
+        while self.F.net(floor) < it["cost"] * (1 + FLOOR_ROI):
+            floor *= 1.005
+        return max(round(tgt), round(floor))
+
+    def find_held(self, it):
+        for sl in self.gui.inventory():
+            if it.get("item_uuid") and sl.uuid == it["item_uuid"]:
+                return sl
+        for sl in self.gui.inventory():
+            if not it.get("item_uuid") and sl.sb_id == it["item_id"]:
+                return sl
+        return None
+
+    def wait_title(self, names, timeout=None):
+        return self.wait_screen(lambda s: s is not None and s.kind == "container" and any(n in s.title for n in names),
+                                timeout or ahshop.OPEN_TIMEOUT)
+
+    def open_create(self):
+        self.chat.clear()
+        m.execute("/ah")
+        s = self.wait_title(TITLE_AH)
+        if not s or isinstance(s, str):
+            raise RuntimeError(f"/ah didn't open ({s})")
+        b = s.find(*BTN_CREATE) or s.find(*BTN_MANAGE)
+        if not b:
+            self.dump(s, "no create/manage")
+            raise RuntimeError("no Create Auction / Manage Auctions button")
+        self.click(b)
+        s = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.title not in TITLE_AH
+                             and not any(t == x.title for t in TITLE_AH), ahshop.OPEN_TIMEOUT)
+        if s and not isinstance(s, str) and any(t in s.title for t in TITLE_MANAGE):
+            b = s.find(*BTN_CREATE)
+            if not b:
+                self.dump(s, "manage without create")
+                raise RuntimeError("Manage Auctions has no Create Auction button (all slots used?)")
+            self.click(b)
+            s = self.wait_title(TITLE_CREATE)
+        if not s or isinstance(s, str) or not any(t in s.title for t in TITLE_CREATE):
+            self.dump(self.gui.screen(), "no create menu")
+            raise RuntimeError("the Create Auction menu didn't open")
+        if "BIN" not in s.title:
+            b = s.find(*BTN_TO_BIN)
+            if not b:
+                self.dump(s, "no switch to BIN")
+                raise RuntimeError("no 'Switch to BIN' button")
+            self.click(b)
+            s = self.wait_title(("Create BIN Auction",))
+            if not s or isinstance(s, str):
+                raise RuntimeError("couldn't switch to a BIN auction")
+        return s
+
+    def list_item(self, it, price, hours=LIST_HOURS):
+        held = self.find_held(it)
+        if not held:
+            raise RuntimeError("not in your inventory")
+        s = self.open_create()
+        before = {x.index for x in s.slots}
+        self.sleep(human(*ahshop.CLICK_WAIT))
+        self.gui.click(s.inv_slot(held.index))
+        s = self.wait_screen(lambda x: x is not None and any(sl.index not in before and sl.index < x.size and
+                             (sl.uuid == it.get("item_uuid") or sl.sb_id == it["item_id"]) for sl in x.slots), 3)
+        if not s or isinstance(s, str):
+            self.dump(self.gui.screen(), "item not placed")
+            raise RuntimeError("the item didn't go into the auction slot")
+        pb = s.find(*BTN_PRICE)
+        if not pb:
+            self.dump(s, "no price button")
+            raise RuntimeError("no Item Price button")
+        self.click(pb)
+        if not self.wait_screen(lambda x: x is not None and x.kind == "sign", 3):
+            self.dump(self.gui.screen(), "no price sign")
+            raise RuntimeError("the price sign didn't open")
+        self.sleep(human(0.4, 0.9))
+        self.gui.fill_sign(str(int(price)))
+        s = self.wait_title(("Create BIN Auction",))
+        if not s or isinstance(s, str):
+            raise RuntimeError("didn't come back to the auction menu after the price")
+        pb = s.find(*BTN_PRICE)
+        shown = parse_coins(pb.text()) if pb else None
+        if shown is None or abs(shown - price) > 1:
+            self.dump(s, "price mismatch")
+            raise RuntimeError(f"the menu shows {shown}, not {int(price)}")
+        db = s.find(*BTN_DURATION)
+        want = DURATION_NAMES[hours]
+        if db and want.lower() not in db.text().lower():
+            self.click(db)
+            ds = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.find(want), 3)
+            if ds and not isinstance(ds, str):
+                self.click(ds.find(want))
+                s = self.wait_title(("Create BIN Auction",))
+            else:
+                log(f"duration menu without {want!r}; keeping the default")
+                s = self.gui.screen()
+        sub = next((x for x in s.slots if x.index < s.size and any(x.name.lower().startswith(b.lower()) for b in BTN_SUBMIT)), None)
+        if not sub:
+            self.dump(s, "no submit")
+            raise RuntimeError("no Create BIN Auction button")
+        self.click(sub)
+        cs = self.wait_title(TITLE_CONFIRM)
+        if not cs or isinstance(cs, str):
+            raise RuntimeError("the confirm menu didn't open")
+        ok = next((x for x in cs.slots if x.index < cs.size and any(x.name.lower().startswith(c.lower()) for c in BTN_CONFIRM)), None)
+        if not ok:
+            self.dump(cs, "no confirm")
+            raise RuntimeError("no Confirm button")
+        self.click(ok)
+        end = time.time() + 6
+        while time.time() < end and not any(CHAT_LISTED.search(l) for l in self.chat):
+            self.sleep(0.2)
+        if self.gui.screen():
+            self.gui.close()
+        if self.find_held(it):
+            raise RuntimeError("the item is still in your inventory: not listed")
+        it.update(status="listed", listed_price=float(price), listed_at=time.time(), listed_auction="")
+        self.led.save()
+        say(f"§alisted {it['name']} at {fmt(price)}")
+        return True
+
+    def sell_all(self):
+        todo = [it for it in self.led.items if it.get("status") == "bought"]
+        listed = sum(1 for it in self.led.items if it.get("status") == "listed")
+        n = 0
+        for it in todo:
+            if listed >= MAX_AUCTIONS:
+                say("§eall auction slots are in use")
+                break
+            price = self.target_for(it)
+            try:
+                self.list_item(it, price)
+                listed += 1
+                n += 1
+            except RuntimeError as e:
+                say(f"§c{it['name']}: {e}")
+                if self.gui.screen():
+                    self.gui.close()
+            self.sleep(human(1.5, 3.5))
+        return n
+
+    # ---- claiming
+    def claim_all(self):
+        """Ledger items listed but no longer live on the AH: open their auction and collect (coins or the item)."""
+        live = {li.uuid for li in self.market.cache.values() if li.seller == self.me}
+        n = 0
+        for it in self.led.items:
+            if it.get("status") != "listed":
+                continue
+            au = it.get("listed_auction")
+            sold = self.hist.mine.get(it.get("item_uuid") or "-")
+            if sold and not au:
+                au = it["listed_auction"] = sold[0]          # sold before the API ever showed the listing
+            if not au:
+                continue                      # not seen in the API yet (just listed)
+            if au in live:
+                continue
+            ok = self.collect(au)
+            self.sleep(human(0.8, 1.5))
+            if self.find_held(it):            # it came back: expired
+                it["status"] = "bought"
+                it["expired"] = it.get("expired", 0) + 1
+                say(f"§e{it['name']} didn't sell; it will be relisted")
+            elif ok:
+                it["status"] = "sold"
+                it["sold_price"] = float(sold[1]) if sold else it.get("listed_price", 0)
+                it["sold_at"] = time.time()
+                gain = self.F.net(it["sold_price"]) - it["cost"]
+                self.led.realised += gain
+                say(f"§asold {it['name']} for {fmt(it['sold_price'])} ({'+' if gain >= 0 else ''}{fmt(gain)})")
+                n += 1
+            self.led.save()
+        return n
+
+
+# ---------------------------------------------------------------- commands
+
+def save_picks(lst):
+    os.makedirs(os.path.dirname(PICKS_FILE), exist_ok=True)
+    with open(PICKS_FILE, "w", encoding="utf-8") as f:
+        json.dump(lst, f)
+
+
+def load_picks():
+    try:
+        with open(PICKS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def show(fs, top=12):
+    out = []
+    for i, f in enumerate(fs[:top], 1):
+        li = f.listing
+        m.echo(f"§7[{i}]§r §e{fmt(li.price)}§r → {fmt(f.target)} §a+{fmt(f.profit)}§r ({f.roi * 100:.0f}%, "
+               f"~{f.per_day:.0f}/day) §f{li.name}")
+        out.append(f.to_json())
+    if not out:
+        say("no verified flips right now")
+    save_picks(out)
+    return out
+
+
+def session(fn):
+    """Run fn(flipper) with the lock, the event queue and cleanup."""
+    if not bzauto.take_lock():
+        say("§c\\bzauto, \\farm or another trader is running; stop it first (END)")
+        return
+    gui = bzgui.Gui()
+    with EventQueue() as eq:
+        eq.register_key_listener()
+        eq.register_chat_listener()
+        fl = None
+        try:
+            fl = Flipper(gui, eq)
+            fn(fl)
+        except Stop:
+            say("stopped (END)")
+        except Exception as e:
+            log(traceback.format_exc())
+            say(f"§cerror: {e} (see ahflip.log)")
+        finally:
+            try:
+                if gui.screen():
+                    gui.close()
+            except Exception:
+                pass
+            if fl is not None:
+                fl.led.save()
+            bzauto.drop_lock()
+
+
+def cmd_scan(args):
+    from bz.fmt import parse_amount
+    budget = parse_amount(args[0]) if args else float("inf")
+
+    def go(fl):
+        fl.refresh()
+        show(fl.flips(budget))
+        say(f"buy with §f\\ahflip buy <numbers>")
+    session(go)
+
+
+def cmd_buy(args):
+    picks = load_picks()
+    try:
+        todo = [picks[int(x) - 1] for x in args]
+    except (ValueError, IndexError):
+        say("numbers from the last §f\\ahflip scan")
+        return
+    if not todo:
+        say("nothing to buy: §f\\ahflip scan§r first")
+        return
+
+    def go(fl):
+        for p in todo:
+            try:
+                fl.buy_flip(p)
+            except RuntimeError as e:
+                say(f"§c{p['name']}: {e}")
+                if fl.gui.screen():
+                    fl.gui.close()
+            fl.sleep(human(2.0, 4.0))
+        say("now §f\\ahflip sell§r lists them")
+    session(go)
+
+
+def cmd_sell(args):
+    def go(fl):
+        fl.refresh()
+        say(f"listed {fl.sell_all()}")
+    session(go)
+
+
+def cmd_claim(args):
+    def go(fl):
+        fl.refresh()
+        say(f"collected {fl.claim_all()} sales")
+    session(go)
+
+
+def cmd_status(args):
+    from bz import ahflip
+    led = ahflip.Ledger()
+    say(f"realised §a{fmt(led.realised)}§r, tied up {fmt(led.tied_up())}")
+    for it in led.items[-12:]:
+        extra = f" sold {fmt(it['sold_price'])}" if it.get("sold_price") else (
+            f" at {fmt(it['listed_price'])}" if it.get("listed_price") and it["status"] == "listed" else "")
+        m.echo(f"§7{it['status']:7}§r {fmt(it['cost'])} → {fmt(it.get('target', 0))}{extra} §f{it['name']}")
+
+
+def cmd_run(args):
+    from bz.fmt import parse_amount
+    if not args:
+        say("give a cap: §f\\ahflip run 20m§r (most coins tied up in flips at once)")
+        return
+    cap = parse_amount(args[0])
+    hours = float(args[args.index("hours") + 1]) if "hours" in args else None
+
+    def go(fl):
+        stop_at = time.time() + hours * 3600 if hours else None
+        say(f"flipping with at most {fmt(cap)} tied up{f' for {hours:g} h' if hours else ''}. END stops.")
+        while stop_at is None or time.time() < stop_at:
+            fl.refresh()
+            fl.claim_all()
+            fl.sell_all()
+            room = cap - fl.led.tied_up()
+            p = purse()
+            budget = min(room, p) if p is not None else room
+            slots = MAX_AUCTIONS - sum(1 for it in fl.led.items if it.get("status") in ("bought", "listed"))
+            bought = 0
+            if budget > 0 and slots > 0:
+                for f in fl.flips(budget, auto=True)[:min(AUTO_MAX_BUYS, slots)]:
+                    if f.listing.price > budget:
+                        continue
+                    pick = f.to_json()
+                    try:
+                        if fl.buy_flip(pick):
+                            bought += 1
+                            budget -= f.listing.price
+                    except RuntimeError as e:
+                        say(f"§7missed {f.listing.name}: {e}")
+                        if fl.gui.screen():
+                            fl.gui.close()
+                    fl.sleep(human(1.0, 2.5))
+            if bought:
+                fl.sell_all()
+            say(f"§7tied up {fmt(fl.led.tied_up())}, realised {fmt(fl.led.realised)}")
+            fl.sleep(human(*CYCLE_SECS))
+        say("time's up")
+    session(go)
+
+
+def main():
+    args = sys.argv[1:]
+    cmd = args[0].lower() if args else "status"
+    rest = args[1:]
+    fn = {"scan": cmd_scan, "buy": cmd_buy, "sell": cmd_sell, "claim": cmd_claim, "status": cmd_status,
+          "run": cmd_run}.get(cmd)
+    if not fn:
+        say("commands: scan [budget] | buy <n...> | sell | claim | status | run <cap> [hours H]")
+        return
+    try:
+        fn(rest)
+    except Exception as e:
+        log(traceback.format_exc())
+        say(f"§cerror: {e} (see ahflip.log)")
+
+
+if __name__ == "__main__":
+    main()
