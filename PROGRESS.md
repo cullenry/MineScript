@@ -38,6 +38,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- 12:23 watchdog FALSE ALARM: "a menu opened while waiting: Bazaar > Oddities" = the trader's own Bazaar, which it
+  leaves open between cycles. idle() now only alarms on a menu different from the one open when the wait began.
+  Run 12:12-12:23: 7 cycles, 0 errors, realised 5.16m -> 5.56m; since 11:22: 2.19m -> 5.56m (+3.37m in ~1 h).
 - Repo pushed to a PRIVATE GitHub repo: https://github.com/cullenry/MineScript (origin/master). API key file never
   committed (checked history). Push after each commit from now on.
 - New command `\afkmode on|off`: saves the current video settings to afkmode_saved.json (game scripts folder),

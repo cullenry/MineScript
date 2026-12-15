@@ -414,6 +414,23 @@ class SimTest(unittest.TestCase):
             with self.assertRaises(bzauto.Interrupt):
                 t.watch()
 
+    def test_watchdog_ignores_the_bazaar_it_left_open(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        t = make_trader(bz, self.tmp)
+        bz.screen_ = bz.main()                              # the trader waits with the Bazaar still open
+        t.idle(0.3)                                         # no alarm
+        other = bzgui.Screen("container", "x", "Ayzen6's Profile", 9, [])
+        t.idle = t.idle                                     # a different menu appears mid-wait -> alarm
+        orig = bz.screen
+        calls = {"n": 0}
+        def screen():
+            calls["n"] += 1
+            return bz.main() if calls["n"] == 1 else other
+        bz.screen = screen
+        with self.assertRaises(bzauto.Interrupt):
+            t.idle(5)
+        bz.screen = orig
+
 
 if __name__ == "__main__":
     unittest.main()

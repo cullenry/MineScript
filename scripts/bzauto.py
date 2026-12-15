@@ -517,6 +517,8 @@ class Trader:
         """Wait between cycles without looking AFK: every 15-35 s glance a few degrees away along the same smooth
         curve, rest, then drift back near where it was; sometimes tap sneak. The player never walks."""
         end = time.time() + secs
+        first = self.gui.screen()
+        base = first.title if first is not None else None   # the menu it left open (the Bazaar) is its own
         while True:
             left = end - time.time()
             if self.wake and wakeable:               # react to a fill within a few seconds, like a person would
@@ -527,8 +529,10 @@ class Trader:
             if left <= 0:
                 return
             scr = self.gui.screen()
-            if scr is not None and WATCHDOG and not any(k in scr.cls for k in ("ChatScreen", "PauseScreen")):
-                # the trader opens nothing while it waits, so a menu appearing now was opened by someone else
+            if scr is None:
+                base = None                          # menu closed (by the server or you): fine
+            elif WATCHDOG and scr.title != base and not any(k in scr.cls for k in ("ChatScreen", "PauseScreen")):
+                # the trader opens nothing while it waits, so a NEW menu appearing now was opened by someone else
                 raise Interrupt(f"a menu opened while waiting: {scr.title or scr.cls}")
             if not ANTI_AFK or scr is not None:
                 self.sleep(min(left, 1.0))
