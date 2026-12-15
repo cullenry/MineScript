@@ -36,6 +36,7 @@ Planning options (plan/grow):
 - `--min-roi 2`
 - `--min-daily-coins 5m`: real-flow floor per leg.
 - `--show-suspicious`
+- `--chains`: also consider multi-step crafts (an ingredient crafted from its own cheapest parts, up to 3 levels).
 - `--no-trends`
 - `--alternatives 5`
 - `--csv`

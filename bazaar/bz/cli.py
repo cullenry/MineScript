@@ -9,7 +9,7 @@ import time
 from . import scan
 from .data import load_bazaar, load_items, load_mayor, load_recipes
 from .unlocks import fmt_reqs, import_unlocks, load_unlocks, read_key, split_recipes, unlock_value
-from .engine import Context, Settings, enumerate_opportunities
+from .engine import Context, Settings, enumerate_chains, enumerate_opportunities
 from .fmt import fmt, fmt_hours, fmt_price, parse_amount, pct, print_table, trunc, write_csv
 from .history import compute_trend, fetch_week
 from .planner import build_plan, simulate_growth, with_trends
@@ -70,6 +70,8 @@ def load_context(a, capitals: list[float]):
     recipes = usable_recipes(a)
     ctx = Context(products, names, npc, {}, settings_from(a))
     opps = enumerate_opportunities(products, recipes)
+    if getattr(a, "chains", False):
+        opps += enumerate_chains(products, recipes)
     if ctx.settings.use_trends:
         print("(checking 7-day price history for the shortlist via Coflnet...)", file=sys.stderr)
     opps, ctx = with_trends(ctx, opps, capitals, a.refresh)
@@ -86,7 +88,8 @@ def describe(p, names) -> str:
     verb = "buy order" if o.buy == "order" else "instant-buy"
     legs = ", ".join(f"{n * q:,}x {names.get(i)} @ {fmt_price(p.buy_prices[i])}" for i, q in o.inputs)
     sell = "sell offer" if o.sell == "offer" else "instant-sell"
-    return f"{verb} {legs}  ->  craft {n:,}x  ->  {sell} {p.units_out:,}x @ {fmt_price(p.sell_price)}"
+    steps = "".join(f"craft {n * c:,}x {names.get(i)}  ->  " for i, c, _ in o.steps)
+    return f"{verb} {legs}  ->  {steps}craft {n:,}x  ->  {sell} {p.units_out:,}x @ {fmt_price(p.sell_price)}"
 
 
 def cmd_plan(a) -> None:
@@ -334,6 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--no-trends", action="store_true", help="skip price-history checks (faster, less safe)")
     g.add_argument("--min-daily-coins", type=parse_amount, default=parse_amount("5m"),
                    help="each leg must trade at least this many coins/day at our price (default 5m)")
+    g.add_argument("--chains", action="store_true",
+                   help="also consider multi-step crafts (craft an ingredient yourself when that's cheaper than buying it)")
     g.add_argument("--show-suspicious", action="store_true",
                    help="allow flips >30%%/cycle and crafts >100%%/cycle (usually fake/dead markets)")
 

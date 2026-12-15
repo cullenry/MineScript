@@ -236,6 +236,48 @@ class CraftSlotTest(unittest.TestCase):
         self.assertEqual(len(planner.build_plan(c, [o], capital=1_000_000)[0]), 1)
 
 
+class ChainTest(unittest.TestCase):
+    """Multi-step crafts: an ingredient is crafted when that's cheaper than buying it (or it isn't sold)."""
+    R = [{"output": "BLOCK", "count": 1, "ingredients": {"ENCH": 160}, "requires": []},
+         {"output": "ENCH", "count": 1, "ingredients": {"RAW": 160}, "requires": []}]
+
+    def test_crafts_the_cheaper_intermediate(self):
+        ps = products(BLOCK=(28_000.0, 30_000.0), ENCH=(170.0, 175.0), RAW=(0.9, 1.0))   # 160 x 1.0 < 170.1
+        opps = engine.enumerate_chains(ps, self.R)
+        self.assertEqual(len(opps), 1)
+        o = opps[0]
+        self.assertEqual((o.output, o.inputs, o.buy, o.sell), ("BLOCK", (("RAW", 25_600),), "order", "offer"))
+        self.assertEqual(o.steps, (("ENCH", 160, (("RAW", 160),)),))
+        self.assertIn("+1 step", o.route)
+
+    def test_buying_is_cheaper_so_no_chain(self):
+        ps = products(BLOCK=(28_000.0, 30_000.0), ENCH=(170.0, 175.0), RAW=(5.0, 6.0))   # 160 x 5.1 > 170.1
+        self.assertEqual(engine.enumerate_chains(ps, self.R), [])
+
+    def test_intermediate_not_on_bazaar(self):
+        ps = products(BLOCK=(28_000.0, 30_000.0), RAW=(1.0, 1.1))
+        o = engine.enumerate_chains(ps, self.R)[0]
+        self.assertEqual(o.inputs, (("RAW", 25_600),))
+
+    def test_depth_limit_and_whole_crafts(self):
+        ps = products(BLOCK=(28_000.0, 30_000.0), RAW=(1.0, 1.1))
+        self.assertEqual(engine.enumerate_chains(ps, self.R, depth=1), [])
+        odd = [{"output": "BLOCK", "count": 1, "ingredients": {"ENCH": 3}, "requires": []},
+               {"output": "ENCH", "count": 2, "ingredients": {"RAW": 1}, "requires": []}]   # 3 isn't whole crafts of 2
+        self.assertEqual(engine.enumerate_chains(ps, odd), [])
+
+    def test_shared_leaf_is_summed_and_sized_on_leaves(self):
+        r = [{"output": "OUT", "count": 1, "ingredients": {"MID": 2, "RAW": 10}, "requires": []},
+             {"output": "MID", "count": 1, "ingredients": {"RAW": 5, "DUST": 1}, "requires": []}]
+        ps = products(OUT=(900.0, 1000.0), RAW=(10.0, 11.0), DUST=(5.0, 6.0))
+        o = engine.enumerate_chains(ps, r)[0]
+        self.assertEqual(o.inputs, (("DUST", 2), ("RAW", 20)))
+        s = engine.Settings(use_trends=False, min_leg_coins_day=0, max_hours=1e9)
+        pos = engine.size(o, engine.Context(ps, data.NameMap(), {}, {}, s), 1e6)
+        self.assertEqual(pos.slots, 3)                          # 2 bought items + the sell offer
+        self.assertAlmostEqual(pos.cost / pos.n, 2 * 5.1 + 20 * 10.1)
+
+
 class MayorTest(unittest.TestCase):
     def test_derpy_quadruples_tax(self):
         self.assertEqual(data.mayor_from_election({"mayor": {"name": "Derpy", "perks": []}}).tax_multiplier, 4.0)

@@ -109,7 +109,11 @@ SELL_ONLY_TRACKED = True    # Create Sell Offer lists ALL of an item in your inv
 VERBOSE = True              # chat line for every action (the log always has everything)
 STORAGE_PREFIXES = ("ESSENCE_",)    # claimed into a storage (essence), not the inventory: no room needed to claim,
                             # and Create Sell Offer first asks "How many are you selling?" (Custom Amount + sign)
-NO_TRADE_PREFIXES = ()      # never buy these
+NO_TRADE_PREFIXES = (       # never trade these (as a flip, a craft's product or an ingredient)
+    "ENCHANTMENT_SMARTY_PANTS",     # its product page never opens from search (11 failures, 2026-12-15)
+    "PLANTBOY_ADVANCE",             # same (3 failures)
+    "BOX_OF_FISHING_BAIT_MYTHIC",   # Quick Craft never offers it, whatever the NEU recipe says (6 failures)
+)
 
 # Menu labels (matched case-insensitively as substrings of item names / titles; colours stripped).
 # If a label is wrong on Hypixel, fix it here from gui_record.txt.

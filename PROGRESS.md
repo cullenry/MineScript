@@ -26,13 +26,31 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 evening: skip list + multi-step chains in the planner (trader execution deliberately not built)
+- `NO_TRADE_PREFIXES` in bzauto now skips ENCHANTMENT_SMARTY_PANTS* and PLANTBOY_ADVANCE (search never opens their
+  page) and BOX_OF_FISHING_BAIT_MYTHIC (Quick Craft never offers it). This applies to flips, craft products and
+  ingredients. Takes effect on the next `\bzauto` start.
+- Step 1 (multi-ingredient crafts) is confirmed working live: 17:02 plan, 17:05 "Crafted 6 Tarantula Silk from
+  192 Enchanted Flint + 768 Tarantula Web".
+- Recipes: no catalog needed. The planner already pulls every crafting-table recipe from the NEU repo
+  (`data.load_recipes`, cached 7 days, filtered by unlocks.json). The Hypixel API has no recipes.
+- Step 2 planner: `engine.enumerate_chains()` (recursive cheapest source: buy order vs craft, memoised, 3 levels) plus
+  `plan --chains`. Tests: ChainTest (5). 37 analyser + 54 sim/trader tests pass.
+- Result: with the trader's settings at 38m, none of the 38 chains is chosen, and the plan is identical with and without
+  them. Deep 160:1 chains need hundreds of stacks per unit. Chains with multi-ingredient intermediates need 5-17 order
+  slots. See docs/crafting-plan.md Step 2 for the numbers. So the trader's chain execution wasn't built.
+- CORRECTION to the 17:47 review: order SLOTS are the binding limit, not "no flips with depth". The planner fills
+  13/14 slots using only 15.5m of 38m, and live usage averaged 12 with peaks at 14. Each position needs 2 slots (buy, then
+  sell). More slots (the Bazaar Flipper account upgrade: bzauto assumes +7 per level, read from unlocks.json
+  `account.bazaar_flipper`) would let the idle capital work. Extra capital alone won't.
+
 ## 2026-12-15 17:47: returns review (analysis only, no code changes)
 - Realised 21.50m since the first live run (2026-12-14 23:04), over ~8.0 active hours (~2.7m/h). Held 7.84m at cost,
   worth 8.65m at best offers after tax (+0.80m); dumping it all instantly gets ~7.83m, so the downside is about break-even.
 - 189m of sell claims (after tax) at an ~11.4% net margin. About 2.4m paid in tax. 33 flips, 463 relists.
 - Profit per hour stayed flat (~2.6-3.9m/h) while the cap rose from 22m to 38m. Per coin in use it fell from ~20%/h
-  (12-13h, ~16m in use) to ~10-12%/h (16-17h, 24-28m in use). Neither the cap (only 24-28m of 38m in use) nor the
-  slots (~12 of 14 used) is the limit: there aren't enough flips with depth. More cap = idle coins.
+  (12-13h, ~16m in use) to ~10-12%/h (16-17h, 24-28m in use). Only 24-28m of the 38m cap is in use. More cap = idle
+  coins (the limit is order slots: see the correction in the evening entry).
 - Top earners: fishing (Ench Pufferfish, Cooked Pufferfish, Whale Bait, Clownfish) 5.45m, copper ingot+block 2.57m,
   Wither Blood 1.71m, Singed Powder 1.48m. The top 10 items made 59%. Crafts so far are small (Tarantula Silk 0.20m,
   Absolute Ender Pearl 0.13m). No item is net negative.

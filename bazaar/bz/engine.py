@@ -56,13 +56,16 @@ class Opportunity:
     kind: str                        # "flip" | "craft"
     output: str
     count: int                       # output units per craft (1 for flips)
-    inputs: tuple                    # ((id, qty_per_craft), ...)
+    inputs: tuple                    # ((id, qty_per_craft), ...)  for a chain: the BOUGHT (leaf) items per final craft
     buy: str                         # "order" | "instant"
     sell: str                        # "offer" | "instant"
+    steps: tuple = ()                # multi-step craft: intermediates crafted first, in order (deepest first):
+                                     # ((intermediate id, crafts per final craft, ((ingredient, qty), ...)), ...)
 
     @property
     def route(self) -> str:
-        return f"{'Order' if self.buy == 'order' else 'Insta'}->{'Offer' if self.sell == 'offer' else 'Insta'}"
+        r = f"{'Order' if self.buy == 'order' else 'Insta'}->{'Offer' if self.sell == 'offer' else 'Insta'}"
+        return r + (f" +{len(self.steps)} step" if self.steps else "")
 
 
 @dataclass
@@ -115,6 +118,87 @@ def enumerate_opportunities(products: dict[str, Product], recipes: list[dict]) -
         for buy in ("order", "instant"):
             for sell in ("offer", "instant"):
                 opps.append(Opportunity("craft", r["output"], r["count"], ings, buy, sell))
+    return opps
+
+
+CHAIN_DEPTH = 3          # crafting levels in a multi-step chain, the final craft included
+CHAIN_MAX_LEAVES = 8     # bought items a chain may need (each is a buy order, so an order slot)
+
+
+def enumerate_chains(products: dict[str, Product], recipes: list[dict], depth: int = CHAIN_DEPTH,
+                     max_leaves: int = CHAIN_MAX_LEAVES) -> list[Opportunity]:
+    """Multi-step crafts (buy-order -> sell-offer route only). Every item gets its cheapest source right now:
+    a buy order (top bid +0.1) or crafting it from ITS cheapest sources, recursively up to `depth` levels. A
+    product's chain is kept when at least one ingredient is crafted rather than bought (because that's cheaper, or
+    because the ingredient isn't sold on the Bazaar at all). Its inputs are the bought (leaf) items per final craft.
+    Intermediates must come out in whole crafts (needed qty divisible by the recipe's count)."""
+    by_out: dict[str, list[dict]] = {}
+    for r in recipes:
+        by_out.setdefault(r["output"], []).append(r)
+
+    def buy_price(i):
+        p = products.get(i)
+        return p.bid + TICK if p and p.bid and p.ask else None
+
+    memo: dict = {}
+
+    def cheapest(i, d):
+        """-> (cost per unit, plan) where plan = None (buy it) or (recipe, [(ingredient, qty, subplan), ...])."""
+        key = (i, d)
+        if key in memo:
+            return memo[key]
+        best = (buy_price(i), None)
+        if d > 0:
+            for r in by_out.get(i, []):
+                total, subs = 0.0, []
+                for ing, q in r["ingredients"].items():       # (recipe cycles end at the depth limit)
+                    c, sub = cheapest(ing, d - 1)
+                    if c is None or (sub is not None and q % sub[0]["count"]):
+                        break
+                    total += c * q
+                    subs.append((ing, q, sub))
+                else:
+                    c = total / r["count"]
+                    if best[0] is None or c < best[0]:
+                        best = (c, (r, subs))
+        memo[key] = best
+        return best
+
+    def flatten(plan, mult, leaves, steps):
+        """Walk a plan: leaves[id] += bought qty per final craft; steps get the intermediates, deepest first."""
+        _, subs = plan
+        for ing, q, sub in subs:
+            if sub is None:
+                leaves[ing] = leaves.get(ing, 0) + mult * q
+            else:
+                crafts = mult * q // sub[0]["count"]
+                flatten(sub, crafts, leaves, steps)
+                steps.append((ing, crafts, tuple(sorted(sub[0]["ingredients"].items()))))
+
+    opps, seen = [], set()
+    for out, p in products.items():
+        if not p.ask or out not in by_out:
+            continue
+        for r in by_out[out]:                             # each final recipe, its ingredients at their cheapest
+            subs = []
+            for ing, q in r["ingredients"].items():
+                c, sub = cheapest(ing, depth - 1)
+                if c is None or (sub is not None and q % sub[0]["count"]):
+                    break
+                subs.append((ing, q, sub))
+            else:
+                if all(sub is None for _, _, sub in subs):
+                    continue                              # nothing crafted below: an ordinary one-step craft
+                leaves, steps = {}, []
+                flatten((r, subs), 1, leaves, steps)
+                if len(leaves) > max_leaves or out in leaves or any(i not in products for i in leaves):
+                    continue
+                key = (out, r["count"], tuple(sorted(leaves.items())), tuple(steps))
+                if key in seen:
+                    continue
+                seen.add(key)
+                opps.append(Opportunity("craft", out, r["count"], tuple(sorted(leaves.items())),
+                                        "order", "offer", tuple(steps)))
     return opps
 
 
@@ -223,7 +307,7 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
         if opp.kind != "craft":
             return s.flip_hours
         loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / s.inventory_units)
-        return s.craft_hours + loads * s.secs_per_load / 3600
+        return s.craft_hours * (1 + len(opp.steps)) + loads * s.secs_per_load / 3600
     per_craft_hands = (sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load / 3600
                        if opp.kind == "craft" else 0.0)
     hands_on = hands_on_for(1)

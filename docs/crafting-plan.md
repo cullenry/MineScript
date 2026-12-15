@@ -57,16 +57,29 @@ inventory, and the planner knows about that cap too (`Settings.multi_craft_units
    filled → craft → sell, and one ingredient outbid while the other is held.
 7. **Live test.** `\bzauto dry`, then a small cap. Watch for `PLAN CRAFT` and "Crafted" in `bazaar/trader.log`.
 
-## Step 2: multi-step chains (only after step 1 works)
+## Step 2: multi-step chains (PLANNER DONE 2026-12-15; trader execution NOT built, on purpose)
 
-Example chain: raw → enchanted → enchanted block, or an input that is itself cheaper to craft than to buy.
+Example chain: raw -> enchanted -> enchanted block, or an input that is itself cheaper to craft than to buy.
 
-- **Ranking.** Give every item a "cheapest way to get one" value, `min(bazaar buy-order price, craft cost from its
-  cheapest recipe)`, computed recursively with memoisation and a depth limit of 2-3 (watch for recipe cycles).
-  A chain is worth it only where crafting an intermediate beats buying it.
-  Add the hands-on time per extra step (`craft_hours`, inventory loads) to the profit/day maths.
-- **Execution.** Each step is a Quick Craft of what's now in the inventory. The ledger moves cost from step to step.
-  Most chains have a big ratio at the bottom (160:1 at every level), so inventory loads are the real limit there.
+- **Planner (done).** `engine.enumerate_chains()` gives every item its cheapest source right now: a buy order at the
+  top bid +0.1, or crafting it from its own cheapest parts, recursively up to `CHAIN_DEPTH = 3` levels (memoised; recipe
+  cycles end at the depth limit). A product gets a chain opportunity when at least one ingredient is crafted rather
+  than bought. `Opportunity.inputs` are the bought (leaf) items per final craft, and `Opportunity.steps` are the
+  intermediates in craft order. So `size()` prices, times, slot-counts (leaves + 1) and load-counts the chain like any
+  craft, and charges `craft_hours` per step. Intermediates must come out in whole crafts, and there are at most 8 leaves.
+  Use it with `python bazaar_analyser.py plan --chains`. Tests: `ChainTest`.
+- **Result on 2026-12-15 ~17:55 (38m, trader settings):** 38 chains enumerated, **none chosen**. The plan was the same
+  with and without chains (33.5m/day, 13/14 slots, 15.5m used). Why:
+  - Deep 160:1 chains (Ench Emerald/Diamond/Slime Block, Null Edge, Tessellated Ender Pearl) need 400-2,000 stacks of raw
+    items per unit: hours of buy-order fills and 13-67 inventory loads per unit, for 2-25k profit per load.
+  - Chains with a multi-ingredient intermediate (Molten Powder, Griffin stones, Water Orbs, Soulflow) need 5-17 buy
+    orders. Order slots are the binding limit (a 2-slot flip earns 4-11m/day), so they lose.
+  - The few that pass the trader's limits (raw Ender Pearl -> Absolute Ender Pearl, Ench Eye of Ender, Ench Iron)
+    show 100-460% ROI: suspicious, low-volume NPC-priced raw items. They're rejected.
+- **Trader execution, if a chain ever ranks:** store `steps` on the craft group; in `craft()`, Quick Craft each step's
+  intermediate bottom-up (k sets x crafts per final), then the final; move the cost from the leaf lots to the product
+  only at the end. Keep the "whole set fits in the inventory" rule (no partial intermediates in the ledger).
+  Re-check now and then with `plan --chains` before building it.
 
 ## Out of scope
 
