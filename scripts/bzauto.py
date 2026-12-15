@@ -1305,9 +1305,15 @@ class Trader:
             if not any(it.buy_started for it in members.values()) and (dropped or self.sets_held(members, inv) < 1):
                 log(f"craft group {out} over ({'dropped' if dropped else 'done'}); leftovers sell as normal")
                 self.end_group(out)
+        # one sell offer per item: more stock (e.g. crafted each cycle) waits for the next relist, which cancels and
+        # lists everything together, instead of using another order slot (3 Absolute Ender Pearl offers, 2026-12-15)
+        offered = {self.pid_of(o.name) for o in orders
+                   if o.side == "SELL" and o.slot not in cancelled and not o.done and self.is_ours(o)}
         for pid, it in list(self.ledger.items.items()):
             if it.craft_to:
                 continue                       # an ingredient of a running craft: it gets crafted, not sold
+            if pid in offered:
+                continue
             have = it.lot.qty if self.in_storage(pid) else inv.get(pid, 0)   # storage: the amount is typed in
             if have <= 0 or it.lot.qty <= 0 or n_orders >= self.slots_max:
                 continue

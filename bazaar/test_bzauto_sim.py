@@ -554,6 +554,25 @@ class SimTest(unittest.TestCase):
         self.assertGreater(t.ledger.realised, 0)
         self.assertEqual(bz.orders, [])
 
+    def test_one_sell_offer_per_item(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.ledger.bought("ENCHANTED_COAL", 30, 100.0)
+        t.ledger.get("ENCHANTED_COAL").listed = time.time()
+        bz.orders.append(dict(side="SELL", name=bz.NAME, amount=10, filled=0, price=109.9, claimed=0))
+        bz.inv = [(bz.NAME, 20)]                           # 20 more (e.g. just crafted) while 10 are on offer
+        t.pick_flips = lambda cap, free: []
+        t.cycle()
+        self.assertEqual([o["amount"] for o in bz.orders if o["side"] == "SELL"], [10])   # no second offer
+        bz.ask = 109.0                                     # undercut: the relist lists all 30 as one offer
+        t.products["ENCHANTED_COAL"].ask = 109.0
+        bz.orders[0]["claimed"] = 0
+        bz.inv = [(bz.NAME, 20)]
+        t.cancel = lambda o, orig=t.cancel: (bz.inv.append((bz.NAME, 10)), orig(o))[1]   # refund the 10
+        t.cycle()
+        self.assertEqual([o["amount"] for o in bz.orders if o["side"] == "SELL"], [30])
+
     def test_outbid_buy_is_relisted(self):
         bz = FakeBazaar(bid=100.0, ask=120.0)
         self.exec.side_effect = bz.execute

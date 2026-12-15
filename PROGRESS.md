@@ -97,6 +97,12 @@ Each entry records the date, what changed, decisions made, and what's next.
   Test: test_stack_sizes_are_learned_and_used. 73 tests pass.
   Also seen: a user-input pause right after a relist-cancel loses that cycle's re-place (Whale Bait 14:40:47); the
   order is then forgotten after 2 cycles and may be planned again. Not fixed.
+- 14:43-14:51 run: ender pearls worked through (all 2,560 claimed; 16 more Absolute Ender Pearls crafted), essence
+  relisted twice via right-click with exactly 8,248 (454.9, 454.7), 256 Ench Pufferfish listed. Realised 12.10m.
+  One "couldn't open Manage Orders" (cycle 5), recovered next cycle. Problem: every cycle's crafted output got its own
+  sell offer (3 Absolute Ender Pearl offers), which filled all 14 slots and left 16 pearls unlisted. Fix: one sell
+  offer per item; extra stock waits for the next undercut relist, which lists everything as one offer.
+  Test: test_one_sell_offer_per_item. 74 tests pass.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 
