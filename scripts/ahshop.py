@@ -45,7 +45,7 @@ PER_KIND = 2                 # listings shown per slot
 MAX_OVER = 1.0               # price guard: pay at most this x the ranked price
 OPEN_TIMEOUT = 6.0           # seconds for /viewauction to open
 CLICK_WAIT = (0.35, 0.9)     # human pause before each click
-BETWEEN_BUYS = (2.5, 6.0)    # pause between two purchases
+BETWEEN_BUYS = (0.6, 1.5)    # pause between two purchases (items are collected after the last one)
 VIEW_TITLES = ("Auction View",)                  # "BIN Auction View" (and "Auction View" for bid auctions)
 BUY_BUTTON = ("Buy Item Right Now", "Buy Item")
 CONFIRM_TITLE = ("Confirm Purchase", "Confirm")
@@ -154,7 +154,8 @@ class Shop:
             raise RuntimeError(f"/viewauction didn't open an auction view (see {os.path.basename(LOG_FILE)})")
         return s
 
-    def buy(self, pick, max_over):
+    def buy(self, pick, max_over, collect=True):
+        """Buy one listing. collect=False: leave it to collect later (\\ahshop buy collects all at the end)."""
         uuid, want_id, price = pick["uuid"], pick["item_id"], float(pick["price"])
         say(f"buying §f{pick['label']}§r for §e{fmt(price)}§r ...")
         s = self.open_view(uuid)
@@ -208,8 +209,11 @@ class Shop:
         else:
             say(f"§a{bought}")
         log(f"BOUGHT {json.dumps(pick)}")
-        self.sleep(human(0.8, 1.6))
-        self.collect(uuid)
+        if collect:
+            self.sleep(human(0.8, 1.6))
+            self.collect(uuid)
+        elif self.gui.screen():
+            self.gui.close()
         return True
 
     def collect(self, uuid):
@@ -334,7 +338,7 @@ def cmd_buy(o, rest):
         try:
             for i, pick in enumerate(todo):
                 try:
-                    shop.buy(pick, o["max"])
+                    shop.buy(pick, o["max"], collect=False)
                     bought.append(pick)
                 except RuntimeError as e:
                     say(f"§c{pick['label']}: {e}")
@@ -343,6 +347,11 @@ def cmd_buy(o, rest):
                         gui.close()
                 if i + 1 < len(todo):
                     shop.sleep(human(*BETWEEN_BUYS))
+            if bought:
+                say(f"bought {len(bought)}; collecting them now")
+            for pick in bought:                    # all purchases first (listings can go), then collect
+                shop.collect(pick["uuid"])
+                shop.sleep(human(0.5, 1.0))
         except Stop:
             say("stopped (END)")
         except Exception as e:

@@ -201,6 +201,14 @@ class BuyTest(unittest.TestCase):
         self.assertTrue(fake.collected)
         self.assertEqual(fake.clicks, [("view", 31), ("confirm", 11), ("view", 31)])
 
+    def test_buy_without_collecting(self):
+        fake = FakeAH(self.eq)
+        M.execute = fake.execute
+        self.assertTrue(ahshop.Shop(fake, self.eq).buy(self.PICK, 1.0, collect=False))
+        self.assertTrue(fake.sold)
+        self.assertFalse(fake.collected)
+        self.assertEqual(fake.clicks, [("view", 31), ("confirm", 11)])
+
     def test_price_went_up(self):
         fake = FakeAH(self.eq, listed_price=500000)
         with self.assertRaisesRegex(RuntimeError, "price is now"):
