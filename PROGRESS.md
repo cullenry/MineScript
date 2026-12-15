@@ -26,6 +26,12 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 19:27: ghost stock cleared
+- Trader stopped (pid gone, stale trader.lock is handled by take_lock's pid check). Cleared the ghost stock at cost:
+  11 Voracious Spider / 1 Zombie Soldier / 1 Fly / 1 Tank Zombie shards, 1 Extremely Real Shuriken, 6 Rusty Coin,
+  128 Cobblestone. Ledger.sold() takes tax off, so realised was put back to 29,748,234 (up from 24.82m at 18:30).
+  Backup: scratchpad/trader_state.backup2.json. Restart: `\bzauto run 40m`.
+
 ## 2026-12-15 19:25: craft ingredients jump penny wars; order-slot override
 - The Box of Whale Bait craft sat ~30 min: the Glistening Scale buy (23 rival orders at the top) was outbid by 0.1 six
   times in an hour, hit the 6 relists/hour limit, and a 905k Hydra Heart plus an Enchanted Raw Cod waited idle. An outbid
