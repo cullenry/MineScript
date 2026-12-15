@@ -25,6 +25,7 @@ import math
 import os
 import queue
 import random
+import re
 import sys
 import time
 import traceback
@@ -534,7 +535,10 @@ class Trader:
         if t is not None and t != "page":
             self.click(t)
             s = self.wait(lambda s: find(s, "create_buy") is not None)
-        return s or self.fail(f"couldn't open the product page for {name}", self.gui.screen())
+        if s:
+            return s
+        self.ledger.get(pid).blocked_until = time.time() + 6 * 3600     # don't keep planning what we can't find
+        return self.fail(f"couldn't open the product page for {name} (skipping it for 6 h)", self.gui.screen())
 
     def confirm_price(self, s):
         for sl in s.slots:
@@ -637,6 +641,11 @@ class Trader:
         s = self.wait(lambda s: find(s, "cancel_order") is not None, 3) or s
         btn = find(s, "cancel_order")
         if not btn:
+            if s is None or not self.is_bazaar_screen(s) or title_has(s, "orders_title"):
+                # it filled between reading the list and clicking it, so the click claimed it instead
+                log(f"cancel {o.side} {o.name}: it filled meanwhile (the click claimed it)")
+                self.leave()
+                return None
             return self.fail("no Cancel button in the order menu", s)
         self.click(btn)
         self.sleep(0.8)
@@ -692,9 +701,13 @@ class Trader:
 
     def refresh_market(self):
         self.products, _ = self.data.load_bazaar(refresh=True)
+        roman = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
         for pid in self.products:      # shards aren't in the items API; in-game they're "<Name> Shard"
             if pid.startswith("SHARD_") and (pid not in self.names or self.names.get(pid).startswith("Shard ")):
                 self.names[pid] = pid[6:].replace("_", " ").title() + " Shard"
+            book = re.match(r"ENCHANTMENT_(.+)_(\d+)$", pid)
+            if book and int(book.group(2)) in roman:   # "Enchantment Smarty Pants 1" is "Smarty Pants I" in-game
+                self.names[pid] = book.group(1).replace("_", " ").title() + " " + roman[int(book.group(2))]
         self.name_idx = self.T.name_index(self.names, self.products)
         base = 1.25 - 0.125 * self.flipper
         mayor = self.data.load_mayor()

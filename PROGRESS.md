@@ -26,6 +26,14 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 morning run (09:32-11:15, `\bzauto run 1m`, compounding)
+- 78 cycles; realised 277.7k -> 2.02m (+1.74m in 1h42m on a 1m base). Cross-checked from raw chat claims:
+  sold 9.47m - bought 8.67m + held at cost 1.22m = 2,021,441 = ledger. Top earners: Ench Brown Mushroom 333k
+  (fast ~25% flips), Ench Pork 251k, Ench Redstone 170k, Strong Dragon Fragment 158k, Ench Red Sand 139k.
+- Errors (17, all recovered): 14x enchanted books not found (API "Enchantment Smarty Pants 1" is "Smarty Pants I"
+  in-game) -> names fixed, and any product that can't be found is now skipped for 6 h; 3x "no Cancel button" =
+  the order filled between reading the list and clicking it -> now logged quietly.
+
 ## 2026-12-14: `\bzauto` auto-trader (built, NOT yet tested in-game)
 - The user asked for a full auto-trader on Hypixel's /bz (they chose that over an assistant). Flips only (buy order -> sell offer); crafts are not automated.
 - `scripts/bzgui.py`: library that embeds a Pyjinn script (one round trip per call) to read the open menu (title, slot names, lore, SkyBlock id),
