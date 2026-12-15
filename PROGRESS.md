@@ -38,6 +38,8 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Repo pushed to a PRIVATE GitHub repo: https://github.com/cullenry/MineScript (origin/master). API key file never
+  committed (checked history). Push after each commit from now on.
 - New command `\afkmode on|off`: saves the current video settings to afkmode_saved.json (game scripts folder),
   then sets render distance 2, FAST preset, entity distance 50%, 30 FPS, no vsync/clouds/shadows/smooth lighting,
   minimal particles, biome blend 0, mipmaps 0; `off` restores. Uses Options.*() OptionInstance get/set + save()

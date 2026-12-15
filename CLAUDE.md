@@ -101,6 +101,8 @@ tools/pull.ps1              copy game minescript folder → scripts/ (pick up sc
 3. In-game: `\scriptname`. Check output in chat, or in `<profile>/logs/latest.log` (Minescript errors appear there too).
 4. If the user edited scripts directly in the game folder, run `tools/pull.ps1` first so nothing is lost.
 5. Record what changed and why in `PROGRESS.md`.
+6. Commit, then `git push`: the repo is backed up privately at https://github.com/cullenry/MineScript
+   (remote `origin`, branch `master`; `gh` is at `C:\Program Files\GitHub CLI\gh.exe`, logged in as cullenry).
 
 You cannot run Minecraft from here. Scripts can only be syntax-checked locally: `python -m py_compile scripts/x.py`.
 Testing happens in-game, by the user. Ask them for the chat output or the `latest.log` tail when debugging.
