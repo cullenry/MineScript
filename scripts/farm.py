@@ -2,12 +2,16 @@
 so farming and trading earn at the same time. The farmed crops are sold by bzauto too (sell offers).
 
 Usage (in-game chat):
-  \\farm setup <crop> [left|right] [step N | drop]
+  \\farm setup <crop> [left|right] [step N | drop | rows]
         Stand at the START of the first lane, facing the crops at the angle you farm with, tool in hand.
         crop: wheat carrot potato wart cane melon pumpkin cactus cocoa mushroom
         left|right: which way the first lane goes (default left)
         step N: at a lane end, walk N blocks forward into the next lane (flat farms)
         drop:   lanes are stacked; at a lane end you fall to the next one (default)
+        rows:   a /desk preset (crop strips split by water + a wooden beam). Lanes run along the rows; a lane ends
+                where the crops stop, then it walks into the next crop column, jumping the beam between strips.
+                Stand IN the first column at one end, face across the rows (toward the others), and look down
+                steeply (~65-75 deg) so the crosshair is on the crop you stand in.
         Then set your Garden spawn on this spot, so /warp garden brings you back here.
   \\farm end                    stand where the farm FINISHES (the last lane's end) and run this
   \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
@@ -168,6 +172,56 @@ def save_config(cfg):
         json.dump(cfg, f, indent=1)
 
 
+# "rows" farms (a /desk preset: crop strips split by water + a beam): lanes run along the crop rows, each lane
+# ends where the crops stop, and the step to the next lane walks to the next crop column, jumping any beam.
+CROP_BLOCKS = {"wheat": ("wheat",), "carrot": ("carrots",), "potato": ("potatoes",), "wart": ("nether_wart",),
+               "cane": ("sugar_cane",), "melon": ("melon",), "pumpkin": ("pumpkin",), "cactus": ("cactus",),
+               "cocoa": ("cocoa",), "mushroom": ("red_mushroom", "brown_mushroom")}
+ROW_END_LOOK = (0.8, 1.8)      # rows mode: a lane ends when neither of these points (blocks, along the lane) holds a crop
+ROW_STEP_MAX = 4               # rows mode: look this far ahead for the next crop column
+ROW_STEP_SLACK = 0.35          # rows mode: how far off the new column's centre still counts as in it
+PASSABLE = ("air", "cave_air", "water", "short_grass", "tall_grass", "fern", "snow", "light")
+
+
+def block_id(b):
+    return (b or "").replace("minecraft:", "").split("[")[0]
+
+
+def facing_axis(yaw):
+    """The (dx, dz) a yaw faces, snapped to the nearest axis."""
+    return [(0, 1), (-1, 0), (0, -1), (1, 0)][int(((yaw % 360) + 45) % 360 // 90)]
+
+
+def strafe_axis(yaw, d):
+    """The (dx, dz) that holding left/right moves you, for a yaw."""
+    fx, fz = facing_axis(yaw)
+    return (-fz, fx) if d == "right" else (fz, -fx)
+
+
+def row_ended(getblock, pos, vec, crops):
+    """Rows mode: True when the lane has no crops left just ahead (a one-block gap doesn't count)."""
+    x, y, z = pos
+    cy = round(y)
+    return not any(block_id(getblock(math.floor(x + vec[0] * k), cy, math.floor(z + vec[1] * k))) in crops
+                   for k in ROW_END_LOOK)
+
+
+def next_row(getblock, pos, f, crops):
+    """Rows mode: ((x, z) centre of the next crop column ahead, must_jump) or None if there's none close."""
+    x, y, z = pos
+    cy = round(y)
+    bx, bz = math.floor(x), math.floor(z)
+    jump = False
+    for n in range(1, ROW_STEP_MAX + 1):
+        cx, cz = bx + f[0] * n, bz + f[1] * n
+        b = block_id(getblock(cx, cy, cz))
+        if b in crops:
+            return (cx + 0.5, cz + 0.5), jump
+        if b not in PASSABLE:
+            jump = True
+    return None
+
+
 def release_all():
     for press in (m.player_press_forward, m.player_press_backward, m.player_press_left, m.player_press_right,
                   m.player_press_jump, m.player_press_sprint, m.player_press_sneak, m.player_press_use,
@@ -297,7 +351,9 @@ class Farmer:
         self.base_rot = (cfg["yaw"], cfg["pitch"])
         self.slot = cfg.get("slot")
         self.first_dir = cfg.get("dir", "left")
-        self.step = float(cfg.get("step", 0) or 0)
+        self.rows = cfg.get("step") == "rows"
+        self.step = 1.0 if self.rows else float(cfg.get("step", 0) or 0)
+        self.crop_blocks = CROP_BLOCKS.get(cfg.get("crop"), ())
         self.radius = xz_dist(self.start, self.end) + LEAVE_MARGIN
         self.chat = trader if trader is not None else _Chat()
         self.probe = probe
@@ -622,6 +678,8 @@ class Farmer:
                         continue
                 stuck = (now - lane_t > LANE_GRACE and self.hist and now - self.hist[0][0] >= STUCK_SECS * 0.9
                          and xz_dist(self.hist[0][1], p) < STUCK_MOVE)
+                if self.rows and not stuck and now - lane_t > LANE_GRACE:
+                    stuck = row_ended(m.getblock, p, strafe_axis(self.base_rot[0], self.dir), self.crop_blocks)
                 if stuck and not falling:
                     self.next_lane(forward=self.step > 0)
                     lane_t, lane_y = time.time(), m.player().position[1]
@@ -635,7 +693,9 @@ class Farmer:
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
         self.lanes += 1
-        if forward:
+        if forward and self.rows:
+            self.row_step()
+        elif forward:
             a = tuple(m.player().position)
             m.player_press_forward(True)
             end = time.time() + self.step / 4.0 + STEP_TIMEOUT
@@ -649,6 +709,53 @@ class Farmer:
             self.set_rotation(*self.farm_rotation(), smooth=False)
         time.sleep(human(0.03, 0.12))
         self.press_dir(self.dir, True)
+
+    def row_step(self):
+        """Rows mode: walk forward into the next crop column, jumping a beam on the way, and stop on its centre."""
+        f = facing_axis(self.base_rot[0])
+        along = lambda q: q[0] * f[0] + q[2] * f[1]
+        p = tuple(m.player().position)
+        got = next_row(m.getblock, p, f, self.crop_blocks)
+        if got is None:
+            log(f"rows: no crop column within {ROW_STEP_MAX} blocks ahead of {p[0]:.1f} {p[2]:.1f}; stepping 1")
+            target, jump = along((math.floor(p[0]) + 0.5 + f[0], 0, math.floor(p[2]) + 0.5 + f[1])), False
+        else:
+            (tx, tz), jump = got
+            target = along((tx, 0, tz))
+        if jump:
+            m.player_press_attack(False)                   # don't dig at the beam on the way over
+        m.player_press_forward(True)
+        if jump:
+            m.player_press_jump(True)
+        end = time.time() + STEP_TIMEOUT + abs(target - along(p)) / 3.0
+        try:
+            while time.time() < end:
+                a = along(m.player().position)
+                if jump and a > target - 1.0:              # over the beam: no more jumps
+                    m.player_press_jump(False)
+                if a >= target - ROW_STEP_SLACK:
+                    break
+                self.pump()
+                self.check()
+                time.sleep(0.02)
+        finally:
+            m.player_press_forward(False)
+            m.player_press_jump(False)
+        if jump:
+            time.sleep(human(0.35, 0.5))                    # land
+        for _ in range(2):                                  # overshot (a jump carries you) or short: walk back to it
+            err = along(m.player().position) - target
+            if abs(err) <= ROW_STEP_SLACK:
+                break
+            key = m.player_press_backward if err > 0 else m.player_press_forward
+            key(True)
+            t_end = time.time() + 1.0
+            while time.time() < t_end and abs(along(m.player().position) - target) > 0.15:
+                time.sleep(0.02)
+            key(False)
+            time.sleep(0.1)
+        if jump:
+            m.player_press_attack(True)
 
     # ---------------- pests
     def vacuum_slot(self):
@@ -1092,13 +1199,15 @@ class Farmer:
 
 def cmd_setup(args):
     if not args or args[0].lower() not in CROPS:
-        m.echo(f"{TAG} §cWhich crop? §f\\farm setup <crop> [left|right] [step N | drop]§c. Crops: {', '.join(CROPS)}")
+        m.echo(f"{TAG} §cWhich crop? §f\\farm setup <crop> [left|right] [step N | drop | rows]§c. Crops: {', '.join(CROPS)}")
         return
     crop = args[0].lower()
     rest = [a.lower() for a in args[1:]]
     d = "right" if "right" in rest else "left"
     step = 0.0
-    if "step" in rest:
+    if "rows" in rest:
+        step = "rows"
+    elif "step" in rest:
         try:
             step = float(rest[rest.index("step") + 1])
         except (IndexError, ValueError):
@@ -1112,7 +1221,8 @@ def cmd_setup(args):
     cfg.pop("end", None)
     save_config(cfg)
     m.echo(f"{TAG} §aSaved: {crop}, start {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f}, yaw {yaw:.1f} pitch {pitch:.1f}, "
-           f"first lane {d}, {'step ' + str(step) if step else 'drop'} between lanes, tool in slot {cfg['slot']}.")
+           f"first lane {d}, {'rows (a /desk preset)' if step == 'rows' else 'step ' + str(step) if step else 'drop'} "
+           f"between lanes, tool in slot {cfg['slot']}.")
     m.echo(f"{TAG} §fNow set your Garden spawn HERE (so {WARP_CMD} lands here), then walk to the farm's end and "
            f"run §e\\farm end§f.")
 
@@ -1337,7 +1447,7 @@ def main(args):
     elif cmd == "solo":
         cmd_farm(rest, trade=False)
     else:
-        m.echo(f"{TAG} §fCommands: §e\\farm setup <crop> [left|right] [step N|drop]§7, §e\\farm end§7, "
+        m.echo(f"{TAG} §fCommands: §e\\farm setup <crop> [left|right] [step N|drop|rows]§7, §e\\farm end§7, "
                f"§e\\farm run <cap> [slots N] [fixed] [hours H]§7, §e\\farm solo [hours H]§7, §e\\farm status§7, "
                f"§e\\farm pests")
 

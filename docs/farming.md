@@ -34,6 +34,10 @@ It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader ke
 3. **Build a lane farm** on your plot. Either use stacked lanes, where you drop into the next lane at each end
    (`drop`, the default), or flat lanes, where you walk N blocks forward into the next lane (`step N`). The
    Elite SkyBlock guides (eliteskyblock.com/guides) have layouts with their speed, yaw and pitch.
+   Or paste a `/desk` preset (e.g. Potato) and use `rows`: lanes run along the crop rows, a lane ends where
+   the crops stop, and the step to the next column jumps the wooden beam between strips. Stand in the first
+   column at one end, face across the rows, and look down steeply (~70 deg) at the crop you stand in.
+   `\farm probe map` writes a top-down block map of the area to `farming/probe_map.txt` for checking a layout.
 4. Stand at the start of the first lane, facing the crops at your farming angle, with the tool in hand:
    `\farm setup carrot left` (or `right`, `step 3`, ...).
 5. **Set your Garden spawn on that spot**, so `/warp garden` lands there.

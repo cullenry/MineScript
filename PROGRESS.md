@@ -27,6 +27,19 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 00:00: \farm rows mode for /desk presets; visitors instant-buy fix
+- Visitors: the Bazaar instant buy stalled after "Custom Amount" (clicked without waiting for the menu to switch to the
+  sign). Now waits like bzauto's buy orders, logs each screen to farming/visitors.log, one /gfs try. Untested in game.
+- Garden: the user pasted the Potato preset on plots (Desk pastes bought via Bazaar print no "Started pasting" line;
+  pasting Super Flat over them wiped several, ~365k of potatoes). No Agronomy Sack yet.
+- `\farm probe` (lines through you) and `\farm probe map` (193x193 top-down map at crop height ->
+  farming/probe_map.txt, git-ignored). The Potato preset on Plot 1: crop columns x -45..44, rows run north-south
+  z -143..-50, a divider every 9th column (x -41, -32, ... 40: water at farmland level, top slab / planks / stairs on
+  top), plot borders at z -144 / -49 with gaps.
+- `\farm setup potato right rows`: rows mode. Lane end = no crop 0.8 and 1.8 blocks ahead (one gap is fine) or stuck;
+  step = walk to the next crop column (`next_row`), jumping (attack released) if a solid block is in between, then
+  correct an overshoot backwards. Pure helpers tested in bazaar/test_farm_rows.py (6). Untested in game.
+
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.
   Moulberry's feeds (lowestbin, auction_averages) are down (HTTP 525). Coflnet `/api/item/price/{TAG}?Rarity=&PetLevel=`
