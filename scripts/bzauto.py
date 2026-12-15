@@ -540,6 +540,13 @@ class Trader:
         s = self.wait(target)
         t = target(s)
         if t is not None and t != "page":
+            locked = next((l for l in t.lore if any(k in l.lower() for k in ("haven't analyzed", "haven't unlocked"))), None)
+            if locked:          # e.g. garden mutations: "You haven't analyzed this mutation!" -> can't open its page
+                self.ledger.get(pid).blocked_until = time.time() + 7 * 86400
+                self.ledger.save()
+                say(f"§eSkipping {name} for a week: {locked}")
+                self.leave()
+                return None
             self.click(t)
             s = self.wait(lambda s: find(s, "create_buy") is not None)
         if s:

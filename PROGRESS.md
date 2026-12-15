@@ -36,6 +36,8 @@ Each entry records the date, what changed, decisions made, and what's next.
   PLAN_MAX_HOURS=8, PLAN_MAX_POSITION=0.15. At 20m: 7 positions, 38-112 min per flip (e.g. Enchanted
   Golden Hopper, 25%/flip but ~10 h, drops out; Enchanted Pufferfish 11%/flip in ~1 h comes in).
   Next run: `\bzauto run 20m`.
+- PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
+  can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
 - Errors (17, all recovered): 14x enchanted books not found (API "Enchantment Smarty Pants 1" is "Smarty Pants I"
   in-game) -> names fixed, and any product that can't be found is now skipped for 6 h; 3x "no Cancel button" =
   the order filled between reading the list and clicking it -> now logged quietly.
