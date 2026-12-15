@@ -26,6 +26,11 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 18:30: ledger cleanup
+- The user sold the 320 Enchanted Ender Pearls and the Flawless Ruby Gemstone by hand. With the trader stopped, the pearls
+  were booked as sold at cost (realised unchanged at 24.82m). The ruby had no ledger stock. Backup of the state file
+  is in the session scratchpad. Restart: `\bzauto run 40m`.
+
 ## 2026-12-15 18:25: live check of the 18:22 run (latest code) + gem name fix
 - 18:22 run (cap 40m, compounding) is on the compactor build: 3 clean cycles, no errors, no skipped items planned.
 - BUG: the 16:16 buy order "1x Flawless Ruby Gemstone @ 2,200,000.7" shows in the order list as "î€? Flawless Ruby
