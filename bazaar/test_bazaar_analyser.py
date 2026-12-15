@@ -221,6 +221,21 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(len({p.opp.output for p in plan}), len(plan))
 
 
+class CraftSlotTest(unittest.TestCase):
+    def test_k_ingredient_craft_uses_k_plus_1_slots(self):
+        flow = 7_000_000
+        ps = products(A=(10.0, 11.0, flow, flow), B=(20.0, 21.0, flow, flow), C=(30.0, 31.0, flow, flow),
+                      OUT=(70.0, 75.0, flow, flow))
+        o = engine.Opportunity("craft", "OUT", 1, (("A", 1), ("B", 1), ("C", 1)), "order", "offer")
+        c = ctx_for(ps, crowd=1e12)
+        p = engine.size(o, c, capital_cap=1_000_000)
+        self.assertEqual(p.slots, 4)                                 # 3 buy orders + 1 sell offer
+        c.settings.slots = 3
+        self.assertEqual(planner.build_plan(c, [o], capital=1_000_000)[0], [])
+        c.settings.slots = 4
+        self.assertEqual(len(planner.build_plan(c, [o], capital=1_000_000)[0]), 1)
+
+
 class MayorTest(unittest.TestCase):
     def test_derpy_quadruples_tax(self):
         self.assertEqual(data.mayor_from_election({"mayor": {"name": "Derpy", "perks": []}}).tax_multiplier, 4.0)

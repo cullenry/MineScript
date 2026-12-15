@@ -26,6 +26,43 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 afternoon: crafting Step 1, multi-ingredient crafts (built + deployed, NOT yet tested in-game)
+- Planner slot cost was already right: engine.size charges ceil(n*q/71,680) per ingredient + the output offer, so a
+  k-ingredient craft = k+1 slots. Locked in by CraftSlotTest (3 ingredients = 4 slots; not chosen with 3 free slots).
+- bzauto now trades crafts whose ingredients ALL come from the Bazaar (the len==1 filter is gone). A craft plan is a
+  GROUP: every ingredient's ItemState has the same craft_to, plus craft_q, craft_count, craft_n (crafts still to make)
+  and craft_stop (group given up). New ledger fields default, so old trader_state.json loads.
+  - margin_for prices the WHOLE recipe: per ingredient, held part at cost + part still to buy at bid+0.1 (or the
+    price being tested), against the product's ask-0.1 after tax. decide_buy/place_buy use it for every ingredient.
+  - One unit: if any ingredient's buy is cancelled (whole-recipe margin gone at the new top, unfilled 12h, spread
+    closed, a re-place fails, a placement fails, finish mode), the group is dropped. Its other buys are cancelled in
+    the same cycle. Complete sets still get crafted if a crafted set is worth more than its ingredients at ask. When no
+    group order is open, the group ends and leftovers are listed as normal stock. Outbid but still worth it = chase it
+    (relist) while holding the other ingredients unsold.
+  - Crafting: each cycle, craft k = min over ingredients of min(ledger, inventory) // q complete sets (Quick Craft by
+    sb_id, as before). Every ingredient's used count is checked, and the product's cost = the sum of the ingredient
+    costs. Two crafts in a row that make nothing = drop the group.
+  - Sizing: multi-ingredient batches must fit in the inventory AT ONCE (every ingredient + the product, 64/stack,
+    CRAFT_SPARE_SLOTS=2 spare), so a half-claimed set can't block the rest. One-ingredient crafts keep
+    CRAFT_MAX_LOADS=3. The planner knows this too (new engine.Settings.multi_craft_units), otherwise it ranked
+    e.g. 33 Tarantula Silk (83 stacks) that the trader would cut to 10.
+  - A craft needs k+1 free order slots before it starts. \bzauto status shows craft groups.
+- Tests: CraftGroupTest in test_bzauto_sim.py (FakeBazaar now holds several products + a /craft Quick Craft menu):
+  2-ingredient end to end (iron fills alone -> held, not sold; coal fills -> 50 crafted at 500.3 -> listed -> profit),
+  coal outbid a little (chased, iron held), coal outbid far (both buys cancelled, iron sold back), finish, inventory
+  fit. 70 tests pass. The sim now writes its log to a temp dir: earlier test runs had put stray
+  "user input (mouse moved): pausing" lines into the live trader.log (14:05-14:10 today; not real pauses).
+- Planner at 22m (trader settings, 14 slots, 30 free inventory slots, ~14:20):
+  flips only = 7 flips, 20.2m used, 34.6m/day. New trader = 37.5m/day on 15.9m, 13 slots: Enchanted Copper Block flip
+  12.8m, **Tarantula Silk craft** (32 Ench Flint + 128 Tarantula Web, n=10, 2.0m, 9.7%, 0.4h) 8.7m, **Box of Whale
+  Bait craft** (Ench Raw Cod + Glistening Scale + Hydra Heart, n=2, 2.6m, 27%, 4 slots) 7.6m, Rusty Coin 4.5m,
+  Ench Pufferfish 4.1m. Also viable: Molten Powder 5.6m, Fuel Gabagool. The one-ingredient crafts are still poor
+  (<= 0.8m/day). Planner numbers are optimistic (they assume re-running up to 48x/day).
+- Assumptions to watch live: every ingredient stacks to 64 (no stack sizes in the API); Quick Craft offers the recipe
+  once a full set is in the inventory.
+- NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
+  `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
+
 ## 2026-12-15 morning run (09:32-11:15, `\bzauto run 1m`, compounding)
 - 78 cycles; realised 277.7k -> 2.02m (+1.74m in 1h42m on a 1m base). Cross-checked from raw chat claims:
   sold 9.47m - bought 8.67m + held at cost 1.22m = 2,021,441 = ledger. Top earners: Ench Brown Mushroom 333k

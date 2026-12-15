@@ -31,7 +31,11 @@
 So multi-ingredient crafts (8 of the 24 viable crafts) beat the flips. One-ingredient crafts don't.
 Recheck these numbers before building, because spreads move.
 
-## Step 1: multi-ingredient crafts that use only Bazaar ingredients (do this first)
+## Step 1: multi-ingredient crafts that use only Bazaar ingredients (BUILT 2026-12-15, awaiting live test)
+
+Done as described below. Details and the 22m planner result are in PROGRESS.md (2026-12-15 afternoon). Differences from
+the plan: the group key is `craft_to` itself (plus `craft_n` and `craft_stop`), multi-ingredient batches are capped at one
+inventory, and the planner knows about that cap too (`Settings.multi_craft_units`).
 
 1. **Planner slot cost.** A craft with k ingredients needs k buy orders plus 1 sell offer. Check that
    `engine`/`planner` charge `len(inputs) + 1` order slots (not 2). If they don't, a 6-ingredient craft looks far

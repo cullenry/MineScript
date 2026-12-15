@@ -2,6 +2,7 @@
 Catches flow bugs (wrong button, missing waits, ledger mistakes). The menu texts mirror what the real
 Hypixel GUI shows; keep them in sync with bzauto.L when the labels change. Run from bazaar/: python -m unittest -v
 """
+import math
 import os
 import queue
 import sys
@@ -57,20 +58,53 @@ import bzgui   # noqa: E402
 import bzauto  # noqa: E402
 from bz import data, trader  # noqa: E402
 
+# never write to the real trader.log / read the real game log (a live trader may be running)
+_TMP = tempfile.mkdtemp()
+bzauto.LOG_FILE = os.path.join(_TMP, "trader.log")
+bzauto.GAME_LOG = os.path.join(_TMP, "latest.log")
+
 S = bzgui.Slot
 
 
 class FakeBazaar:
-    """A tiny model of Hypixel's /bz menus with one product."""
+    """A tiny model of Hypixel's /bz menus (one product by default; add() more) and of /craft's Quick Craft."""
     NAME = "Enchanted Coal"
 
     def __init__(self, bid, ask):
-        self.bid, self.ask = bid, ask
+        self.prods = {"ENCHANTED_COAL": dict(name=self.NAME, bid=bid, ask=ask)}
+        self.cur = "ENCHANTED_COAL"   # product page last opened
+        self.recipes = {}             # output pid -> ({ingredient pid: qty}, count)
         self.screen_ = None
-        self.orders = []              # dicts: side, amount, filled, price, claimed
+        self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
         self.chat = []
         self.pending = {}
+
+    # the default product's prices (older tests set bz.bid / bz.ask)
+    bid = property(lambda self: self.prods["ENCHANTED_COAL"]["bid"],
+                   lambda self, v: self.prods["ENCHANTED_COAL"].__setitem__("bid", v))
+    ask = property(lambda self: self.prods["ENCHANTED_COAL"]["ask"],
+                   lambda self, v: self.prods["ENCHANTED_COAL"].__setitem__("ask", v))
+
+    def add(self, pid, name, bid, ask):
+        self.prods[pid] = dict(name=name, bid=bid, ask=ask)
+
+    def pid(self, name):
+        return next(p for p, d in self.prods.items() if d["name"] == name)
+
+    def held(self, pid):
+        return sum(c for n, c in self.inv if n == self.prods[pid]["name"])
+
+    def take(self, pid, qty):
+        name, left, out = self.prods[pid]["name"], qty, []
+        for n, c in self.inv:
+            if n == name and left:
+                used = min(c, left)
+                left -= used
+                c -= used
+            if c:
+                out.append((n, c))
+        self.inv = out
 
     # --- screens
     def main(self):
@@ -78,7 +112,7 @@ class FakeBazaar:
             S(45, "Search", 1, ""), S(50, "Manage Orders", 1, "")])
 
     def product(self):
-        return bzgui.Screen("container", "x", f"Coal ➜ {self.NAME}", 2, [
+        return bzgui.Screen("container", "x", f"Coal ➜ {self.prods[self.cur]['name']}", 2, [
             S(10, "Buy Instantly", 1, ""), S(11, "Sell Instantly", 1, ""),
             S(15, "Create Buy Order", 1, ""), S(16, "Create Sell Offer", 1, ""),
             S(31, "Go Back", 1, "", ["To Bazaar"]), S(32, "Manage Orders", 1, "")])
@@ -90,16 +124,24 @@ class FakeBazaar:
                     f"Price per unit: {o['price']:,.1f} coins"]
             if o["filled"] > o["claimed"]:
                 lore.append("Click to claim!")
-            slots.append(S(10 + i, f"{o['side']} {self.NAME}", 1, "", lore + ["", "By: [VIP] me"]))
+            slots.append(S(10 + i, f"{o['side']} {o.get('name', self.NAME)}", 1, "", lore + ["", "By: [VIP] me"]))
         slots.append(S(30, "Go Back", 1, "", ["To Bazaar"]))
         return bzgui.Screen("container", "x", "Co-op Bazaar Orders", 3, slots)
+
+    def craft_menu(self):
+        """'Craft Item': Quick Craft suggestions (slots 16/25/34) for whatever the inventory can make."""
+        can = [out for out, (ings, _) in self.recipes.items() if all(self.held(i) >= q for i, q in ings.items())]
+        slots = [S(23, "Barrier", 1, ""), S(26, "More Quick Craft Options", 1, "")]
+        for idx, out in zip((16, 25, 34), can):
+            slots.append(S(idx, self.prods[out]["name"], 1, out, ["Click to craft!"]))
+        return bzgui.Screen("container", "x", "Craft Item", 10, slots)
 
     # --- gui API used by bzauto
     def screen(self):
         return self.screen_
 
     def inventory(self):
-        return [S(9 + i, n, c, "ENCHANTED_COAL") for i, (n, c) in enumerate(self.inv)]
+        return [S(i, n, c, self.pid(n)) for i, (n, c) in enumerate(self.inv)]     # player slots 0-35
 
     def key_down(self, code):
         return False
@@ -122,12 +164,26 @@ class FakeBazaar:
                 S(10, "Same as Top Order", 1, ""), S(12, "Top Order +0.1", 1, ""), S(16, "Custom Price", 1, "")])
 
     def execute(self, cmd):
-        self.screen_ = self.product() if cmd.startswith("/bz ") else self.main()
+        if cmd == "/craft":
+            self.screen_ = self.craft_menu()
+        elif cmd.startswith("/bz "):
+            self.cur = self.pid(cmd[4:])
+            self.screen_ = self.product()
+        else:
+            self.screen_ = self.main()
 
     def click(self, idx, button=0, shift=False):
         s = self.screen_
-        name = next(sl.name for sl in s.slots if sl.index == idx)
-        if name == "Go Back":
+        sl = next(sl for sl in s.slots if sl.index == idx)
+        name, cur = sl.name, self.prods[self.cur]
+        if s.title == "Craft Item":
+            if sl.sb_id in self.recipes:          # one click = one craft
+                ings, cnt = self.recipes[sl.sb_id]
+                for i, q in ings.items():
+                    self.take(i, q)
+                self.inv.append((self.prods[sl.sb_id]["name"], cnt))
+                self.screen_ = self.craft_menu()
+        elif name == "Go Back":
             self.screen_ = self.main()
         elif name == "Manage Orders":
             self.screen_ = self.manage()
@@ -138,41 +194,43 @@ class FakeBazaar:
             self.pending["sign"] = "amount"
             self.screen_ = bzgui.Screen("sign", "x", "")
         elif name == "Top Order +0.1":
-            p = round(self.bid + 0.1, 1)
+            p = round(cur["bid"] + 0.1, 1)
             self.pending["price"] = p
             self.screen_ = bzgui.Screen("container", "x", "Confirm Buy Order", 6, [
                 S(13, "Buy Order", 1, "", [f"Price per unit: {p:,.1f} coins", f"Order: {self.pending['amount']}x"])])
         elif name == "Buy Order":
-            self.orders.append(dict(side="BUY", amount=self.pending["amount"], filled=0,
+            self.orders.append(dict(side="BUY", name=cur["name"], amount=self.pending["amount"], filled=0,
                                     price=self.pending["price"], claimed=0))
-            self.chat.append(f"[Bazaar] Buy Order Setup! {self.pending['amount']}x {self.NAME} for 1 coins.")
+            self.chat.append(f"[Bazaar] Buy Order Setup! {self.pending['amount']}x {cur['name']} for 1 coins.")
             self.screen_ = None
         elif name == "Create Sell Offer":
             self.screen_ = bzgui.Screen("container", "x", "At what price are you selling?", 7, [
                 S(10, "Same as Best Offer", 1, ""), S(12, "Best Offer -0.1", 1, "")])
         elif name == "Best Offer -0.1":
-            p = round(self.ask - 0.1, 1)
+            p = round(cur["ask"] - 0.1, 1)
             self.pending["price"] = p
             self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [
                 S(13, "Sell Offer", 1, "", [f"Price per unit: {p:,.1f} coins"])])
         elif name == "Sell Offer":
-            qty = sum(c for n, c in self.inv)
-            self.inv = []
-            self.orders.append(dict(side="SELL", amount=qty, filled=0, price=self.pending["price"], claimed=0))
-            self.chat.append(f"[Bazaar] Sell Offer Setup! {qty}x {self.NAME} for 1 coins.")
+            qty = self.held(self.cur)
+            self.take(self.cur, qty)
+            self.orders.append(dict(side="SELL", name=cur["name"], amount=qty, filled=0,
+                                    price=self.pending["price"], claimed=0))
+            self.chat.append(f"[Bazaar] Sell Offer Setup! {qty}x {cur['name']} for 1 coins.")
             self.screen_ = None
         elif name.startswith(("BUY ", "SELL ")):
             o = self.orders[idx - 10]
+            oname = o.get("name", self.NAME)
             new = o["filled"] - o["claimed"]
             if new > 0:
                 o["claimed"] = o["filled"]
                 if o["side"] == "BUY":
-                    self.inv.append((self.NAME, new))
-                    self.chat.append(f"[Bazaar] Claimed {new}x {self.NAME} worth {new * o['price']:,.1f} coins "
+                    self.inv.append((oname, new))
+                    self.chat.append(f"[Bazaar] Claimed {new}x {oname} worth {new * o['price']:,.1f} coins "
                                      f"bought for {o['price']} each!")
                 else:
                     self.chat.append(f"[Bazaar] Claimed {new * o['price'] * 0.9875:,.1f} coins from selling "
-                                     f"{new}x {self.NAME} at {o['price']} each!")
+                                     f"{new}x {oname} at {o['price']} each!")
                 if o["claimed"] >= o["amount"]:
                     self.orders.remove(o)
                 self.screen_ = self.manage()
@@ -187,11 +245,12 @@ class FakeBazaar:
 
 
 def make_trader(bz, tmp, dry=False):
-    prods = data.parse_bazaar({"success": True, "products": {"ENCHANTED_COAL": {
-        "sell_summary": [{"amount": 5000, "pricePerUnit": bz.bid, "orders": 2}],
-        "buy_summary": [{"amount": 5000, "pricePerUnit": bz.ask, "orders": 2}],
-        "quick_status": {"sellOrders": 2, "buyOrders": 2, "sellMovingWeek": 5_000_000, "buyMovingWeek": 5_000_000}}}})
-    names = data.NameMap({"ENCHANTED_COAL": FakeBazaar.NAME})
+    prods = data.parse_bazaar({"success": True, "products": {pid: {
+        "sell_summary": [{"amount": 5000, "pricePerUnit": d["bid"], "orders": 2}],
+        "buy_summary": [{"amount": 5000, "pricePerUnit": d["ask"], "orders": 2}],
+        "quick_status": {"sellOrders": 2, "buyOrders": 2, "sellMovingWeek": 5_000_000, "buyMovingWeek": 5_000_000}}
+        for pid, d in bz.prods.items()}})
+    names = data.NameMap({pid: d["name"] for pid, d in bz.prods.items()})
     events = FakeEQ()
     with mock.patch.object(data, "load_items", return_value=(names, {})), \
             mock.patch.object(bzauto.Trader, "refresh_market", lambda self: None):
@@ -223,6 +282,126 @@ class CraftMarginTest(unittest.TestCase):
             it.craft_to = ""
             self.assertAlmostEqual(t.margin_for("ENCHANTED_COAL", 100.0),
                                    trader.flip_margin(100.0, bz.ask - 0.1, t.tax))
+
+
+class CraftGroupTest(unittest.TestCase):
+    """A 2-ingredient craft: 2 Enchanted Coal + 1 Enchanted Iron -> 1 Tarantula Silk (made-up recipe)."""
+    PLAN = types.SimpleNamespace(opp=types.SimpleNamespace(
+        kind="craft", output="TARANTULA_SILK", count=1, inputs=(("ENCHANTED_COAL", 2), ("ENCHANTED_IRON", 1))), n=50)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        bz = self.bz = FakeBazaar(bid=100.0, ask=110.0)
+        bz.add("ENCHANTED_IRON", "Enchanted Iron", 300.0, 320.0)
+        bz.add("TARANTULA_SILK", "Tarantula Silk", 550.0, 600.0)     # 2x100.1 + 300.1 = 500.3 -> 599.9 (~18%)
+        bz.recipes["TARANTULA_SILK"] = ({"ENCHANTED_COAL": 2, "ENCHANTED_IRON": 1}, 1)
+        self.exec.side_effect = bz.execute
+        self.t = make_trader(bz, self.tmp)
+        self.t.purse = lambda: 20_000_000
+
+    def tearDown(self):
+        self.m.stop()
+
+    def order(self, side, name):
+        return next((o for o in self.bz.orders if o["side"] == side and o["name"] == name), None)
+
+    def start_craft(self):
+        t = self.t
+        t.pick_flips = lambda cap, free: [self.PLAN]
+        t.cycle()
+        flush(t, self.bz)
+        t.pick_flips = lambda cap, free: []
+        coal, iron = self.order("BUY", "Enchanted Coal"), self.order("BUY", "Enchanted Iron")
+        self.assertEqual((coal["amount"], coal["price"]), (100, 100.1))     # 50 crafts x 2
+        self.assertEqual((iron["amount"], iron["price"]), (50, 300.1))      # 50 crafts x 1
+        for pid in ("ENCHANTED_COAL", "ENCHANTED_IRON"):
+            it = t.ledger.get(pid)
+            self.assertEqual((it.craft_to, it.craft_n), ("TARANTULA_SILK", 50))
+            it.buy_started -= 60                        # (the 'order gone' check waits 20 s)
+        return coal, iron
+
+    def run_cycles(self, n):
+        for _ in range(n):
+            self.t.cycle()
+            flush(self.t, self.bz)
+
+    def test_two_ingredient_craft_end_to_end(self):
+        t, bz = self.t, self.bz
+        coal, iron = self.start_craft()
+        self.assertAlmostEqual(t.margin_for("ENCHANTED_COAL", 100.1), trader.flip_margin(500.3, 599.9, t.tax))
+
+        iron["filled"] = 50                             # only the iron filled: nothing to craft yet
+        self.run_cycles(1)
+        self.assertEqual(t.ledger.get("ENCHANTED_IRON").lot.qty, 50)
+        self.assertIsNone(self.order("SELL", "Enchanted Iron"))           # an ingredient is never sold
+        self.assertEqual(t.ledger.get("TARANTULA_SILK").lot.qty, 0)
+
+        coal["filled"] = 100                            # the set is complete: craft, then list the silk
+        self.run_cycles(1)
+        silk = t.ledger.get("TARANTULA_SILK")
+        self.assertEqual(silk.lot.qty, 50)
+        self.assertAlmostEqual(silk.lot.cost, 2 * 100.1 + 300.1)          # the whole recipe's cost
+        self.assertEqual(t.ledger.get("ENCHANTED_COAL").lot.qty, 0)
+        self.assertEqual(t.ledger.get("ENCHANTED_IRON").lot.qty, 0)
+        sell = self.order("SELL", "Tarantula Silk")
+        self.assertEqual((sell["amount"], sell["price"]), (50, 599.9))
+        self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])
+
+        sell["filled"] = 50
+        self.run_cycles(2)
+        self.assertEqual(bz.orders, [])
+        self.assertAlmostEqual(t.ledger.realised, 50 * (599.9 * 0.9875 - 500.3), places=0)
+        self.assertEqual(t.craft_groups(), [])          # the plan is over
+
+    def test_outbid_ingredient_is_chased_while_the_craft_pays(self):
+        t, bz = self.t, self.bz
+        coal, iron = self.start_craft()
+        iron["filled"] = 50
+        bz.bid = 105.0                                  # coal outbid a little: 2x105.1 + 300.1 still makes ~15%
+        t.products["ENCHANTED_COAL"].bid = 105.0
+        self.run_cycles(1)
+        self.assertEqual(self.order("BUY", "Enchanted Coal")["price"], 105.1)
+        self.assertEqual(t.ledger.get("ENCHANTED_IRON").lot.qty, 50)
+        self.assertIsNone(self.order("SELL", "Enchanted Iron"))           # held for the craft
+        self.assertFalse(t.ledger.get("ENCHANTED_COAL").craft_stop)
+
+    def test_outbid_ingredient_drops_the_whole_craft(self):
+        t, bz = self.t, self.bz
+        coal, iron = self.start_craft()
+        iron["filled"] = 20                             # 20 iron held, 30 still on order
+        bz.bid = 200.0                                  # coal outbid far: 2x200.1 + 300.1 > the silk's price
+        t.products["ENCHANTED_COAL"].bid = 200.0
+        self.run_cycles(1)
+        self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])   # BOTH buys cancelled as a unit
+        with open(bzauto.LOG_FILE, encoding="utf-8") as f:
+            self.assertIn("Dropping the Tarantula Silk craft", f.read())
+        self.assertEqual(t.craft_groups(), [])          # no order of the group open: the plan is over...
+        self.assertEqual(t.ledger.get("ENCHANTED_IRON").lot.qty, 20)
+        sell = self.order("SELL", "Enchanted Iron")     # ...and the iron it holds is sold back
+        self.assertEqual((sell["amount"], sell["price"]), (20, 319.9))
+
+    def test_finish_drops_crafts(self):
+        t, bz = self.t, self.bz
+        self.start_craft()
+        t.finish = True
+        self.run_cycles(3)
+        self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])
+        self.assertEqual(t.craft_groups(), [])
+        self.assertTrue(t.finished())
+
+    def test_batch_fits_the_inventory(self):
+        t, bz = self.t, self.bz
+        bz.inv = [("Dirt", 64)] * 30                    # 6 free slots - 2 spare = 4: 3 coal + 1 iron... + silk
+        bz.add("DIRT", "Dirt", 1.0, 2.0)
+        n = t.craft_fit([("ENCHANTED_COAL", 2), ("ENCHANTED_IRON", 1)], 1)
+        need = math.ceil(2 * n / 64) + math.ceil(n / 64) + math.ceil(n / 64)
+        self.assertLessEqual(need, 4)
+        self.assertGreater(n, 0)
+        self.assertEqual(t.craft_fit([("ENCHANTED_COAL", 160)], 1), 3 * 6 * 64 // 160)   # one ingredient: 3 loads
 
 
 class MouseTest(unittest.TestCase):

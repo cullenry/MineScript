@@ -4,7 +4,7 @@ scripts/bzauto.py drives the Bazaar GUI; this module parses what it reads (order
 keeps a ledger of what the trader itself bought, and decides what to do each cycle:
 claim, keep, relist (outbid/undercut), cancel, list for sale, or open new flips.
 
-Only order->offer flips are traded automatically (crafts would need the crafting GUI).
+Order->offer flips, and crafts whose ingredients all come from the Bazaar (bought by order, Quick Crafted, offered).
 """
 from __future__ import annotations
 
@@ -183,6 +183,10 @@ class ItemState:
     craft_to: str = ""                # this item was bought to craft into craft_to (not to resell)...
     craft_q: int = 0                  # ...craft_q of it per craft...
     craft_count: int = 1              # ...giving craft_count of craft_to
+    # Every ingredient of one craft plan has the same craft_to: together they are one craft GROUP that is bought,
+    # chased, cancelled and finished as a unit (a recipe with k ingredients = k buy orders + 1 sell offer).
+    craft_n: int = 0                  # crafts still to make in this plan (0 = unknown / old ledger)
+    craft_stop: bool = False          # the group was given up: cancel its buys, craft complete sets if that pays, sell the rest
 
 
 class Ledger:
