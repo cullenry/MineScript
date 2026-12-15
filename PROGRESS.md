@@ -72,8 +72,16 @@ Each entry records the date, what changed, decisions made, and what's next.
 - BUG found: the trader bought 8,248 Undead Essence (13:41, 3.45m) and never listed it. Claimed essence goes to the
   essence storage, not the inventory, so the listing step (needs it in the inventory) skips it silently. That ties up
   3.45m of the cap. Fix: NO_TRADE_PREFIXES=("ESSENCE_",) keeps essence out of the plan. The held essence is still
-  in the ledger: the user should sell it by hand (if the Bazaar allows it; the coins chat is booked if the trader
-  is running) or tell me to drop it from the ledger.
+  in the ledger. (Superseded at 14:30: essence can be sold, see below.)
+- 14:30 recording (user): essence CAN be sold. Create Sell Offer on an essence opens "How many are you selling?"
+  (Sell 50! / Sell half / Sell all your Essence! / Custom Amount -> sign), then the usual price screen and
+  "Confirm Sell Offer" (lore "Selling: Nx <name>"). The user had already listed the 8,248 Undead Essence by hand at 14:28
+  (455.3 each, 3.71m after tax, ~+259k vs cost 3.45m). Their 1x test showed "Too many orders!" on the confirm screen
+  (14/14 slots used). So: essence is tradeable again (NO_TRADE_PREFIXES empty). STORAGE_PREFIXES=("ESSENCE_",): claims
+  don't need inventory room, a SELL offer can be relisted with a full inventory, the listing step uses the ledger
+  amount, and place_sell types in ONLY the trader's amount (the user keeps their own ~12k essence). Both confirm screens
+  now refuse "Too many orders!" cleanly, and a sell confirm showing more than the trader's amount is refused.
+  Sim: EssenceTest (inventory full, 3,814 of the player's own essence untouched). 72 tests pass.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 

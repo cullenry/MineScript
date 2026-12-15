@@ -92,8 +92,9 @@ USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.js
 SELL_ONLY_TRACKED = True    # Create Sell Offer lists ALL of an item in your inventory. If you hold more than the
                             # trader bought, skip it rather than sell your own stock.
 VERBOSE = True              # chat line for every action (the log always has everything)
-NO_TRADE_PREFIXES = ("ESSENCE_",)   # never buy these: claimed essence goes to your essence storage, not the
-                            # inventory, so the trader can't list it again (8,248 Undead Essence stuck, 2026-12-15)
+STORAGE_PREFIXES = ("ESSENCE_",)    # claimed into a storage (essence), not the inventory: no room needed to claim,
+                            # and Create Sell Offer first asks "How many are you selling?" (Custom Amount + sign)
+NO_TRADE_PREFIXES = ()      # never buy these
 
 # Menu labels (matched case-insensitively as substrings of item names / titles; colours stripped).
 # If a label is wrong on Hypixel, fix it here from gui_record.txt.
@@ -109,6 +110,7 @@ L = {
     "best_minus": ["Best Offer -0.1", "Best Offer - 0.1", "-0.1"],
     "confirm_buy_title": ["Confirm Buy Order"],
     "confirm_sell_title": ["Confirm Sell Offer"],
+    "sell_amount_title": ["How many are you selling"],   # essence only (recorded 2026-12-15)
     "confirm_buy": ["Buy Order"],         # the item to click on the "Confirm Buy Order" screen
     "confirm_sell": ["Sell Offer"],
     "cancel_order": ["Cancel Order", "Cancel Offer", "Cancel"],
@@ -775,6 +777,8 @@ class Trader:
         s = self.wait(lambda s: title_has(s, "confirm_buy_title") and find_btn(s, "confirm_buy") is not None)
         if not s:
             return self.fail("no buy-order confirm screen", self.gui.screen())
+        if self.too_many_orders(s):
+            return self.fail(f"all order slots are in use; {name} not bought", s)
         seen = self.confirm_price(s)
         if seen is None:
             return self.fail("can't read the price on the confirm screen; skipped", s)
@@ -967,22 +971,49 @@ class Trader:
             log(f"craft: clicking Quick Craft for {oname} used none of {iname}")
         return crafted
 
-    def place_sell(self, pid, floor):
+    @staticmethod
+    def in_storage(pid):
+        """Claimed into a storage (essence) instead of the inventory."""
+        return bool(pid) and pid.startswith(STORAGE_PREFIXES)
+
+    @staticmethod
+    def too_many_orders(s):
+        return s is not None and any("too many orders" in l.lower() for sl in s.slots for l in sl.lore)
+
+    def place_sell(self, pid, floor, qty=None):
+        """Create Sell Offer at Best Offer -0.1. Inventory items: Hypixel sells every one you carry. Storage items
+        (essence, recorded 2026-12-15): it first asks 'How many are you selling?', so type in qty (ours only)."""
         name = self.names.get(pid)
         s = self.open_product(pid)
         if not s:
             return False
         s = self.click(find(s, "create_sell"))
-        s = self.wait(lambda s: find(s, "best_minus") is not None)
+        s = self.wait(lambda s: find(s, "best_minus") is not None or
+                      (title_has(s, "sell_amount_title") and find(s, "custom_amount") is not None))
+        if s is not None and find(s, "best_minus") is None:            # the quantity step
+            if not qty:
+                return self.fail(f"{name} asks how many to sell, and the trader has none on record", s)
+            self.click(find(s, "custom_amount"))
+            if not self.wait(lambda s: s is not None and s.kind == "sign"):
+                return self.fail("sell amount sign didn't open", self.gui.screen())
+            self.sleep(human(*CLICK_DELAY))
+            self.gui.fill_sign(str(int(qty)))
+            s = self.wait(lambda s: find(s, "best_minus") is not None)
         if not s:
             return self.fail(f"no 'Best Offer -0.1' button for {name}", self.gui.screen())
         s = self.click(find(s, "best_minus"))
         s = self.wait(lambda s: title_has(s, "confirm_sell_title") and find_btn(s, "confirm_sell") is not None)
         if not s:
             return self.fail("no sell-offer confirm screen", self.gui.screen())
+        if self.too_many_orders(s):
+            return self.fail(f"all order slots are in use; {name} not listed", s)
         seen = self.confirm_price(s)
         if seen is None:
             return self.fail("can't read the price on the confirm screen; skipped", s)
+        selling = next((self.T.parse_num(l.split(":", 1)[1]) for sl in s.slots for l in sl.lore
+                        if l.lower().startswith("selling:")), None)
+        if qty and selling and selling > qty:
+            return self.fail(f"the confirm screen sells {selling:,.0f} {name}, more than the trader's {qty:,}", s)
         if seen < floor:
             return self.fail(f"{name} sell price {seen:,.1f} is under our floor {floor:,.1f}; holding", s)
         if self.dry:
@@ -1033,7 +1064,8 @@ class Trader:
             full = self.free_inventory_slots() < 1
             mine = [o for o in self.T.parse_orders(s.slots)
                     if o.to_claim and self.is_ours(o) and (o.side, o.name, o.price) not in tried
-                    and not (full and o.side == "BUY")]            # bought items need room; coins don't
+                    and not (full and o.side == "BUY" and not self.in_storage(self.pid_of(o.name)))]
+                                                                   # bought items need room; coins/essence don't
             if not mine:
                 if full and not self.inv_full_said:
                     say("§eInventory full: not collecting bought items until listing makes room")
@@ -1170,7 +1202,7 @@ class Trader:
                 continue
             pid = self.pid_of(o.name)
             prod = self.products.get(pid)
-            if o.side == "SELL" and self.free_inventory_slots() < 1:
+            if o.side == "SELL" and self.free_inventory_slots() < 1 and not self.in_storage(pid):
                 d = self.T.Decision("keep", "inventory full: can't take the items back to relist")
             elif o.side == "BUY":
                 d = self.T.decide_buy(o, prod, self.tax, self.ledger, pid, self.ts,
@@ -1233,7 +1265,7 @@ class Trader:
         for pid, it in list(self.ledger.items.items()):
             if it.craft_to:
                 continue                       # an ingredient of a running craft: it gets crafted, not sold
-            have = inv.get(pid, 0)
+            have = it.lot.qty if self.in_storage(pid) else inv.get(pid, 0)   # storage: the amount is typed in
             if have <= 0 or it.lot.qty <= 0 or n_orders >= self.slots_max:
                 continue
             if SELL_ONLY_TRACKED and have > it.lot.qty:
@@ -1247,7 +1279,7 @@ class Trader:
             if prod and prod.ask and prod.ask - 0.1 < floor:
                 log(f"HOLD {pid}: best offer {prod.ask} - 0.1 < floor {floor:.1f}")
                 continue
-            if self.place_sell(pid, floor):
+            if self.place_sell(pid, floor, it.lot.qty):
                 n_orders += 1
 
         if self.finish:
@@ -1342,7 +1374,8 @@ class Trader:
         opps = [o for o in e.enumerate_opportunities(self.products, self.recipes)
                 if o.buy == "order" and o.sell == "offer" and o.output not in busy
                 and not any(i in busy for i, _ in o.inputs)
-                and not any(x.startswith(NO_TRADE_PREFIXES) for x in [o.output] + [i for i, _ in o.inputs])]
+                and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES)
+                                                   for x in [o.output] + [i for i, _ in o.inputs]))]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         plan, _ = self.planner.build_plan(ctx, opps, capital)
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)

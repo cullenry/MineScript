@@ -75,6 +75,7 @@ class FakeBazaar:
         self.cur = "ENCHANTED_COAL"   # product page last opened
         self.recipes = {}             # output pid -> ({ingredient pid: qty}, count)
         self.slow_craft = False       # /craft shows an empty menu first
+        self.storage = {}             # ESSENCE_* pid -> amount (claimed essence never enters the inventory)
         self.screen_ = None
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
@@ -129,6 +130,10 @@ class FakeBazaar:
         slots.append(S(30, "Go Back", 1, "", ["To Bazaar"]))
         return bzgui.Screen("container", "x", "Co-op Bazaar Orders", 3, slots)
 
+    def sell_price_menu(self):
+        return bzgui.Screen("container", "x", "At what price are you selling?", 7, [
+            S(10, "Same as Best Offer", 1, ""), S(12, "Best Offer -0.1", 1, "")])
+
     def craft_menu(self):
         """'Craft Item': Quick Craft suggestions (slots 16/25/34) for whatever the inventory can make."""
         can = [out for out, (ings, _) in self.recipes.items() if all(self.held(i) >= q for i, q in ings.items())]
@@ -161,6 +166,9 @@ class FakeBazaar:
 
     def fill_sign(self, text):
         kind = self.pending.pop("sign")
+        if kind == "sell_amount":
+            self.pending["sell_qty"] = int(text)
+            self.screen_ = self.sell_price_menu()
         if kind == "amount":
             self.pending["amount"] = int(text)
             self.screen_ = bzgui.Screen("container", "x", "How much do you want to pay?", 5, [
@@ -197,7 +205,7 @@ class FakeBazaar:
         elif name == "Create Buy Order":
             self.screen_ = bzgui.Screen("container", "x", "How many do you want?", 4, [
                 S(10, "Buy a stack!", 1, ""), S(16, "Custom Amount", 1, "")])
-        elif name == "Custom Amount":
+        elif name == "Custom Amount" and s.title != "How many are you selling?":
             self.pending["sign"] = "amount"
             self.screen_ = bzgui.Screen("sign", "x", "")
         elif name == "Top Order +0.1":
@@ -210,17 +218,27 @@ class FakeBazaar:
                                     price=self.pending["price"], claimed=0))
             self.chat.append(f"[Bazaar] Buy Order Setup! {self.pending['amount']}x {cur['name']} for 1 coins.")
             self.screen_ = None
+        elif name == "Create Sell Offer" and self.cur.startswith("ESSENCE_"):   # recorded 2026-12-15
+            self.screen_ = bzgui.Screen("container", "x", "How many are you selling?", 11, [
+                S(10, "Sell 50!", 50, ""), S(14, "Sell all your Essence!", 1, ""),
+                S(16, "Custom Amount", 1, "", ["Sell Offer Quantity"]), S(30, "Go Back", 1, "", ["To " + cur["name"]])])
+        elif name == "Custom Amount" and s.title == "How many are you selling?":
+            self.pending["sign"] = "sell_amount"
+            self.screen_ = bzgui.Screen("sign", "x", "")
         elif name == "Create Sell Offer":
-            self.screen_ = bzgui.Screen("container", "x", "At what price are you selling?", 7, [
-                S(10, "Same as Best Offer", 1, ""), S(12, "Best Offer -0.1", 1, "")])
+            self.screen_ = self.sell_price_menu()
         elif name == "Best Offer -0.1":
             p = round(cur["ask"] - 0.1, 1)
             self.pending["price"] = p
             self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [
                 S(13, "Sell Offer", 1, "", [f"Price per unit: {p:,.1f} coins"])])
         elif name == "Sell Offer":
-            qty = self.held(self.cur)
-            self.take(self.cur, qty)
+            if self.cur.startswith("ESSENCE_"):
+                qty = self.pending.pop("sell_qty")
+                self.storage[self.cur] -= qty
+            else:
+                qty = self.held(self.cur)
+                self.take(self.cur, qty)
             self.orders.append(dict(side="SELL", name=cur["name"], amount=qty, filled=0,
                                     price=self.pending["price"], claimed=0))
             self.chat.append(f"[Bazaar] Sell Offer Setup! {qty}x {cur['name']} for 1 coins.")
@@ -232,7 +250,10 @@ class FakeBazaar:
             if new > 0:
                 o["claimed"] = o["filled"]
                 if o["side"] == "BUY":
-                    self.inv.append((oname, new))
+                    if self.pid(oname).startswith("ESSENCE_"):
+                        self.storage[self.pid(oname)] = self.storage.get(self.pid(oname), 0) + new
+                    else:
+                        self.inv.append((oname, new))
                     self.chat.append(f"[Bazaar] Claimed {new}x {oname} worth {new * o['price']:,.1f} coins "
                                      f"bought for {o['price']} each!")
                 else:
@@ -418,6 +439,33 @@ class CraftGroupTest(unittest.TestCase):
         self.assertLessEqual(need, 4)
         self.assertGreater(n, 0)
         self.assertEqual(t.craft_fit([("ENCHANTED_COAL", 160)], 1), 3 * 6 * 64 // 160)   # one ingredient: 3 loads
+
+
+class EssenceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+
+    def tearDown(self):
+        self.m.stop()
+
+    def test_essence_is_claimed_into_storage_and_sold_by_amount(self):
+        bz = FakeBazaar(bid=100.0, ask=110.0)
+        bz.add("ESSENCE_UNDEAD", "Undead Essence", 418.0, 455.3)
+        bz.storage["ESSENCE_UNDEAD"] = 3814                   # the player's own essence
+        bz.inv = [("Enchanted Coal", 64)] * 36                # inventory full: essence still gets claimed
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.pick_flips = lambda cap, free: []
+        self.assertTrue(t.place_buy("ESSENCE_UNDEAD", 8248, 418.1))
+        bz.orders[0]["filled"] = 8248
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual(t.ledger.get("ESSENCE_UNDEAD").lot.qty, 8248)
+        sell = next(o for o in bz.orders if o["side"] == "SELL")
+        self.assertEqual((sell["amount"], sell["price"]), (8248, 455.2))   # only ours, typed in
+        self.assertEqual(bz.storage["ESSENCE_UNDEAD"], 3814)                # the player's own stays
 
 
 class MouseTest(unittest.TestCase):
