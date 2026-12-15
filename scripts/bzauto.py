@@ -92,6 +92,8 @@ USE_BZ_COMMAND = None       # None = use the Booster Cookie flag from unlocks.js
 SELL_ONLY_TRACKED = True    # Create Sell Offer lists ALL of an item in your inventory. If you hold more than the
                             # trader bought, skip it rather than sell your own stock.
 VERBOSE = True              # chat line for every action (the log always has everything)
+NO_TRADE_PREFIXES = ("ESSENCE_",)   # never buy these: claimed essence goes to your essence storage, not the
+                            # inventory, so the trader can't list it again (8,248 Undead Essence stuck, 2026-12-15)
 
 # Menu labels (matched case-insensitively as substrings of item names / titles; colours stripped).
 # If a label is wrong on Hypixel, fix it here from gui_record.txt.
@@ -1339,7 +1341,8 @@ class Trader:
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
         opps = [o for o in e.enumerate_opportunities(self.products, self.recipes)
                 if o.buy == "order" and o.sell == "offer" and o.output not in busy
-                and not any(i in busy for i, _ in o.inputs)]
+                and not any(i in busy for i, _ in o.inputs)
+                and not any(x.startswith(NO_TRADE_PREFIXES) for x in [o.output] + [i for i, _ in o.inputs])]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         plan, _ = self.planner.build_plan(ctx, opps, capital)
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)

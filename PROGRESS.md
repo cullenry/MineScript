@@ -66,6 +66,14 @@ Each entry records the date, what changed, decisions made, and what's next.
   2,560 Ench Ender Pearl order couldn't be claimed. Fix: craft() waits for the contents (our suggestion or a
   "Quick Crafting" slot), then 1.5 s more for a late suggestion; on failure it just closes (Go Back there leads to
   the SkyBlock Menu). Sim test: test_craft_menu_that_loads_late (fails on the old code). 71 tests pass.
+- 14:19 dry pass OK (no errors; 5 outbid relists walked to confirm and backed out; it would craft 4 Absolute Ender
+  Pearl). Profit check 14:20: realised 11.79m since the first live run (2026-12-14 23:04); 8.06m held at cost, worth
+  ~9.10m at best offers after tax (+1.04m unrealised).
+- BUG found: the trader bought 8,248 Undead Essence (13:41, 3.45m) and never listed it. Claimed essence goes to the
+  essence storage, not the inventory, so the listing step (needs it in the inventory) skips it silently. That ties up
+  3.45m of the cap. Fix: NO_TRADE_PREFIXES=("ESSENCE_",) keeps essence out of the plan. The held essence is still
+  in the ledger: the user should sell it by hand (if the Bazaar allows it; the coins chat is booked if the trader
+  is running) or tell me to drop it from the ledger.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 
