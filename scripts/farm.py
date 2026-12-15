@@ -13,6 +13,7 @@ Usage (in-game chat):
   \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
   \\farm solo [hours H]          farm only, no trading
   \\farm status                  the saved farm and the totals of the last run
+  \\farm probe                   map the blocks around you to farm.log (to plan a farm's lanes)
   \\farm pests                   what it sees: pest count, flight, nearby armour stands (to check pest detection)
 Stop: press END (or \\killjob <id>). Pressing any key or moving the mouse pauses it; it carries on
 (from the farm start) once you leave the game alone for a few seconds.
@@ -1152,6 +1153,28 @@ def cmd_pests():
            f"All of them are listed in farming/farm.log.")
 
 
+def cmd_probe(n=24):
+    """Map the blocks around you to farm.log: along where you face (ahead/behind) and to both sides,
+    floor (y-1), feet (y) and head (y+1). For checking a farm's layout (beams, water, walls) from here."""
+    x, y, z = (math.floor(v) for v in m.player().position)
+    yaw = m.player().yaw % 360
+    fx, fz = [(0, 1), (-1, 0), (0, -1), (1, 0)][int(((yaw + 45) % 360) // 90)]   # facing, snapped to an axis
+    rx, rz = -fz, fx                                                           # to the right... of facing
+    def short(b):
+        b = (b or "?").replace("minecraft:", "")
+        return b.split("[")[0] + ("" if "age=" not in b else "(" + b.split("age=")[1].split(",")[0].split("]")[0] + ")")
+    def line(dx, dz, label):
+        log(f"PROBE {label} (dx={dx}, dz={dz}) from {x},{y},{z}")
+        for d in range(-n, n + 1):
+            bx, bz = x + dx * d, z + dz * d
+            cells = [short(m.getblock(bx, y + dy, bz)) for dy in (-2, -1, 0, 1)]
+            log(f"PROBE {label} {d:+3d}: y-2 {cells[0]:<16} y-1 {cells[1]:<18} y {cells[2]:<18} y+1 {cells[3]}")
+    log(f"PROBE start: yaw {yaw:.0f}, facing dx={fx} dz={fz}, standing on {short(m.getblock(x, y - 1, z))}")
+    line(fx, fz, "ahead")
+    line(rx, rz, "right")
+    m.echo(f"{TAG} §7mapped {2 * n + 1} blocks ahead/behind and to each side -> farming/farm.log")
+
+
 def cmd_status():
     cfg = load_config()
     if not cfg:
@@ -1240,6 +1263,8 @@ def main(args):
         cmd_end()
     elif cmd == "status":
         cmd_status()
+    elif cmd == "probe":
+        cmd_probe()
     elif cmd == "pests":
         cmd_pests()
     elif cmd == "run":
