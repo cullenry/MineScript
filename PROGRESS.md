@@ -38,6 +38,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Anti-detection counters (cheap ones only, see docs/human-like-input.md): log-normal `human()` waits instead of
+  uniform (clicks median 0.53 s, 95% 0.94 s; cycles median 85 s, 50-151 s), 3% click hesitations, 35% overshoot +
+  correction on turns > 20 deg, hotbar-slot change in the watchdog, short breaks (every 60-120 min, 3-10 min).
 - WATCHDOG added to bzauto: stops at once (no closing menus) and beeps for 60 s (END silences) on: a jump > 2.5
   blocks between checks (teleport), > 4 blocks from the start spot, the camera > 15 deg off where the trader left it,
   a menu opening while it waits, a private message ("From ..."), a staff rank tag in chat, Hypixel's AFK notice, or

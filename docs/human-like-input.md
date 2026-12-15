@@ -27,6 +27,16 @@ Collected 2026-12-15 from a note the user shared (about a macroer named "Crin") 
    alert, and wait for the user instead of carrying on blindly. `\bzauto` already closes unexpected menus; this
    would be the next step.
 
+## What detection looks at (second note, 2026-12-15) and what we do about it
+
+| Signal | Counter in `\bzauto` |
+|---|---|
+| Uniform random delays (e.g. strictly 100-150 ms) instead of a human bell/skew | `human(lo, hi)`: log-normal waits, median in the lower part of the range, a long tail; 3 % of clicks get a 1-4 s hesitation |
+| Locked yaw/pitch for hours; snapping; no overshoot | anti-AFK glances; curved turns; 35 % of turns over 20 deg overshoot 3-8 % and correct |
+| Same thing for 14 h with no breaks | short breaks: every 60-120 min, 3-10 min (orders keep filling) |
+| Macro checks: camera/hotbar nudges, teleports, surprise GUIs, chat | WATCHDOG (incl. held-hotbar-slot change) stops + alarm |
+| Not done (no profit-free counter / not relevant to standing at the Bazaar): pathing variance, obstacle checks, packet timing, economic-flow analysis | |
+
 ## ABCurves (github.com/optima-manent/ABCurves): checked 2026-12-15, decided against for now
 
 A learned human-mouse-motion generator (ProDMP planner + GRU "texture" renderer, MIT, Python 3.11+, numpy/scipy/

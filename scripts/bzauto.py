@@ -62,6 +62,8 @@ PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + rel
 PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
 PLAN_MAX_POSITION = 0.15    # at most this share of the cap in one item (spread over more items)
 ANTI_AFK = True
+BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
+BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
 # Watchdog: things the trader never does itself. If one happens, someone else did it (a staff check, a server move, or
 # you taking over): stop everything at once, leave the screen as it is, and sound an alarm on the PC.
 WATCHDOG = True
@@ -100,6 +102,13 @@ L = {
 # ----------------------------------------------------------------------------
 
 sys.path.insert(0, WORKSPACE)
+
+
+def human(lo, hi):
+    """A human-shaped wait: right-skewed (log-normal) like real reaction times, centred in the lower part of lo..hi,
+    with an occasional longer one. Uniform random waits are a known bot tell."""
+    med = lo + (hi - lo) * 0.4
+    return max(lo * 0.8, min(med * math.exp(random.gauss(0.0, 0.35)), hi * 2.5))
 
 
 class Stop(Exception):
@@ -200,6 +209,8 @@ class Trader:
         self.cancelled = set()
         self.me = m.player_name() if hasattr(m, "player_name") else ""
         self.anchor = self.last_pos = self.expect_rot = None
+        self.hotbar = None
+        self.last_hotbar = 0.0
         self.last_watch = 0.0
         self.idling = False
         self.watch()                       # remember where we stand and look
@@ -267,6 +278,16 @@ class Trader:
         away = math.dist(pos, self.anchor)
         if away > WATCH_DRIFT:
             raise Interrupt(f"moved {away:.1f} blocks from where it started")
+        if time.time() - self.last_hotbar > 2.0:            # the held slot: the trader never changes it
+            self.last_hotbar = time.time()
+            try:
+                sel = next((it.slot for it in m.player_inventory() if getattr(it, "selected", False)), None)
+            except Exception:
+                sel = self.hotbar
+            if sel is not None and self.hotbar is not None and sel != self.hotbar:
+                raise Interrupt(f"held hotbar slot changed {self.hotbar} -> {sel}")
+            if sel is not None:
+                self.hotbar = sel
         dyaw = abs((rot[0] - self.expect_rot[0] + 180) % 360 - 180)
         dpitch = abs(rot[1] - self.expect_rot[1])
         if max(dyaw, dpitch) > WATCH_LOOK:
@@ -350,7 +371,9 @@ class Trader:
         the next menu). nav=False (claiming): wait for any change in the contents."""
         if slot is None:
             raise RuntimeError("button not found on " + repr(getattr(self.gui.screen(), "title", None)))
-        self.sleep(random.uniform(*CLICK_DELAY))
+        self.sleep(human(*CLICK_DELAY))
+        if random.random() < 0.03:                 # now and then a person hesitates
+            self.sleep(human(1.2, 4.0))
 
         def shows(x):
             return x is not None and any(sl.index == slot.index and sl.name == slot.name for sl in x.slots)
@@ -450,14 +473,21 @@ class Trader:
         pitch1 = -math.degrees(math.atan2(dy, math.hypot(dx, dz)))
         self.turn_to(yaw1, pitch1)
 
-    def turn_to(self, yaw1, pitch1):
-        """The smooth curved turn itself (see smooth_look)."""
+    def turn_to(self, yaw1, pitch1, correcting=False):
+        """The smooth curved turn itself (see smooth_look). Bigger turns sometimes overshoot a little and correct,
+        like a hand does."""
         self.watch()                                           # was the camera moved before we turn it?
         yaw0, pitch0 = m.player_orientation()
         dyaw = (yaw1 - yaw0 + 180) % 360 - 180
         dpitch = pitch1 - pitch0
         dist = math.hypot(dyaw, dpitch)
         if dist < 1.5:
+            return
+        if not correcting and dist > 20 and random.random() < 0.35:
+            k = 1 + random.uniform(0.03, 0.08)
+            self.turn_to(yaw0 + dyaw * k, max(-90.0, min(90.0, pitch0 + dpitch * k)), correcting=True)
+            self.sleep(human(0.06, 0.18))
+            self.turn_to(yaw1, pitch1, correcting=True)
             return
         dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12)
         nx, ny = -dpitch / dist, dyaw / dist                  # unit vector perpendicular to the straight path
@@ -481,16 +511,16 @@ class Trader:
         self.expect_rot = tuple(m.player_orientation())
         self.pump()
 
-    def idle(self, secs):
+    def idle(self, secs, wakeable=True):
         """Wait between cycles without looking AFK: every 15-35 s glance a few degrees away along the same smooth
         curve, rest, then drift back near where it was; sometimes tap sneak. The player never walks."""
         end = time.time() + secs
         while True:
             left = end - time.time()
-            if self.wake:                            # react to a fill within a few seconds, like a person would
+            if self.wake and wakeable:               # react to a fill within a few seconds, like a person would
                 self.wake = False
                 say("§7An order filled; checking now.", VERBOSE)
-                self.sleep(random.uniform(3, 8))
+                self.sleep(human(3, 8))
                 return
             if left <= 0:
                 return
@@ -509,11 +539,11 @@ class Trader:
             yaw, pitch = m.player_orientation()
             self.turn_to(yaw + random.choice((-1, 1)) * random.uniform(4, 14),
                          max(-60.0, min(60.0, pitch + random.uniform(-6, 6))))
-            self.sleep(random.uniform(0.8, 2.5))
+            self.sleep(human(0.8, 2.5))
             self.turn_to(yaw + random.uniform(-1.5, 1.5), pitch + random.uniform(-1.0, 1.0))
             if random.random() < 0.3:
                 m.player_press_sneak(True)
-                self.sleep(random.uniform(0.15, 0.4))
+                self.sleep(human(0.15, 0.4))
                 m.player_press_sneak(False)
 
     BAZAAR_TITLES = ("bazaar", "how many do you want", "how much do you want", "confirm buy order",
@@ -558,22 +588,22 @@ class Trader:
                     d = math.hypot(bx - px, bz - pz) or 1.0
                     ox, oz = -(bz - pz) / d * side, (bx - px) / d * side     # sideways, across the line of sight
                     self.smooth_look(bx + ox + random.uniform(-0.1, 0.1), by + h, bz + oz + random.uniform(-0.1, 0.1))
-                    self.sleep(random.uniform(0.1, 0.25))
+                    self.sleep(human(0.1, 0.25))
                 tgt = m.player_get_targeted_entity(4)
                 log(f"NPC attempt {attempt + 1}: body {body.name if body else None!r}, "
                     f"looking at {bzgui.clean(tgt.name) + ' ' + tgt.type if tgt else 'nothing'}")
                 if body is not None and tgt is not None and tgt.name != body.name and "player" in tgt.type:
                     log("someone is in the way; waiting for them to move")
-                    self.sleep(random.uniform(1.5, 3.0))
+                    self.sleep(human(1.5, 3.0))
                     continue
                 m.player_press_use(True)
-                self.sleep(random.uniform(0.06, 0.12))
+                self.sleep(human(0.06, 0.12))
                 m.player_press_use(False)
             s = self.wait(lambda x: x is not None, 4)
             if s is not None and not self.is_bazaar_screen(s):
                 log(f"misclick opened {s.title!r}; closing and trying again")
                 self.close()
-                self.sleep(random.uniform(0.6, 1.2))
+                self.sleep(human(0.6, 1.2))
                 continue
             s = self.wait(self.is_home, 3) if s is not None else None
             if s:
@@ -611,7 +641,7 @@ class Trader:
             self.click(find(s, "search"))
             if not self.wait(lambda s: s is not None and s.kind == "sign"):
                 return self.fail("search sign didn't open", self.gui.screen())
-            self.sleep(random.uniform(*CLICK_DELAY))
+            self.sleep(human(*CLICK_DELAY))
             self.gui.fill_sign(name[:15])          # sign lines hold ~15 characters
         s = self.wait(target)
         t = target(s)
@@ -653,7 +683,7 @@ class Trader:
         self.click(btn)
         if not self.wait(lambda s: s is not None and s.kind == "sign"):
             return self.fail("amount sign didn't open", self.gui.screen())
-        self.sleep(random.uniform(*CLICK_DELAY))
+        self.sleep(human(*CLICK_DELAY))
         self.gui.fill_sign(str(int(qty)))
         s = self.wait(lambda s: find(s, "top_plus") is not None)
         if not s:
@@ -763,7 +793,7 @@ class Trader:
                 claimed = True
             except RuntimeError as e:          # the list moved under us: read it again
                 log(f"claim: {e}; re-reading the list")
-            self.sleep(random.uniform(0.6, 0.9))
+            self.sleep(human(0.6, 0.9))
             s2 = self.gui.screen()
             if s2 is None or not title_has(s2, "orders_title") and not self.T.parse_orders(s2.slots or []):
                 # clicked into the order's own menu instead of claiming: go back to the list
@@ -1052,6 +1082,7 @@ def _trade(gui, cap, dry, finish=False, compound=True):
             f"{'/bz' if t.use_cmd else 'NPC'} | END stops")
         n = 0
         interrupted = None
+        next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
         try:
             while True:
                 n += 1
@@ -1071,7 +1102,13 @@ def _trade(gui, cap, dry, finish=False, compound=True):
                 if t.finish and t.finished():
                     say(f"§aAll sold. Realised profit: §f{fmt.fmt(t.ledger.realised)}§a coins. Stopping.")
                     break
-                t.idle(CYCLE_SECONDS * random.uniform(0.7, 1.3))   # never the same cycle length twice
+                if next_break and time.time() > next_break and not t.finish:
+                    mins = random.uniform(*BREAK_LENGTH_MIN)
+                    say(f"§7Short break, ~{mins:.0f} min (orders keep filling).")
+                    t.idle(mins * 60, wakeable=False)
+                    next_break = time.time() + random.uniform(*BREAK_EVERY_MIN) * 60
+                    continue
+                t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
         except Interrupt as e:
             interrupted = e.reason
         except Stop:
