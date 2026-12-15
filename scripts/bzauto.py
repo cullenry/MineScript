@@ -890,6 +890,14 @@ class Trader:
             n -= 1
         return n
 
+    def craft_failed(self, what):
+        """Log the crafting menu and just close it ('Go Back' there leads to the SkyBlock Menu, not the Bazaar)."""
+        s = self.gui.screen()
+        log(f"FAILED {what}\n{describe(s)}")
+        say(f"§c{what} §7(details in trader.log)")
+        self.close()
+        return 0
+
     def craft(self, out):
         """Turn complete ingredient sets we hold into `out` with Hypixel's Quick Craft (/craft), one craft per
         click, and move the cost from the ingredient lots to the product's. Returns crafts made."""
@@ -909,20 +917,28 @@ class Trader:
             return 0
         self.close()
         m.execute("/craft")
-        s = self.wait(lambda s: s is not None and s.kind == "container" and "craft item" in s.title.lower())
-        if not s:
-            return self.fail("the crafting menu (/craft) didn't open", self.gui.screen()) or 0
 
         def suggestion(s):
             return next((sl for sl in s.slots if sl.sb_id == out), None) if s is not None else None
 
+        def loaded(s):
+            """'Craft Item' with its contents in: Hypixel shows the title first and fills the slots a moment later
+            (2026-12-15: two 'not offered' failures while the suggestion was about to appear)."""
+            return s is not None and s.kind == "container" and "craft item" in s.title.lower() and \
+                (suggestion(s) is not None or any("quick craft" in sl.name.lower() for sl in s.slots))
+
+        s = self.wait(loaded)
+        if s is not None and suggestion(s) is None:
+            s = self.wait(lambda x: suggestion(x) is not None, 1.5) or self.gui.screen()   # late slots
+        if not loaded(s):
+            return self.craft_failed("the crafting menu (/craft) didn't open or load")
         if suggestion(s) is None:             # not among the 3 Quick Craft suggestions: open the full list
             more = s.find("More Quick Craft")
             if more:
                 s = self.click(more)
-                s = self.wait(lambda x: suggestion(x) is not None, 3)
+                s = self.wait(lambda x: suggestion(x) is not None, 4)
         if suggestion(s) is None:
-            return self.fail(f"Quick Craft doesn't offer {oname}", self.gui.screen()) or 0
+            return self.craft_failed(f"Quick Craft doesn't offer {oname}")
         for _ in range(k):
             sl = suggestion(self.gui.screen())
             if sl is None:

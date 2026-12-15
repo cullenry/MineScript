@@ -74,6 +74,7 @@ class FakeBazaar:
         self.prods = {"ENCHANTED_COAL": dict(name=self.NAME, bid=bid, ask=ask)}
         self.cur = "ENCHANTED_COAL"   # product page last opened
         self.recipes = {}             # output pid -> ({ingredient pid: qty}, count)
+        self.slow_craft = False       # /craft shows an empty menu first
         self.screen_ = None
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
@@ -151,6 +152,8 @@ class FakeBazaar:
 
     def wait_for(self, pred, timeout=5.0, poll=0.1):
         s = self.screen_
+        if not pred(s) and self.pending.pop("loading", False):     # the next poll sees the filled-in menu
+            s = self.screen_ = self.craft_menu()
         return s if pred(s) else None
 
     def wait_change(self, before, timeout=5.0):
@@ -165,7 +168,11 @@ class FakeBazaar:
 
     def execute(self, cmd):
         if cmd == "/craft":
-            self.screen_ = self.craft_menu()
+            if self.slow_craft:      # like Hypixel: the title first, the slots a moment later
+                self.screen_ = bzgui.Screen("container", "x", "Craft Item", 10, [S(23, "Recipe Required", 1, "")])
+                self.pending["loading"] = True
+            else:
+                self.screen_ = self.craft_menu()
         elif cmd.startswith("/bz "):
             self.cur = self.pid(cmd[4:])
             self.screen_ = self.product()
@@ -356,6 +363,15 @@ class CraftGroupTest(unittest.TestCase):
         self.assertEqual(bz.orders, [])
         self.assertAlmostEqual(t.ledger.realised, 50 * (599.9 * 0.9875 - 500.3), places=0)
         self.assertEqual(t.craft_groups(), [])          # the plan is over
+
+    def test_craft_menu_that_loads_late(self):
+        t, bz = self.t, self.bz
+        bz.slow_craft = True
+        coal, iron = self.start_craft()
+        iron["filled"], coal["filled"] = 50, 100
+        self.run_cycles(1)
+        self.assertEqual(t.ledger.get("TARANTULA_SILK").lot.qty, 50)
+        self.assertEqual(self.order("SELL", "Tarantula Silk")["amount"], 50)
 
     def test_outbid_ingredient_is_chased_while_the_craft_pays(self):
         t, bz = self.t, self.bz

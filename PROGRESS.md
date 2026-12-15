@@ -60,6 +60,12 @@ Each entry records the date, what changed, decisions made, and what's next.
   (<= 0.8m/day). Planner numbers are optimistic (they assume re-running up to 48x/day).
 - Assumptions to watch live: every ingredient stacks to 64 (no stack sizes in the API); Quick Craft offers the recipe
   once a full set is in the inventory.
+- 14:15-14:16 LIVE (old code): "Quick Craft doesn't offer Absolute Ender Pearl" twice, but the dump showed the suggestion
+  (slot 16, Craftable: 4x). Race: "Craft Item" opens with its title first and fills the slots a moment later (the
+  second dump was still empty; the menu is 54 slots, not 45). Because nothing was crafted, the inventory stayed full and the
+  2,560 Ench Ender Pearl order couldn't be claimed. Fix: craft() waits for the contents (our suggestion or a
+  "Quick Crafting" slot), then 1.5 s more for a late suggestion; on failure it just closes (Go Back there leads to
+  the SkyBlock Menu). Sim test: test_craft_menu_that_loads_late (fails on the old code). 71 tests pass.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 
