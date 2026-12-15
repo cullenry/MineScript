@@ -72,6 +72,12 @@ PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + s
 PLAN_MAX_POSITION = 0.30    # at most this share of the cap in one item; within that, size follows sell volume:
 PLAN_MAX_SELL_HOURS = 1.5   # each batch must be sellable within this long of the item's buyer flow (busy items get
                             # bigger batches, thin ones smaller)
+# Manipulation guards (2026-12-15). Rivals post tiny "bait" orders a tick above our buy / below our sell so we
+# cancel, chase and pay up (or sell down); prices also get pumped for a few hours.
+BAIT_COINS = 50_000         # a price level only counts as real competition once the orders at or ahead of it hold
+BAIT_FRAC = 0.10            # this many coins AND this share of our amount; smaller ones are ignored (they fill & vanish)
+BAIT_SLIP = 0.005           # the confirm screen may beat the bait-free price by at most this (else a bait is on top: wait)
+SPIKE_Z = 2.0               # a live best offer this many std-devs over its 7-day mean is a spike: value it at the median
 ANTI_AFK = True
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -253,6 +259,7 @@ class Trader:
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
         self.craft_fails = {}              # craft output -> Quick Craft attempts in a row that made nothing
         self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
+        self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
 
     # ---------------- events / pacing
     def pump(self):
@@ -789,6 +796,9 @@ class Trader:
             return self.fail("can't read the price on the confirm screen; skipped", s)
         if not self.T.price_ok(seen, expect, self.ts):
             return self.fail(f"buy price {seen:,.1f} is off the expected {expect:,.1f}; skipped {name}", s)
+        if seen > expect + max(expect * BAIT_SLIP, 0.15):
+            return self.fail(f"{name}: 'Top Order +0.1' gives {seen:,.1f} but real buyers are at {expect - 0.1:,.1f} "
+                             f"(a small order on top?); waiting", s)
         if self.margin_for(pid, seen) < self.ts.min_margin:
             return self.fail(f"{name} margin gone at {seen:,.1f}; skipped", s)
         if self.cap and self.committed(self.last_orders, self.cancelled) + qty * seen > self.cap * 1.001:
@@ -812,15 +822,44 @@ class Trader:
         (every ingredient: what's held at its cost, what's still to buy at the current top bid +0.1)."""
         it = self.ledger.items.get(pid)
         if it and it.craft_to:
-            out = self.products.get(it.craft_to)
+            sell = self.sell_value(it.craft_to)
             per_craft = self.craft_cost(it.craft_to, {pid: buy_price})
-            if not out or not out.ask or per_craft is None:
+            if sell is None or per_craft is None:
                 return -1.0
-            return self.T.flip_margin(per_craft / max(1, it.craft_count), out.ask - 0.1, self.tax)
+            return self.T.flip_margin(per_craft / max(1, it.craft_count), sell, self.tax)
+        sell = self.sell_value(pid)
+        return -1.0 if sell is None else self.T.flip_margin(buy_price, sell, self.tax)
+
+    # ---------------- manipulation guards
+    def real_top(self, pid, side, qty=1):
+        """Best price that real competition sits at: skip tiny levels (bait) until BAIT_COINS and BAIT_FRAC of
+        our amount are reached. side 'bid' (buy orders) or 'ask' (sell offers). None without data."""
         prod = self.products.get(pid)
-        if not prod or not prod.ask:
-            return -1.0
-        return self.T.flip_margin(buy_price, prod.ask - 0.1, self.tax)
+        if not prod:
+            return None
+        raw = prod.bid if side == "bid" else prod.ask
+        levels = getattr(prod, "bids" if side == "bid" else "asks", None) or []
+        if not raw or not levels:
+            return raw
+        from bz.book import true_top
+        return true_top(levels, max(BAIT_FRAC * qty, BAIT_COINS / raw))
+
+    def sell_value(self, pid, qty=1):
+        """Price we count on selling pid at: bait-free best offer -0.1, and during a spike (live price over
+        SPIKE_Z std-devs above its 7-day mean) no more than the 7-day median. None if there's no market."""
+        ask = self.real_top(pid, "ask", qty)
+        if not ask:
+            return None
+        v = ask - 0.1
+        tr = self.trends.get(pid)
+        if tr is not None and tr.z_live("ask", ask) > SPIKE_Z:
+            v = min(v, tr.ask.median - 0.1)
+        return v
+
+    def buy_price(self, pid, qty=1):
+        """Where our buy order should go: bait-free top buy order +0.1."""
+        top = self.real_top(pid, "bid", qty)
+        return top + 0.1 if top else None
 
     # ---------------- craft groups (all ingredients of one craft plan share craft_to)
     def craft_members(self, out):
@@ -849,7 +888,7 @@ class Trader:
             price = (prices or {}).get(pid)
             prod = self.products.get(pid)
             if price is None and prod and prod.bid:
-                price = prod.bid + 0.1
+                price = self.buy_price(pid, max(1, it.craft_n) * it.craft_q)
             need = max(it.craft_n, 1) * it.craft_q
             held = min(it.lot.qty, need)
             if held < need and price is None:
@@ -1024,6 +1063,10 @@ class Trader:
             return self.fail(f"the confirm screen sells {selling:,.0f} {name}, more than the trader's {qty:,}", s)
         if seen < floor:
             return self.fail(f"{name} sell price {seen:,.1f} is under our floor {floor:,.1f}; holding", s)
+        real = self.real_top(pid, "ask", qty or 1)
+        if real and seen < real - 0.1 - max(real * BAIT_SLIP, 0.15):
+            return self.fail(f"{name}: 'Best Offer -0.1' gives {seen:,.1f} but real sellers are at {real:,.1f} "
+                             f"(a small offer underneath?); holding", s)
         if self.dry:
             say(f"§7DRY: would list §f{name} §7@ {seen:,.1f}")
             self.leave()
@@ -1249,9 +1292,11 @@ class Trader:
                 d = self.T.Decision("keep", "inventory full: can't take the items back to relist")
             elif o.side == "BUY":
                 d = self.T.decide_buy(o, prod, self.tax, self.ledger, pid, self.ts,
-                                      margin=lambda b, pid=pid: self.margin_for(pid, b))
+                                      margin=lambda b, pid=pid: self.margin_for(pid, b),
+                                      top=self.real_top(pid, "bid", o.remaining or o.amount))
             else:
-                d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts)
+                d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts,
+                                       best=self.real_top(pid, "ask", o.remaining or o.amount))
             if self.finish and o.side == "BUY":
                 d = self.T.Decision("cancel", "finishing: no more buying")
             if d.action == "relist" and prod and (
@@ -1324,9 +1369,9 @@ class Trader:
                     self.warned.add(pid)
                 continue
             floor = self.T.sell_floor(it.lot, self.tax, self.ts)
-            prod = self.products.get(pid)
-            if prod and prod.ask and prod.ask - 0.1 < floor:
-                log(f"HOLD {pid}: best offer {prod.ask} - 0.1 < floor {floor:.1f}")
+            real = self.real_top(pid, "ask", it.lot.qty)
+            if real and real - 0.1 < floor:
+                log(f"HOLD {pid}: best real offer {real} - 0.1 < floor {floor:.1f}")
                 continue
             if self.place_sell(pid, floor, it.lot.qty):
                 n_orders += 1
@@ -1336,12 +1381,11 @@ class Trader:
 
         # 3) re-place outbid buys
         for pid, qty in rebuy:
-            prod = self.products.get(pid)
-            if self.cap and self.committed(orders, cancelled) + qty * (prod.bid + 0.1) > self.cap:
-                qty = int((self.cap - self.committed(orders, cancelled)) / (prod.bid + 0.1))
+            price = self.buy_price(pid, qty)
+            if price and self.cap and self.committed(orders, cancelled) + qty * price > self.cap:
+                qty = int((self.cap - self.committed(orders, cancelled)) / price)
             it = self.ledger.get(pid)
-            if qty >= 1 and n_orders < self.slots_max and prod and prod.bid and \
-                    self.place_buy(pid, qty, prod.bid + 0.1):
+            if qty >= 1 and n_orders < self.slots_max and price and self.place_buy(pid, qty, price):
                 n_orders += 1
             elif it.craft_to:                  # one ingredient short = no complete sets: the craft goes as a unit
                 self.drop_group(it.craft_to, f"couldn't re-place the {self.names.get(pid)} order")
@@ -1374,7 +1418,10 @@ class Trader:
                 for i, _ in ings:              # stack size unknown: one look at its Bazaar page teaches it
                     if i not in self.stacks and self.open_product(i):
                         self.leave()
-                per_craft = sum(q * (self.products[i].bid + 0.1) for i, q in ings)
+                prices = {i: self.buy_price(i, p.n * q) for i, q in ings}
+                if not all(prices.values()):
+                    continue
+                per_craft = sum(q * prices[i] for i, q in ings)
                 n = min(p.n, int(left / (per_craft * (1 + self.ts.price_tolerance))), self.craft_fit(ings, p.opp.count))
                 if n < 1:
                     log(f"craft {out}: no room (budget {left:,.0f}, {self.free_inventory_slots()} free slots)")
@@ -1386,7 +1433,7 @@ class Trader:
                     + " + ".join(f"{n * q:,} {self.names.get(i)}" for i, q in ings))
                 placed = 0
                 for i, q in ings:
-                    if self.place_buy(i, n * q, self.products[i].bid + 0.1):
+                    if self.place_buy(i, n * q, prices[i]):
                         placed += 1
                         free -= 1
                     else:                      # a set with a missing ingredient can't be crafted: drop it all
@@ -1397,11 +1444,13 @@ class Trader:
                 ok = False                     # slots already counted per ingredient
             else:
                 pid = p.opp.output
-                prod = self.products[pid]
-                n = min(p.n, int(left / ((prod.bid + 0.1) * (1 + self.ts.price_tolerance))))
+                price = self.buy_price(pid, p.n)
+                if not price:
+                    continue
+                n = min(p.n, int(left / (price * (1 + self.ts.price_tolerance))))
                 if n < 1:
                     break
-                ok = self.place_buy(pid, n, prod.bid + 0.1)
+                ok = self.place_buy(pid, n, price)
             if ok:
                 free -= 1
             if free <= 0:
@@ -1429,6 +1478,7 @@ class Trader:
                 and not (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES)
                                                    for x in [o.output] + [i for i, _ in o.inputs]))]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
+        self.trends.update(ctx.trends or {})          # for spike-proof margins while buying/chasing
         plan, _ = self.planner.build_plan(ctx, opps, capital)
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)
         log("PLAN " + "; ".join(f"{'CRAFT ' if p.opp.kind == 'craft' else ''}{p.opp.output} n={p.n} cost={p.cost:,.0f}"

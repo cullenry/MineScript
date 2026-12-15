@@ -103,6 +103,20 @@ Each entry records the date, what changed, decisions made, and what's next.
   sell offer (3 Absolute Ender Pearl offers), which filled all 14 slots and left 16 pearls unlisted. Fix: one sell
   offer per item; extra stock waits for the next undercut relist, which lists everything as one offer.
   Test: test_one_sell_offer_per_item. 74 tests pass.
+- Absolute Ender Pearl offers didn't sell (14:37-14:52): mostly the inventory jam (an undercut offer can't be
+  relisted with a full inventory), plus a crowded penny war (~5k units from 6 sellers within 1 coin of the best). Not a
+  spike: the ask was 8% over its 7d median but z=0.7. The user asked for "don't get manipulated easily", so the live
+  decisions now have guards. Before this, only the planner had them:
+  - bait-free tops: real_top() skips book levels until BAIT_COINS=50k coins AND BAIT_FRAC=10% of our amount are
+    reached (book.true_top). Used for chasing (decide_buy top=, decide_sell best=), buy prices (buy_price) and the
+    listing HOLD check. A 1-item order a tick past ours no longer makes it cancel and chase.
+  - confirm screens: 'Top Order +0.1' / 'Best Offer -0.1' may beat the bait-free price by at most BAIT_SLIP=0.5%
+    (the old check allowed 3% either way), else "a small order on top?; waiting".
+  - spike-proof value: sell_value() caps the product's value at its 7-day median when the live ask is more than
+    SPIKE_Z=2 std-devs above the 7-day mean (same rule as the planner). Trends come from pick_flips (self.trends).
+    Used by margin_for, so flips and crafts stop buying into a pump.
+  Live check 15:00: no bait or spike on any held item, so normal trading is unaffected. Tests: ManipulationTest
+  (5; they fail on the old code). Sim helper set_price() moves the book levels too. 79 tests pass.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 

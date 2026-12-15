@@ -301,6 +301,17 @@ def flush(t, bz):
         t.on_chat(bz.chat.pop(0))
 
 
+def set_price(t, bz, pid, bid=None, ask=None):
+    """Move a price in-game AND in the API snapshot (top level of the book too)."""
+    p = t.products[pid]
+    if bid is not None:
+        bz.prods[pid]["bid"] = p.bid = bid
+        p.bids = [{"amount": 5000, "pricePerUnit": bid, "orders": 2}] + p.bids[1:]
+    if ask is not None:
+        bz.prods[pid]["ask"] = p.ask = ask
+        p.asks = [{"amount": 5000, "pricePerUnit": ask, "orders": 2}] + p.asks[1:]
+
+
 class CraftMarginTest(unittest.TestCase):
     def test_margin_uses_the_crafted_product(self):
         bz = FakeBazaar(1000.0, 1200.0)
@@ -402,8 +413,7 @@ class CraftGroupTest(unittest.TestCase):
         t, bz = self.t, self.bz
         coal, iron = self.start_craft()
         iron["filled"] = 50
-        bz.bid = 105.0                                  # coal outbid a little: 2x105.1 + 300.1 still makes ~15%
-        t.products["ENCHANTED_COAL"].bid = 105.0
+        set_price(t, bz, "ENCHANTED_COAL", bid=105.0)   # coal outbid a little: 2x105.1 + 300.1 still makes ~15%
         self.run_cycles(1)
         self.assertEqual(self.order("BUY", "Enchanted Coal")["price"], 105.1)
         self.assertEqual(t.ledger.get("ENCHANTED_IRON").lot.qty, 50)
@@ -414,8 +424,7 @@ class CraftGroupTest(unittest.TestCase):
         t, bz = self.t, self.bz
         coal, iron = self.start_craft()
         iron["filled"] = 20                             # 20 iron held, 30 still on order
-        bz.bid = 200.0                                  # coal outbid far: 2x200.1 + 300.1 > the silk's price
-        t.products["ENCHANTED_COAL"].bid = 200.0
+        set_price(t, bz, "ENCHANTED_COAL", bid=200.0)   # coal outbid far: 2x200.1 + 300.1 > the silk's price
         self.run_cycles(1)
         self.assertEqual([o for o in bz.orders if o["side"] == "BUY"], [])   # BOTH buys cancelled as a unit
         with open(bzauto.LOG_FILE, encoding="utf-8") as f:
@@ -486,6 +495,71 @@ class EssenceTest(unittest.TestCase):
         sell = next(o for o in bz.orders if o["side"] == "SELL")
         self.assertEqual((sell["amount"], sell["price"]), (8248, 455.2))   # only ours, typed in
         self.assertEqual(bz.storage["ESSENCE_UNDEAD"], 3814)                # the player's own stays
+
+
+class ManipulationTest(unittest.TestCase):
+    """Bait orders (tiny orders a tick past ours) and price spikes must not make the trader chase or overpay."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        self.bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = self.bz.execute
+        self.t = make_trader(self.bz, self.tmp)
+        self.t.pick_flips = lambda cap, free: []
+
+    def tearDown(self):
+        self.m.stop()
+
+    def bait(self, side, price):
+        """One item at `price` on top of the book, in-game and in the API."""
+        p = self.t.products["ENCHANTED_COAL"]
+        lvl = {"amount": 1, "pricePerUnit": price, "orders": 1}
+        if side == "bid":
+            p.bids, p.bid, self.bz.bid = [lvl] + p.bids, price, price
+        else:
+            p.asks, p.ask, self.bz.ask = [lvl] + p.asks, price, price
+
+    def test_bait_buy_order_is_not_chased(self):
+        t, bz = self.t, self.bz
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        self.bait("bid", 104.0)                            # 1 coal at 104 above our 100.1
+        t.cycle()
+        self.assertEqual([o["price"] for o in bz.orders], [100.1])   # kept, not cancelled
+
+    def test_bait_sell_offer_is_not_chased(self):
+        t, bz = self.t, self.bz
+        t.ledger.bought("ENCHANTED_COAL", 50, 100.0)
+        t.ledger.get("ENCHANTED_COAL").listed = time.time()
+        bz.orders.append(dict(side="SELL", name=bz.NAME, amount=50, filled=0, price=119.9, claimed=0))
+        self.bait("ask", 112.0)                            # 1 coal offered at 112 under our 119.9
+        t.cycle()
+        self.assertEqual([o["price"] for o in bz.orders], [119.9])
+
+    def test_buy_confirm_refuses_a_bait_price(self):
+        t, bz = self.t, self.bz
+        self.bait("bid", 101.0)                            # in-game "Top Order +0.1" would give 101.1 (+1%)
+        self.assertAlmostEqual(t.buy_price("ENCHANTED_COAL", 100), 100.1)   # we want 100.1
+        self.assertFalse(t.place_buy("ENCHANTED_COAL", 100, 100.1))
+        self.assertEqual(bz.orders, [])
+
+    def test_sell_confirm_refuses_a_bait_price(self):
+        t, bz = self.t, self.bz
+        t.ledger.bought("ENCHANTED_COAL", 50, 100.0)
+        bz.inv = [(bz.NAME, 50)]
+        self.bait("ask", 116.0)                            # "Best Offer -0.1" would list at 115.9; real sellers at 120
+        self.assertFalse(t.place_sell("ENCHANTED_COAL", 100.0, 50))
+        self.assertEqual(bz.orders, [])
+
+    def test_spiked_price_is_valued_at_the_median(self):
+        t = self.t
+        side = types.SimpleNamespace(median=102.0, mean=102.0, sd=5.0)
+        t.trends["ENCHANTED_COAL"] = types.SimpleNamespace(
+            ask=side, z_live=lambda which, v: (v - side.mean) / side.sd)            # 120 is 3 sd over: a spike
+        self.assertAlmostEqual(t.sell_value("ENCHANTED_COAL"), 101.9)
+        self.assertLess(t.margin_for("ENCHANTED_COAL", 100.1), 0.02)           # not worth buying at the spike
+        side.sd = 20.0                                                        # normal swing: live price counts
+        self.assertAlmostEqual(t.sell_value("ENCHANTED_COAL"), 119.9)
 
 
 class MouseTest(unittest.TestCase):
@@ -565,8 +639,7 @@ class SimTest(unittest.TestCase):
         t.pick_flips = lambda cap, free: []
         t.cycle()
         self.assertEqual([o["amount"] for o in bz.orders if o["side"] == "SELL"], [10])   # no second offer
-        bz.ask = 109.0                                     # undercut: the relist lists all 30 as one offer
-        t.products["ENCHANTED_COAL"].ask = 109.0
+        set_price(t, bz, "ENCHANTED_COAL", ask=109.0)      # undercut: the relist lists all 30 as one offer
         bz.orders[0]["claimed"] = 0
         bz.inv = [(bz.NAME, 20)]
         t.cancel = lambda o, orig=t.cancel: (bz.inv.append((bz.NAME, 10)), orig(o))[1]   # refund the 10
@@ -578,8 +651,7 @@ class SimTest(unittest.TestCase):
         self.exec.side_effect = bz.execute
         t = make_trader(bz, self.tmp)
         t.place_buy("ENCHANTED_COAL", 100, 100.1)
-        bz.bid = 101.0                                     # someone outbids us
-        t.products["ENCHANTED_COAL"].bid = 101.0
+        set_price(t, bz, "ENCHANTED_COAL", bid=101.0)      # someone outbids us
         t.pick_flips = lambda cap, free: []
         t.cycle()
         flush(t, bz)

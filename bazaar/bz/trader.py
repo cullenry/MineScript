@@ -282,9 +282,10 @@ class Decision:
 
 
 def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-               now: float | None = None, margin=None) -> Decision:
+               now: float | None = None, margin=None, top: float | None = None) -> Decision:
     """An open BUY order: keep it, move it to the new top (outbid), or give up.
-    margin(buy_price) -> profit fraction; default = flipping this item (crafts pass their own)."""
+    margin(buy_price) -> profit fraction; default = flipping this item (crafts pass their own).
+    top: the top buy order that really competes (bait-free); default the raw top."""
     now = now or time.time()
     if o.done:
         return Decision("keep", "filled; claim")
@@ -293,7 +294,7 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
         return Decision("cancel", f"unfilled after {ts.max_buy_hours:g}h")
     if not product or not product.bid or not product.ask:
         return Decision("keep", "no market data")
-    top = product.bid
+    top = product.bid if top is None else top
     margin = margin or (lambda b: flip_margin(b, product.ask - TICK, tax))
     if top <= o.price + TICK / 2:
         if margin(o.price) < 0:
@@ -308,14 +309,15 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
 
 
 def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-                now: float | None = None) -> Decision:
-    """An open SELL offer: keep it, or move it under the new best offer if that still clears our floor."""
+                now: float | None = None, best: float | None = None) -> Decision:
+    """An open SELL offer: keep it, or move it under the new best offer if that still clears our floor.
+    best: the best offer that really competes (bait-free); default the raw best offer."""
     now = now or time.time()
     if o.done:
         return Decision("keep", "filled; claim")
     if not product or not product.ask:
         return Decision("keep", "no market data")
-    best = product.ask
+    best = product.ask if best is None else best
     if best >= o.price - TICK / 2:
         return Decision("keep", "best offer")
     it = ledger.get(pid)
