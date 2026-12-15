@@ -358,6 +358,11 @@ class Visitors:
                 return s
         return None
 
+    def dump(self, why, s):
+        log(f"{why}: " + (f"{s.kind} {s.title!r} " + " | ".join(f"{x.index}:{x.name}:{'/'.join(x.lore[:5])}"
+                                                                   for x in s.slots if x.index < 54 and x.name)
+                          if s else "no screen"))
+
     def close(self):
         if self.gui.screen() is not None:
             self.gui.close()
@@ -380,7 +385,7 @@ class Visitors:
 
     def gfs(self, pid, name, n):
         before = self.have(pid, name)
-        for q in (pid, name):
+        for q in (pid,):                        # Hypixel takes the id ("You have no Enchanted Carrot in your Sacks!")
             m.execute(f"/gfs {q} {n}")
             end = time.time() + 3
             while time.time() < end:
@@ -409,22 +414,26 @@ class Visitors:
             say(f"§e{name} costs {fmt(unit)} each now (expected under {fmt(max_unit)}); not buying")
             t.close()
             return 0
-        s = t.click(btn)
+        t.click(btn)
+        s = t.wait(lambda x: x is not None and x.find("Custom Amount") is not None)
         amt = s.find("Custom Amount") if s else None
         if not amt:
-            log("instant buy: no Custom Amount button; " + (s.title if s else "no screen"))
+            self.dump("instant buy: no Custom Amount button", self.gui.screen())
             t.close()
             return 0
-        t.click(amt, nav=False)
-        if not self.gui.wait_for(lambda x: x is not None and x.kind == "sign", 3):
+        t.click(amt)                            # like bzauto's buy orders: wait until the menu really switches
+        if not t.wait(lambda x: x is not None and x.kind == "sign"):
+            self.dump("instant buy: the amount sign didn't open", self.gui.screen())
             t.close()
             return 0
         self.sleep(human(0.3, 0.7))
         self.gui.fill_sign(str(n))
-        s = self.gui.wait_for(lambda x: x is not None and x.kind == "container", 3)
+        s = t.wait(lambda x: x is not None and x.kind == "container", 4)
+        self.dump("instant buy: after the amount", s)
         if s is not None:                       # a confirm screen: the slot that names the amount / says buy
-            ok = next((x for x in s.slots if x.index < 54 and (str(n) in x.name or "custom amount" in x.name.lower())
-                       and any("click to buy" in l.lower() or "to purchase" in l.lower() for l in x.lore)), None)
+            ok = next((x for x in s.slots if x.index < 54 and (f"{n:,}" in x.name or str(n) in x.name
+                       or "custom amount" in x.name.lower() or "confirm" in x.name.lower())
+                       and any(k in l.lower() for l in x.lore for k in ("click to buy", "to purchase", "click to confirm"))), None)
             if ok:
                 t.click(ok, nav=False)
         end = time.time() + 4
