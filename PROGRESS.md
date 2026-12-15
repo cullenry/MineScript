@@ -26,6 +26,21 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 17:47: returns review (analysis only, no code changes)
+- Realised 21.50m since the first live run (2026-12-14 23:04), over ~8.0 active hours (~2.7m/h). Held 7.84m at cost,
+  worth 8.65m at best offers after tax (+0.80m); dumping it all instantly gets ~7.83m, so the downside is about break-even.
+- 189m of sell claims (after tax) at an ~11.4% net margin. About 2.4m paid in tax. 33 flips, 463 relists.
+- Profit per hour stayed flat (~2.6-3.9m/h) while the cap rose from 22m to 38m. Per coin in use it fell from ~20%/h
+  (12-13h, ~16m in use) to ~10-12%/h (16-17h, 24-28m in use). Neither the cap (only 24-28m of 38m in use) nor the
+  slots (~12 of 14 used) is the limit: there aren't enough flips with depth. More cap = idle coins.
+- Top earners: fishing (Ench Pufferfish, Cooked Pufferfish, Whale Bait, Clownfish) 5.45m, copper ingot+block 2.57m,
+  Wither Blood 1.71m, Singed Powder 1.48m. The top 10 items made 59%. Crafts so far are small (Tarantula Silk 0.20m,
+  Absolute Ender Pearl 0.13m). No item is net negative.
+- Hypixel's "Order Flipped! 2x Power Dragon Shard for -502,605.7 expected profit" (17:37) is Hypixel counting the
+  cost of all 3 bought against 2 sold (1 was claimed earlier and listed separately). The ledger is right (3 @ 639,888).
+- Repeated failures: product search for "Enchantment Smarty Pants" (11x), PlantBoy Advance (3x), and Quick Craft not
+  offering Box of Mythic Bait (6x).
+
 ## 2026-12-15 afternoon: crafting Step 1, multi-ingredient crafts (built + deployed, NOT yet tested in-game)
 - Planner slot cost was already right: engine.size charges ceil(n*q/71,680) per ingredient + the output offer, so a
   k-ingredient craft = k+1 slots. Locked in by CraftSlotTest (3 ingredients = 4 slots; not chosen with 3 free slots).
