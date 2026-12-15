@@ -225,6 +225,32 @@ class CraftMarginTest(unittest.TestCase):
                                    trader.flip_margin(100.0, bz.ask - 0.1, t.tax))
 
 
+class MouseTest(unittest.TestCase):
+    def feed(self, t, positions):
+        seen = []
+        for mp in positions:
+            t.gui.mouse_pos = lambda mp=mp: mp
+            t.last_watch = 0
+            try:
+                t.watch()
+                seen.append(False)
+            except bzauto.UserActive:
+                seen.append(True)
+        return seen
+
+    def test_tabbing_out_and_back_is_not_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = make_trader(FakeBazaar(1000.0, 1200.0), tmp)
+            seen = self.feed(t, [(100.0, 100.0), "away", "away", (400.0, 300.0), (401.0, 300.0)])
+            self.assertFalse(any(seen))
+
+    def test_one_jump_or_jitter_is_not_input_but_real_moving_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = make_trader(FakeBazaar(1000.0, 1200.0), tmp)
+            self.assertFalse(any(self.feed(t, [(100.0, 100.0), (101.0, 102.0), (160.0, 90.0), (160.0, 90.0)])))
+            self.assertTrue(self.feed(t, [(200.0, 100.0), (230.0, 110.0)])[-1])
+
+
 class SimTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

@@ -50,7 +50,7 @@ def item_desc(stack):
 def mouse_pos():
   mc = Minecraft.getInstance()
   w = mc.getWindow()
-  return str(mc.mouseHandler.getScaledXPos(w)) + FS + str(mc.mouseHandler.getScaledYPos(w))
+  return str(mc.mouseHandler.getScaledXPos(w)) + FS + str(mc.mouseHandler.getScaledYPos(w)) + FS + str(mc.isWindowActive())
 
 def screen_info():
   mc = Minecraft.getInstance()
@@ -221,7 +221,9 @@ class Gui:
     def mouse_pos(self):
         """Where the mouse is (it keeps changing while you move it, even when the game has grabbed the cursor)."""
         try:
-            x, y = str(self._mouse_pos()).split(FS)
+            x, y, active = str(self._mouse_pos()).split(FS)
+            if active.strip().lower() != "true":
+                return "away"                 # the game window isn't focused (you tabbed out): no input from you
             return float(x), float(y)
         except Exception:
             return None

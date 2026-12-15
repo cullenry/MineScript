@@ -77,7 +77,8 @@ WATCH_TELEPORT = 2.5        # blocks moved between two checks (~0.25 s) = telepo
 WATCH_DRIFT = 4.0           # blocks away from where the run started
 WATCH_LOOK = 15.0           # degrees the camera turned that the trader didn't turn
 ALERT_SECONDS = 60          # how long the alarm sounds (END silences it)
-USER_QUIET = 30             # you pressed a key / moved the mouse: the trader pauses (no alarm) and carries on
+MOUSE_MIN_MOVE = 4.0        # GUI pixels the cursor must move (on two checks in a row) to count as you
+USER_QUIET = 5              # you pressed a key / moved the mouse: the trader pauses (no alarm) and carries on
                             # once you've left the game alone this many seconds
 STAFF_TAG = r"\[(ADMIN|MOD|HELPER|JR HELPER|GM|OWNER|STAFF)\]"
 ALERT_WORDS = r"\bmacro|\bbot\b|are you (there|afk|ok|here)|respond|you are afk|\blimbo\b|\bafk\b"             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
@@ -226,6 +227,8 @@ class Trader:
         self.user_at = 0.0                 # last time YOU pressed a key / clicked / moved the mouse
         self.pausing = False
         self.mouse = None
+        self.mouse_moves = 0
+        self.focus_at = 0.0
         self.last_watch = 0.0
         self.idling = False
         self.watch()                       # remember where we stand and look
@@ -317,11 +320,17 @@ class Trader:
             return
         self.last_watch = time.time()
         mp = self.gui.mouse_pos() if hasattr(self.gui, "mouse_pos") else None
-        if mp is not None:
-            if self.mouse is not None and math.dist(mp, self.mouse) > 0.5:
-                self.mouse = mp
-                self.user_seen("mouse moved")
+        now = time.time()
+        if mp == "away":                    # tabbed out: whatever the cursor does now isn't in the game
+            self.mouse, self.mouse_moves, self.focus_at = None, 0, now
+        elif mp is not None:
+            moved = self.mouse is not None and math.dist(mp, self.mouse) > MOUSE_MIN_MOVE
+            settling = now - self.focus_at < 2.0          # just tabbed back in: the cursor jumps once
+            self.mouse_moves = self.mouse_moves + 1 if moved and not settling else 0
             self.mouse = mp
+            if self.mouse_moves >= 2:                     # moving across two checks in a row = a hand on the mouse
+                self.mouse_moves = 0
+                self.user_seen("mouse moved")
         try:
             pos = tuple(m.player().position)
             rot = tuple(m.player_orientation())

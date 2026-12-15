@@ -38,6 +38,9 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- Mouse detection too touchy (tabbing out paused the trader): bzgui.mouse_pos also returns mc.isWindowActive();
+  unfocused = ignored (and re-baselined), 2 s settle after refocus, movement must exceed MOUSE_MIN_MOVE=4 GUI px on
+  two checks in a row. USER_QUIET 30 -> 5 s (user's request). Tests: MouseTest.
 - Inventory full (2026-12-15 13:18, 1,106 Enchanted Copper Ingot claimed): claim_all now skips BUY claims while no
   inventory slot is free (coin claims still go), says so once; SELL relists are kept (a cancel refunds items).
 - Real cause of the gemstone-name bug: text from the game arrives as UTF-8 decoded as cp1252 (mojibake: "âžœ" for
