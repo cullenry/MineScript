@@ -210,6 +210,21 @@ def flush(t, bz):
         t.on_chat(bz.chat.pop(0))
 
 
+class CraftMarginTest(unittest.TestCase):
+    def test_margin_uses_the_crafted_product(self):
+        bz = FakeBazaar(1000.0, 1200.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            t = make_trader(bz, tmp)
+            t.products["OUT"] = types.SimpleNamespace(bid=1500.0, ask=2000.0)
+            it = t.ledger.get("ENCHANTED_COAL")
+            it.craft_to, it.craft_q, it.craft_count = "OUT", 2, 1
+            self.assertGreater(t.margin_for("ENCHANTED_COAL", 900.0), 0.05)    # 2x900 -> sells ~1978 after tax
+            self.assertLess(t.margin_for("ENCHANTED_COAL", 1000.0), 0)        # 2x1000 > 1978
+            it.craft_to = ""
+            self.assertAlmostEqual(t.margin_for("ENCHANTED_COAL", 100.0),
+                                   trader.flip_margin(100.0, bz.ask - 0.1, t.tax))
+
+
 class SimTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -292,7 +307,7 @@ class SimTest(unittest.TestCase):
         self.exec.side_effect = bz.execute
         t = make_trader(bz, self.tmp)
         t.cap = 50_000
-        big = types.SimpleNamespace(opp=types.SimpleNamespace(output="ENCHANTED_COAL"), n=5000)
+        big = types.SimpleNamespace(opp=types.SimpleNamespace(kind="flip", output="ENCHANTED_COAL"), n=5000)
         t.pick_flips = lambda cap, free: [big]
         t.purse = lambda: 20_000_000
         t.cycle()
@@ -352,7 +367,7 @@ class SimTest(unittest.TestCase):
         t = make_trader(bz, self.tmp)
         t.place_buy("ENCHANTED_COAL", 100, 100.1)
         t.finish = True
-        big = types.SimpleNamespace(opp=types.SimpleNamespace(output="ENCHANTED_COAL"), n=50)
+        big = types.SimpleNamespace(opp=types.SimpleNamespace(kind="flip", output="ENCHANTED_COAL"), n=50)
         t.pick_flips = lambda cap, free: [big]
         t.purse = lambda: 20_000_000
         t.cycle()

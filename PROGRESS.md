@@ -38,6 +38,16 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- CRAFTING (2026-12-15, from the user's /craft recording): SkyBlock Menu slot 31 "Crafting Table" = /craft -> "Craft Item"
+  (45 slots; grid 10-12/19-21/28-30, result 23, Quick Craft suggestions 16/25/34 carry sb_id, "More Quick Craft
+  Options" 26 -> "Quick Crafting" list from slot 10). One click on a suggestion = one craft ("Craftable: 7x" -> 6x).
+  bzauto now: CRAFTING=True plans unlocked ONE-ingredient recipes (order->offer) next to flips; buys the ingredient
+  (ledger item gets craft_to/craft_q/craft_count; margin checks use the output's price), each cycle crafts what it
+  holds via /craft (picks the suggestion by sb_id, opens More options if needed, clicks once per craft, closes,
+  counts used ingredient from the inventory, moves cost to the output lot), then lists the output. Ingredients are
+  never sold while crafting; leftovers are. Size capped at CRAFT_MAX_LOADS=3 inventories. Untested in-game.
+  Planner check at 22m: no crafts chosen; flips beat them per order slot (best crafts ~2.9m/day vs flips 3.8-5.5m),
+  so crafts only show up when flips run dry.
 - Fine Sapphire Gemstone orders were never claimed (and it bought twice): the order name carries a Hypixel font icon
   (private-use char) before "Fine Sapphire Gemstone", so it never matched a product. bzgui.clean now strips
   U+E000-F8FF and the gem symbol (keeps the menu arrow). Ledger patched (buy_started) so its 2 orders count as ours.

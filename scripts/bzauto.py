@@ -57,6 +57,10 @@ CYCLE_SECONDS = 90          # pause between cycles
 # Planner settings for the trader. It ranks flips by profit per coin per day (that's what compounds), i.e.
 # profit per flip x how many times a day the same coins can go round. A person re-runs a flip ~4x a day; the trader
 # re-runs it as soon as it fills, so fast, high-volume items are worth far more to it than slow high-margin ones.
+CRAFTING = True             # also plan crafts: buy the ingredient, Quick Craft it (/craft), sell the result.
+                            # Only unlocked crafting-table recipes with ONE ingredient (e.g. 160 Cobblestone ->
+                            # Enchanted Cobblestone).
+CRAFT_MAX_LOADS = 3         # a craft buys at most this many inventories-full of ingredient (each load = 1 cycle)
 PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (planner default 4 = a person)
 PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + relist)
 PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
@@ -226,6 +230,13 @@ class Trader:
         self.idling = False
         self.watch()                       # remember where we stand and look
         self.refresh_market()              # names + index before the first log read, so resumed lines map to products
+        self.recipes = []
+        if CRAFTING:
+            try:
+                allowed, _ = unlocks.split_recipes(data.load_recipes(), unlocks.load_unlocks())
+                self.recipes = [r for r in allowed if len(r["ingredients"]) == 1]
+            except Exception as e:             # no recipe data: just flip
+                log(f"recipes unavailable ({e}); flipping only")
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
 
     # ---------------- events / pacing
@@ -752,8 +763,7 @@ class Trader:
             return self.fail("can't read the price on the confirm screen; skipped", s)
         if not self.T.price_ok(seen, expect, self.ts):
             return self.fail(f"buy price {seen:,.1f} is off the expected {expect:,.1f}; skipped {name}", s)
-        prod = self.products.get(pid)
-        if prod and prod.ask and self.T.flip_margin(seen, prod.ask - 0.1, self.tax) < self.ts.min_margin:
+        if self.margin_for(pid, seen) < self.ts.min_margin:
             return self.fail(f"{name} margin gone at {seen:,.1f}; skipped", s)
         if self.cap and self.committed(self.last_orders, self.cancelled) + qty * seen > self.cap * 1.001:
             return self.fail(f"{qty:,} {name} @ {seen:,.1f} would go over your cap; skipped", s)
@@ -770,6 +780,71 @@ class Trader:
         say(f"§aBuy order§7: §f{qty:,} {name} §7@ {seen:,.1f}", VERBOSE)
         self.leave()
         return True
+
+    def margin_for(self, pid, buy_price):
+        """Profit fraction of buying pid at buy_price: as a flip, or, for a craft ingredient, after crafting."""
+        it = self.ledger.items.get(pid)
+        if it and it.craft_to:
+            out = self.products.get(it.craft_to)
+            if not out or not out.ask:
+                return -1.0
+            return self.T.flip_margin(buy_price * it.craft_q / max(1, it.craft_count), out.ask - 0.1, self.tax)
+        prod = self.products.get(pid)
+        if not prod or not prod.ask:
+            return -1.0
+        return self.T.flip_margin(buy_price, prod.ask - 0.1, self.tax)
+
+    def craft(self, pid):
+        """Turn the ingredient we hold into its product with Hypixel's Quick Craft (/craft), one craft per click,
+        and move the cost from the ingredient's lot to the product's."""
+        it = self.ledger.items[pid]
+        out, q, cnt = it.craft_to, it.craft_q, max(1, it.craft_count)
+        have = self.inventory_counts().get(pid, 0)
+        k = min(have, it.lot.qty) // q
+        if k < 1:
+            return 0
+        oname, iname = self.names.get(out, out), self.names.get(pid, pid)
+        if self.dry:
+            say(f"§7DRY: would craft {k} {oname} from {k * q:,} {iname}")
+            return 0
+        self.close()
+        m.execute("/craft")
+        s = self.wait(lambda s: s is not None and s.kind == "container" and "craft item" in s.title.lower())
+        if not s:
+            return self.fail("the crafting menu (/craft) didn't open", self.gui.screen()) or 0
+
+        def suggestion(s):
+            return next((sl for sl in s.slots if sl.sb_id == out), None) if s is not None else None
+
+        if suggestion(s) is None:             # not among the 3 Quick Craft suggestions: open the full list
+            more = s.find("More Quick Craft")
+            if more:
+                s = self.click(more)
+                s = self.wait(lambda x: suggestion(x) is not None, 3)
+        if suggestion(s) is None:
+            return self.fail(f"Quick Craft doesn't offer {oname}", self.gui.screen()) or 0
+        for _ in range(k):
+            sl = suggestion(self.gui.screen())
+            if sl is None:
+                break
+            self.click(sl, wait=False)
+            self.sleep(human(0.35, 0.7))
+        self.sleep(0.6)
+        self.close()                          # anything left on the cursor drops back into the inventory
+        self.sleep(0.4)
+        used = have - self.inventory_counts().get(pid, 0)
+        crafted = max(0, used) // q
+        if crafted:
+            cost = it.lot.cost
+            it.lot.qty -= crafted * q
+            if it.lot.qty <= 0:
+                it.lot = self.T.Lot()
+            self.ledger.bought(out, crafted * cnt, cost * q / cnt)
+            self.ledger.save()
+            say(f"§aCrafted§7 {crafted * cnt:,} {oname} from {crafted * q:,} {iname}", VERBOSE)
+        else:
+            log(f"craft: clicking Quick Craft for {oname} used no {iname}")
+        return crafted
 
     def place_sell(self, pid, floor):
         name = self.names.get(pid)
@@ -890,6 +965,12 @@ class Trader:
         mayor = self.data.load_mayor()
         self.tax = base * (mayor.tax_multiplier if mayor else 1.0) / 100
 
+    def free_inventory_slots(self):
+        try:
+            return 36 - sum(1 for sl in self.gui.inventory() if sl.index < 36 and sl.count > 0)
+        except Exception:
+            return 10
+
     def inventory_counts(self):
         counts = {}
         for sl in self.gui.inventory():
@@ -959,8 +1040,11 @@ class Trader:
                 continue
             pid = self.pid_of(o.name)
             prod = self.products.get(pid)
-            f = self.T.decide_buy if o.side == "BUY" else self.T.decide_sell
-            d = f(o, prod, self.tax, self.ledger, pid, self.ts)
+            if o.side == "BUY":
+                d = self.T.decide_buy(o, prod, self.tax, self.ledger, pid, self.ts,
+                                      margin=lambda b, pid=pid: self.margin_for(pid, b))
+            else:
+                d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts)
             if self.finish and o.side == "BUY":
                 d = self.T.Decision("cancel", "finishing: no more buying")
             if d.action == "relist" and prod and (
@@ -981,9 +1065,16 @@ class Trader:
                     say(f"§e{d.action}§7 {o.side} {o.name}: {d.reason}", VERBOSE)
         self.leave()
 
-        # 2) list stock we bought
+        # 2) craft ingredients we hold, then list stock (bought or crafted)
+        for pid, it in list(self.ledger.items.items()):
+            if it.craft_to and it.craft_q and it.lot.qty >= it.craft_q:
+                self.craft(pid)
+            if it.craft_to and not it.buy_started and it.lot.qty < it.craft_q:
+                it.craft_to, it.craft_q, it.craft_count = "", 0, 1      # done crafting; leftovers sell as normal
         inv = self.inventory_counts()
         for pid, it in list(self.ledger.items.items()):
+            if it.craft_to and (it.buy_started or it.lot.qty >= it.craft_q):
+                continue                       # an ingredient: it gets crafted, not sold (leftovers do get sold)
             have = inv.get(pid, 0)
             if have <= 0 or it.lot.qty <= 0 or n_orders >= self.slots_max:
                 continue
@@ -1033,13 +1124,28 @@ class Trader:
             return
         start_spent = self.spent_cycle
         for p in self.pick_flips(budget, free)[: self.ts.max_new_per_cycle]:
-            pid = p.opp.output
-            prod = self.products[pid]
             left = budget - (self.spent_cycle - start_spent)
-            n = min(p.n, int(left / ((prod.bid + 0.1) * (1 + self.ts.price_tolerance))))
-            if n < 1:
-                break
-            if self.place_buy(pid, n, prod.bid + 0.1):
+            if p.opp.kind == "craft":
+                pid, q = p.opp.inputs[0]
+                prod = self.products[pid]
+                n = min(p.n, int(left / (q * (prod.bid + 0.1) * (1 + self.ts.price_tolerance))),
+                        max(1, CRAFT_MAX_LOADS * self.free_inventory_slots() * 64 // q))
+                if n < 1:
+                    break
+                it = self.ledger.get(pid)
+                it.craft_to, it.craft_q, it.craft_count = p.opp.output, q, p.opp.count
+                ok = self.place_buy(pid, n * q, prod.bid + 0.1)
+                if not ok and not it.lot.qty and not it.buy_started:
+                    it.craft_to, it.craft_q = "", 0
+                log(f"craft plan: {n} x {self.names.get(p.opp.output)} from {n * q:,} {self.names.get(pid)}")
+            else:
+                pid = p.opp.output
+                prod = self.products[pid]
+                n = min(p.n, int(left / ((prod.bid + 0.1) * (1 + self.ts.price_tolerance))))
+                if n < 1:
+                    break
+                ok = self.place_buy(pid, n, prod.bid + 0.1)
+            if ok:
                 free -= 1
             if free <= 0:
                 break
@@ -1052,15 +1158,21 @@ class Trader:
         e = self.engine
         busy = {pid for pid, it in self.ledger.items.items()
                 if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
+        busy |= {it.craft_to for it in self.ledger.items.values() if it.craft_to and (it.buy_started or it.lot.qty)}
         settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
                               flip_hours=PLAN_FLIP_HOURS, max_hours=PLAN_MAX_HOURS,
-                              max_position_frac=PLAN_MAX_POSITION, max_sell_hours=PLAN_MAX_SELL_HOURS)
+                              max_position_frac=PLAN_MAX_POSITION, max_sell_hours=PLAN_MAX_SELL_HOURS,
+                              craft_hours=0.03, secs_per_load=CYCLE_SECONDS,
+                              inventory_units=max(1, self.free_inventory_slots()) * 64)
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
-        opps = [o for o in e.enumerate_opportunities(self.products, []) if o.output not in busy]
+        opps = [o for o in e.enumerate_opportunities(self.products, self.recipes)
+                if o.buy == "order" and o.sell == "offer" and o.output not in busy
+                and not any(i in busy for i, _ in o.inputs)]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
         plan, _ = self.planner.build_plan(ctx, opps, capital)
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)
-        log("PLAN " + "; ".join(f"{p.opp.output} n={p.n} cost={p.cost:,.0f}" for p in plan))
+        log("PLAN " + "; ".join(f"{'CRAFT ' if p.opp.kind == 'craft' else ''}{p.opp.output} n={p.n} cost={p.cost:,.0f}"
+                                for p in plan))
         return plan
 
 

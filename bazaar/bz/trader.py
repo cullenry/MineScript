@@ -180,6 +180,9 @@ class ItemState:
     listed: float = 0.0               # when we last set up a sell offer (0 = none of ours open)
     blocked_until: float = 0.0        # don't open new buys of this item before then
     profit: float = 0.0               # realised (approx)
+    craft_to: str = ""                # this item was bought to craft into craft_to (not to resell)...
+    craft_q: int = 0                  # ...craft_q of it per craft...
+    craft_count: int = 1              # ...giving craft_count of craft_to
 
 
 class Ledger:
@@ -275,8 +278,9 @@ class Decision:
 
 
 def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-               now: float | None = None) -> Decision:
-    """An open BUY order: keep it, move it to the new top (outbid), or give up."""
+               now: float | None = None, margin=None) -> Decision:
+    """An open BUY order: keep it, move it to the new top (outbid), or give up.
+    margin(buy_price) -> profit fraction; default = flipping this item (crafts pass their own)."""
     now = now or time.time()
     if o.done:
         return Decision("keep", "filled; claim")
@@ -286,12 +290,13 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
     if not product or not product.bid or not product.ask:
         return Decision("keep", "no market data")
     top = product.bid
+    margin = margin or (lambda b: flip_margin(b, product.ask - TICK, tax))
     if top <= o.price + TICK / 2:
-        if flip_margin(o.price, product.ask - TICK, tax) < 0:
+        if margin(o.price) < 0:
             return Decision("cancel", "spread closed: no profit even at our price")
         return Decision("keep", "top order")
     new_price = top + TICK
-    if flip_margin(new_price, product.ask - TICK, tax) < ts.min_margin:
+    if margin(new_price) < ts.min_margin:
         return Decision("cancel", f"outbid to {top:,.1f}; not worth chasing")
     if not ledger.can_relist(pid, ts, now):
         return Decision("keep", "outbid, relist cooling down")
