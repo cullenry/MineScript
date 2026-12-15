@@ -93,6 +93,13 @@ which depends on your layout). **Most armour is locked by Farming level, not coi
 Squash 35, Fermento 40, Helianthus 50. So the first big investment is levels, and the macro itself gets those.
 Prices are the lowest Auction House BIN or Bazaar price at 19:50 on 2026-12-15.
 
+**Buying it:** `\ahshop` ranks every live Auction House listing of this gear by FF per coin for your level, and
+`\ahshop plan <budget>` picks the best set. On 2026-12-15 at Farming 17 / Garden 4, the 10m plan was: Legendary
+Mooshroom Cow Lvl 81 with a Green Bandana (7.7m, +97 FF), Sprout Chestplate (0.6m, +15), Squeaky Peony Belt (0.4m, +11)
+and Squeaky Peony Bracelet (0.3m, +11): +134 FF for 9m, which pays back in about 24 h of farming. The pet is the
+biggest single upgrade and has no level gate, so it moves ahead of the Farming 30 line in step 3.
+Not counted in the ranking: gemstones, Green Thumb and set bonuses.
+
 ### Step 1: today, about 4m total
 | # | Get | Where / how | Cost | Why |
 |---|---|---|---|---|

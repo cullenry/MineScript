@@ -52,6 +52,21 @@ Quick Crafts ingredient sets, and checks every confirm screen against the API pr
 Both stop with **END**. A key press or mouse movement pauses them. Anything they didn't cause (a teleport, a
 camera turn, a DM, staff in chat) stops them and sounds an alarm.
 
+### `\ahshop`: buy farming gear on the Auction House
+Ranks every active BIN listing of the farming gear (armour, Peony/Blossom equipment, Farmer/Rancher's Boots,
+vacuums, Mooshroom/Elephant pets, Green Bandana) by Farming Fortune per coin. It reads each item's actual reforge,
+recombobulator, Pesterminator level and pet level, and also prices "buy a clean one and apply the best reforge stone
+yourself". Then it buys exactly the listings you name, through `/viewauction` (Booster Cookie). Before each click it checks
+the item id and the price on screen.
+
+```
+\ahshop                        ranked list for your level, numbered   (add "all" for locked gear too)
+\ahshop plan 10m               best set, one item per slot, for a budget
+\ahshop buy 3 7                buy listings 3 and 7      \ahshop buy plan   buy the whole plan
+\ahshop claim                  collect bought items if they weren't collected straight away
+```
+Offline version: `cd bazaar; python -m bz.ah --plan 10m` (`--all`, `--farming N`, `--garden N`).
+
 ### Others
 | Script | What it does |
 |---|---|
@@ -77,7 +92,7 @@ tools/       deploy.ps1 (repo -> game), pull.ps1 (game -> repo)
 
 ```powershell
 powershell -File tools/deploy.ps1            # copy scripts/ into the game (-WhatIf for a dry run)
-cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim)
+cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim, ahshop)
 ```
 You can't run the game from here. Scripts are tested in game, and errors show in chat and in
 `<profile>/logs/latest.log`.

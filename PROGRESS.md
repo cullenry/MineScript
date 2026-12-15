@@ -1,4 +1,4 @@
-﻿# PROGRESS / session log
+# PROGRESS / session log
 
 Newest entry at the top. Every AI session: read this first, and append an entry before finishing.
 Each entry records the date, what changed, decisions made, and what's next.
@@ -18,11 +18,36 @@ Each entry records the date, what changed, decisions made, and what's next.
 | zombieSlayer.py | finds the nearest zombie, walks to it, aims and attacks |
 | fanatic_hunter.py | mob hunter (SkyBlock) |
 | farm.py | Garden lane-farm macro that hands over to bzauto for a Bazaar cycle every 4-8 min (docs/farming.md). Old version: archive/farm_old.py |
+| ahshop.py | ranks Auction House farming gear by Farming Fortune per coin (bazaar/bz/ah.py) and buys named listings via /viewauction |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-15 21:30: \ahshop (Auction House gear buyer) + bz/ah.py
+- **bazaar/bz/ah.py** (new, read-only): fetches every active auction (public API, 8 threads, cached 60 s in
+  .cache/auctions.json) and decodes each item's NBT (`decode_item`: id, modifier, rarity_upgrades, enchantments,
+  petInfo). `Model.ff()` = base FF (Hypixel items API, gaps filled from NEU lore: the API lacks FF on Tater armour and
+  InfiniVacuum) + reforge FF at the listing's rarity (NEU reforgestones/reforges) + Pesterminator 2/level on armour +
+  Farming level on Farmer/Rancher's Boots + pet FF interpolated over levels 1-100 (+ Elephant Trunk Efficiency,
+  + Green Bandana 4/Garden level). Also prices a "buy clean + apply a reforge stone yourself" variant (Bazaar ask +
+  blacksmith cost). `shop()` gives the top N per slot; `plan(picks, budget)` is greedy by extra FF per extra coin, one
+  item per slot (skips the bandana slot when the pet already holds one). CLI: `python -m bz.ah [--plan 10m] [--all]`.
+  This fetch/decode half is generic: it's the start for **AH flipping** (user's idea, later).
+- **scripts/ahshop.py** (new): `\ahshop` list / all / plan <budget> / buy <n...>|plan / claim. The buyer opens
+  `/viewauction <uuid>` and checks that the item's custom_data id matches and that the button price (and the Confirm
+  Purchase price) is at most the ranked price x `max`. Then it clicks Buy Item Right Now → Confirm, waits for "You purchased",
+  reopens the auction and clicks Collect Auction. It shares bzauto's lock, END stops it, and it uses log-normal click waits.
+  It logs to bazaar/ahshop.log (screen dumps when a step doesn't match).
+- **Untested in game:** the menu/button names (BIN Auction View, Buy Item Right Now, Confirm Purchase, Confirm, Collect
+  Auction) come from memory and the wiki mock-up; whether a bought item needs collecting; the purchase chat text.
+  Try `\ahshop buy N` on something cheap first (a Green Bandana).
+- Live result at Farming 17 / Garden 4 (10m budget): Mooshroom L81 + bandana 7.7m, Sprout Chestplate 0.6m, Squeaky
+  Peony Belt 0.4m, Squeaky Peony Bracelet 0.3m = +134 FF for 9m (~24 h payback). docs/farming.md and README updated.
+- Tests: bazaar/test_ahshop.py (9: NBT decode, FF model, DIY reforge, planner, buy flow against a fake AH: buys and
+  collects, price went up, wrong item, can't afford). All suites OK (farm 16, bzauto 50, trader 13, analyser 38, ahshop 9).
+- Next (user asked): Garden **visitors** automation.
 
 ## 2026-12-15 20:40: \farm pest hunting + exact shopping list
 - Pests (NEU mobs/pest_*.json) are invisible ArmorStands wearing a `<NAME>_CREATURE` head. Vacuums: hold right
