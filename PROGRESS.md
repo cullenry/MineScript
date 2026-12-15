@@ -26,6 +26,21 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 19:45: money-method analysis (no code changes)
+- Profile Kiwi (API, 19:40): Combat 36, Mining 35, Enchanting 36, Taming 34, Farming 17, Fishing 10, Foraging 14,
+  Cata ~7.6m XP. Slayers Z7/S6/W7/E7. Gear: Necron's armor, Reaper Scythe, Wand of Atonement, Mythic Enderman pet.
+  HOTM never started (0 XP, 2.9k mithril powder, Gemstone collection 0). Garden untouched (360 XP, 1 plot, wheat only).
+  cookie_buff is now true, so `/bz` works anywhere (bzauto already uses it when the flag is set).
+- Crop prices are pinned at the NPC floor (Ench Carrot 234 on the Bazaar vs 240 NPC; Ench Potato/Wart/Sugar the same):
+  stable, and demand is unlimited. Value per broken block at x1 fortune: carrot/potato ~4.5, wheat+seeds ~4,
+  wart ~3.75, mushroom ~3.5, cane/pumpkin/cactus/cocoa ~3, melon ~2.5. At ~60k blocks/h (20 bps less turns), crops
+  alone: ~1.1m/h at 300 fortune, ~2.2m/h at 700, ~3.5m/h at 1200, ~4.9m/h at 1700. Pests, rare crop drops and Jacob
+  tickets come on top (estimated, not measured).
+- Verdict: a Garden crop macro (carrot/potato/wart/wheat share one S-lane layout) that hands over to bzauto for a
+  Bazaar cycle every few minutes via `/bz`, so the two incomes add up. Gem mining ruled out for now (HOTM 0 = weeks
+  of powder, plus ~100m+ gear, plus the hardest movement code). Voidgloom is second choice (gear fits, but beacons,
+  hits phase and skulls make it the most fragile bot). Fishing at level 10 earns little.
+
 ## 2026-12-15 19:27: ghost stock cleared
 - Trader stopped (pid gone, stale trader.lock is handled by take_lock's pid check). Cleared the ghost stock at cost:
   11 Voracious Spider / 1 Zombie Soldier / 1 Fly / 1 Tank Zombie shards, 1 Extremely Real Shuriken, 6 Rusty Coin,
