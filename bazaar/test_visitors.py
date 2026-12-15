@@ -32,6 +32,8 @@ class ParseTest(unittest.TestCase):
         items, rw = visitors.parse_offer(["Items Required:", "Wheat x1,600", "Enchanted Potato x3", "Rewards:", "+20 Copper"])
         self.assertEqual(items, [("Wheat", 1600), ("Enchanted Potato", 3)])
         self.assertEqual(rw["brass"], 20)
+        _, rw = visitors.parse_offer(["Rewards:", "+1.2k Farming XP", "+4 Garden Experience"])
+        self.assertEqual((rw["farming_xp"], rw["garden_xp"]), (1200, 4))
 
     def test_tab(self):
         self.assertEqual(visitors.parse_tab(["Area: Garden", "Visitors: (3)", " Jacob"]), 3)

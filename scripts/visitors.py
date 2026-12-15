@@ -151,11 +151,12 @@ def parse_offer(lore):
             else:
                 items.append((line, 1))
         elif mode == "rewards":
-            g = re.match(r"^\+?\s*([\d,.]+)\s*(.+)$", line)
+            g = re.match(r"^\+?\s*([\d,.]+)\s*([kKmM]?)\s+(.+)$", line)
             if not g:
                 rewards["other"].append(line)
                 continue
-            n, what = num(g.group(1)), g.group(2).lower()
+            n = num(g.group(1)) * {"k": 1e3, "m": 1e6}.get(g.group(2).lower(), 1)
+            what = g.group(3).lower()
             if "garden" in what and ("experience" in what or "xp" in what):
                 rewards["garden_xp"] += n
             elif "farming" in what and ("experience" in what or "xp" in what):
