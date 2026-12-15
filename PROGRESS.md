@@ -39,6 +39,11 @@ Each entry records the date, what changed, decisions made, and what's next.
 - `\farm setup potato right rows`: rows mode. Lane end = no crop 0.8 and 1.8 blocks ahead (one gap is fine) or stuck;
   step = walk to the next crop column (`next_row`), jumping (attack released) if a solid block is in between, then
   correct an overshoot backwards. Pure helpers tested in bazaar/test_farm_rows.py (6). Untested in game.
+- `\farm auto [crop] [solo|run <cap>]`: scans the plot you're on (getblocklist, 9 heights); `plan_field` finds the
+  rows; start = the corner nearest you, end after N lanes, yaw across the rows, pitch 70, hoe slot from the hotbar,
+  step rows. Saves farm.json and starts. `go_to_start` flies over (watchdog in hunting mode), lands and sneaks onto the
+  column centre. It runs at the start of a run, and when /warp garden lands within 2 plots of the start (so no
+  /setspawn is needed). Tests: test_farm_rows (11).
 
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.
