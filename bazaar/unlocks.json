@@ -137,7 +137,7 @@
     "purse": 91253,
     "bank": 76243318,
     "bazaar_flipper": 0,
-    "cookie_buff": false,
+    "cookie_buff": true,
     "skyblock_level": 89,
     "coop_members": 4
   }

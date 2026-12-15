@@ -1,0 +1,81 @@
+# MineScript
+
+Minecraft automation scripts for the [Minescript](https://minescript.net) mod (v5.1, MC 26.4, Fabric), aimed at
+Hypixel SkyBlock. The main tools are a Bazaar trading bot (`\bzauto`) and a Garden farming macro (`\farm`)
+that hands the game over to the trader every few minutes, so both earn at the same time.
+
+Scripts are written here and copied into the game's `minescript` folder with `tools/deploy.ps1`. In game you
+run a script by typing `\<filename>` in chat.
+
+## Start here
+
+| Read | For |
+|---|---|
+| [docs/farming.md](docs/farming.md) | `\farm`: setup, which crop, gear to buy (with prices and payback times) |
+| [docs/bazaar-how-it-works.md](docs/bazaar-how-it-works.md) | Bazaar mechanics, tax, limits, API traps |
+| [bazaar/README.md](bazaar/README.md) | the Bazaar planner (plain Python, read-only) that `\bzauto` uses |
+| [docs/human-like-input.md](docs/human-like-input.md) | camera, timing and session rules every script follows |
+| [docs/quick-reference.md](docs/quick-reference.md) | Minescript API cheat sheet and gotchas |
+| [PROGRESS.md](PROGRESS.md) | session log: what changed, decisions, open tasks (newest first) |
+| [CLAUDE.md](CLAUDE.md) | machine setup and conventions (for AI assistants, but useful to anyone) |
+
+## Main scripts
+
+### `\farm`: Garden farming + trading
+Walks a lane farm with left click held. It turns round at each lane end and warps back with `/warp garden`
+after each lap. Every 4-8 minutes it runs one `\bzauto` cycle through `/bz`, and it sells the farmed
+crops by sell offer, taking them out of your sacks with `/gfs`.
+
+```
+\farm setup carrot left        at the first lane start (then set your Garden spawn there)
+\farm end                      at the last lane end
+\farm solo                     farm only (test one lap first)
+\farm run 40m                  farm + trade with a 40m cap   (options: slots N, fixed, hours H)
+```
+Needs an Agronomy Sack plus a Personal Farming Compactor, a Replenish tool, and a Booster Cookie.
+Details: [docs/farming.md](docs/farming.md).
+
+### `\bzauto`: Bazaar trader
+Buys with buy orders and sells with sell offers. It picks flips and crafts with the planner in `bazaar/`.
+It keeps a ledger of what it owns, so it never sells your own items. It relists when outbid or undercut,
+Quick Crafts ingredient sets, and checks every confirm screen against the API price.
+
+```
+\bzauto dry                    one full cycle that stops at every confirm screen (try this first)
+\bzauto run 40m                trade with at most 40m tied up (profit compounds; add "fixed" to stop that)
+\bzauto finish                 stop buying, sell what it holds, then stop
+\bzauto status                 ledger and realised profit
+```
+
+Both stop with **END**. A key press or mouse movement pauses them. Anything they didn't cause (a teleport, a
+camera turn, a DM, staff in chat) stops them and sounds an alarm.
+
+### Others
+| Script | What it does |
+|---|---|
+| `bazaar.py` | the planner's answers in chat (read-only) |
+| `bzgui.py` | library: reads and clicks chest menus and fills signs (used by bzauto) |
+| `afkmode.py` | drops video settings while unattended and puts them back after |
+| `eman*.py`, `zombieSlayer.py`, `fanatic_hunter.py` | older slayer / mob helpers |
+| `fish.py` | reels in when the bite indicator appears |
+
+## Layout
+
+```
+scripts/     deployable scripts (file name = in-game command)
+docs/        guides and the full Minescript API reference
+bazaar/      Bazaar planner + trader logic + tests (plain Python)
+farming/     \farm's saved farm and log (created on first setup)
+templates/   starting points for new scripts
+archive/     old versions, not deployed
+tools/       deploy.ps1 (repo -> game), pull.ps1 (game -> repo)
+```
+
+## Workflow
+
+```powershell
+powershell -File tools/deploy.ps1            # copy scripts/ into the game (-WhatIf for a dry run)
+cd bazaar; python -m unittest                # offline tests (bzauto sim, trader, planner, farm sim)
+```
+You can't run the game from here. Scripts are tested in game, and errors show in chat and in
+`<profile>/logs/latest.log`.
