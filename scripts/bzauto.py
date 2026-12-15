@@ -60,7 +60,9 @@ CYCLE_SECONDS = 90          # pause between cycles
 PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (planner default 4 = a person)
 PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + relist)
 PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
-PLAN_MAX_POSITION = 0.15    # at most this share of the cap in one item (spread over more items)
+PLAN_MAX_POSITION = 0.30    # at most this share of the cap in one item; within that, size follows sell volume:
+PLAN_MAX_SELL_HOURS = 1.5   # each batch must be sellable within this long of the item's buyer flow (busy items get
+                            # bigger batches, thin ones smaller)
 ANTI_AFK = True
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -997,7 +999,7 @@ class Trader:
                 if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
         settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
                               flip_hours=PLAN_FLIP_HOURS, max_hours=PLAN_MAX_HOURS,
-                              max_position_frac=PLAN_MAX_POSITION)
+                              max_position_frac=PLAN_MAX_POSITION, max_sell_hours=PLAN_MAX_SELL_HOURS)
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
         opps = [o for o in e.enumerate_opportunities(self.products, []) if o.output not in busy]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])

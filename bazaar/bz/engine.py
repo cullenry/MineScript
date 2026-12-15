@@ -37,6 +37,7 @@ class Settings:
     flip_hours: float = 0.1          # hands-on time per flip (claim + flip order)
     ghost_frac: float = 0.10         # a level must hold >= this share of your qty to count as the real top of book
     max_cycles_per_day: float = 4.0  # how many times a day you realistically re-run a position
+    max_sell_hours: float | None = None  # size each batch so the SELL side (buyers' flow) clears it within this many hours
     upside_cap: float = 0.05         # never count on more than +5% price drift
     spike_z: float = 2.0             # live price this many std-devs above its 7d mean = spike
     crash_slope: float = -3.0        # %/day downtrend (with decent fit) that counts as crashing
@@ -235,6 +236,8 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
             caps.append(0.5 * depth(p.asks) / q)
     out_flow = out.bought_week if opp.sell == "offer" else out.sold_week
     caps.append(s.max_week_frac * out_flow / opp.count)
+    if s.max_sell_hours and sell_h_per > 0:            # adaptive size: as big as the buyers' volume can absorb quickly
+        caps.append(s.max_sell_hours / sell_h_per)
     if opp.sell == "instant":
         caps.append(0.5 * depth(out.bids) / opp.count)
     n = int(min(caps))

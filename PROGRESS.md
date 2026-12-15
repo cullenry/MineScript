@@ -38,6 +38,11 @@ Each entry records the date, what changed, decisions made, and what's next.
   Next run: `\bzauto run 20m`.
 - PlantBoy Advance (garden mutation) kept failing: its search result says "You haven't analyzed this mutation!" and
   can't be opened. open_product now skips such products for 7 days (lore "haven't analyzed"/"haven't unlocked").
+- 20m run used only ~11-12m: limited by 14 order slots (a flip needs a buy order then a sell offer) and per-item
+  market caps, not a bug. User wants size to follow sell-side volume: engine.Settings.max_sell_hours (new, default
+  off) caps each batch at what buyers' flow clears in that time; bzauto uses PLAN_MAX_SELL_HOURS=1.5 and
+  PLAN_MAX_POSITION 0.15 -> 0.30. Planner at 20m: 17.1m -> 19.2m deployed, busy items get bigger batches
+  (Singed Powder 4.8m, Tungsten Key 6m), thin ones smaller.
 - Anti-detection counters (cheap ones only, see docs/human-like-input.md): log-normal `human()` waits instead of
   uniform (clicks median 0.53 s, 95% 0.94 s; cycles median 85 s, 50-151 s), 3% click hesitations, 35% overshoot +
   correction on turns > 20 deg, hotbar-slot change in the watchdog, short breaks (every 60-120 min, 3-10 min).
