@@ -827,6 +827,8 @@ class Trader:
         for pid in self.products:      # shards aren't in the items API; in-game they're "<Name> Shard"
             if pid.startswith("SHARD_") and (pid not in self.names or self.names.get(pid).startswith("Shard ")):
                 self.names[pid] = pid[6:].replace("_", " ").title() + " Shard"
+            if pid.startswith("ESSENCE_"):            # "Essence Ice" in the API is "Ice Essence" in-game
+                self.names[pid] = pid[8:].replace("_", " ").title() + " Essence"
             book = re.match(r"ENCHANTMENT_(.+)_(\d+)$", pid)
             if book and int(book.group(2)) in roman:   # "Enchantment Smarty Pants 1" is "Smarty Pants I" in-game
                 self.names[pid] = book.group(1).replace("_", " ").title() + " " + roman[int(book.group(2))]
