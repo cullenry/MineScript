@@ -77,6 +77,7 @@ class FakeBazaar:
         self.recipes = {}             # output pid -> ({ingredient pid: qty}, count)
         self.slow_craft = False       # /craft shows an empty menu first
         self.storage = {}             # ESSENCE_* pid -> amount (claimed essence never enters the inventory)
+        self.cooldown = False         # "Placing orders is on cooldown!" on confirm screens
         self.screen_ = None
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
@@ -132,8 +133,24 @@ class FakeBazaar:
         return bzgui.Screen("container", "x", "Co-op Bazaar Orders", 3, slots)
 
     def sell_price_menu(self):
+        ask = self.prods[self.cur]["ask"]
         return bzgui.Screen("container", "x", "At what price are you selling?", 7, [
-            S(10, "Same as Best Offer", 1, ""), S(12, "Best Offer -0.1", 1, "")])
+            S(10, "Same as Best Offer", 1, "", [f"Unit price: {ask:,.1f} coins"]),
+            S(12, "Best Offer -0.1", 1, "", [f"Unit price: {ask - 0.1:,.1f} coins"]),
+            S(16, "Custom Price", 1, "", ["Click to specify!"])])
+
+    def buy_confirm(self):
+        lore = [f"Price per unit: {self.pending['price']:,.1f} coins", f"Order: {self.pending['amount']}x"]
+        return bzgui.Screen("container", "x", "Confirm Buy Order", 6, [
+            S(13, "Buy Order", 1, "", lore + (["Placing orders is on cooldown!"] if self.cooldown else []))])
+
+    def sell_confirm(self):
+        lore = [f"Price per unit: {self.pending['price']:,.1f} coins"]
+        if self.cur.startswith("ESSENCE_"):
+            lore.append(f"Selling: {self.pending.get('sell_qty', self.storage.get(self.cur, 0)):,}x "
+                        f"{self.prods[self.cur]['name']}")
+        return bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [
+            S(13, "Sell Offer", 1, "", lore + (["Placing orders is on cooldown!"] if self.cooldown else []))])
 
     def craft_menu(self):
         """'Craft Item': Quick Craft suggestions (slots 16/25/34) for whatever the inventory can make."""
@@ -170,10 +187,16 @@ class FakeBazaar:
         if kind == "sell_amount":
             self.pending["sell_qty"] = int(text)
             self.screen_ = self.sell_price_menu()
+        if kind in ("buy_price", "sell_price"):          # Custom Price
+            self.pending["price"] = round(float(text), 1)
+            self.screen_ = (self.buy_confirm if kind == "buy_price" else self.sell_confirm)()
         if kind == "amount":
             self.pending["amount"] = int(text)
+            cur = self.prods[self.cur]
             self.screen_ = bzgui.Screen("container", "x", "How much do you want to pay?", 5, [
-                S(10, "Same as Top Order", 1, ""), S(12, "Top Order +0.1", 1, ""), S(16, "Custom Price", 1, "")])
+                S(10, "Same as Top Order", 1, "", [f"Unit price: {cur['bid']:,.1f} coins"]),
+                S(12, "Top Order +0.1", 1, "", [f"Unit price: {cur['bid'] + 0.1:,.1f} coins"]),
+                S(16, "Custom Price", 1, "", ["Click to specify!"])])
 
     def execute(self, cmd):
         if cmd == "/craft":
@@ -210,10 +233,13 @@ class FakeBazaar:
             self.pending["sign"] = "amount"
             self.screen_ = bzgui.Screen("sign", "x", "")
         elif name == "Top Order +0.1":
-            p = round(cur["bid"] + 0.1, 1)
-            self.pending["price"] = p
-            self.screen_ = bzgui.Screen("container", "x", "Confirm Buy Order", 6, [
-                S(13, "Buy Order", 1, "", [f"Price per unit: {p:,.1f} coins", f"Order: {self.pending['amount']}x"])])
+            self.pending["price"] = round(cur["bid"] + 0.1, 1)
+            self.screen_ = self.buy_confirm()
+        elif name == "Custom Price":
+            self.pending["sign"] = "buy_price" if "pay" in s.title else "sell_price"
+            self.screen_ = bzgui.Screen("sign", "x", "")
+        elif name in ("Buy Order", "Sell Offer") and self.cooldown:
+            self.chat.append("[Bazaar] Placing orders is on cooldown for up to 1 minute!")
         elif name == "Buy Order":
             self.orders.append(dict(side="BUY", name=cur["name"], amount=self.pending["amount"], filled=0,
                                     price=self.pending["price"], claimed=0))
@@ -230,12 +256,8 @@ class FakeBazaar:
         elif name == "Create Sell Offer":
             self.screen_ = self.sell_price_menu()
         elif name == "Best Offer -0.1":
-            p = round(cur["ask"] - 0.1, 1)
-            self.pending["price"] = p
-            lore = [f"Price per unit: {p:,.1f} coins"]
-            if self.cur.startswith("ESSENCE_"):
-                lore.append(f"Selling: {self.pending.get('sell_qty', self.storage.get(self.cur, 0)):,}x {cur['name']}")
-            self.screen_ = bzgui.Screen("container", "x", "Confirm Sell Offer", 8, [S(13, "Sell Offer", 1, "", lore)])
+            self.pending["price"] = round(cur["ask"] - 0.1, 1)
+            self.screen_ = self.sell_confirm()
         elif name == "Sell Offer":
             if self.cur.startswith("ESSENCE_"):
                 qty = self.pending.pop("sell_qty", self.storage.get(self.cur, 0))
@@ -536,20 +558,51 @@ class ManipulationTest(unittest.TestCase):
         t.cycle()
         self.assertEqual([o["price"] for o in bz.orders], [119.9])
 
-    def test_buy_confirm_refuses_a_bait_price(self):
+    def test_bait_buy_is_bypassed_with_custom_price(self):
         t, bz = self.t, self.bz
         self.bait("bid", 101.0)                            # in-game "Top Order +0.1" would give 101.1 (+1%)
         self.assertAlmostEqual(t.buy_price("ENCHANTED_COAL", 100), 100.1)   # we want 100.1
-        self.assertFalse(t.place_buy("ENCHANTED_COAL", 100, 100.1))
-        self.assertEqual(bz.orders, [])
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", 100, 100.1))
+        self.assertEqual([o["price"] for o in bz.orders], [100.1])         # typed in, not the bait's +0.1
 
-    def test_sell_confirm_refuses_a_bait_price(self):
+    def test_bait_sell_is_bypassed_with_custom_price(self):
         t, bz = self.t, self.bz
         t.ledger.bought("ENCHANTED_COAL", 50, 100.0)
         bz.inv = [(bz.NAME, 50)]
-        self.bait("ask", 116.0)                            # "Best Offer -0.1" would list at 115.9; real sellers at 120
+        self.bait("ask", 117.6)                            # "Best Offer -0.1" would list at 117.5; real sellers at 120
+        self.assertTrue(t.place_sell("ENCHANTED_COAL", 100.0, 50))
+        self.assertEqual([o["price"] for o in bz.orders], [119.9])
+
+    def test_far_off_menu_price_is_skipped(self):
+        t, bz = self.t, self.bz
+        t.ledger.bought("ENCHANTED_COAL", 50, 100.0)
+        bz.inv = [(bz.NAME, 50)]
+        self.bait("ask", 110.0)                            # 8% under: not bait-sized, the data is off: don't guess
         self.assertFalse(t.place_sell("ENCHANTED_COAL", 100.0, 50))
         self.assertEqual(bz.orders, [])
+
+    def test_crowded_new_listing_steps_into_the_spread(self):
+        t, bz = self.t, self.bz
+        p = t.products["ENCHANTED_COAL"]                    # 6 sellers within 1% of the best offer: a penny war
+        p.asks = [{"amount": 900, "pricePerUnit": 120.0 + i * 0.1, "orders": 1} for i in range(6)]
+        t.ledger.bought("ENCHANTED_COAL", 50, 100.0)
+        bz.inv = [(bz.NAME, 50)]
+        self.assertAlmostEqual(t.jump("ENCHANTED_COAL", "sell"), 0.9)       # min(10% of 20, 0.75% of 120)
+        self.assertTrue(t.place_sell("ENCHANTED_COAL", 100.0, 50))
+        self.assertEqual([o["price"] for o in bz.orders], [119.1])
+        t.ledger.note_relist("ENCHANTED_COAL")              # a relist only steps 0.1 (no race to the bottom)
+        self.assertAlmostEqual(t.jump("ENCHANTED_COAL", "sell"), 0.1)
+
+    def test_order_cooldown_waits_instead_of_clicking(self):
+        t, bz = self.t, self.bz
+        bz.cooldown = True
+        self.assertFalse(t.place_buy("ENCHANTED_COAL", 100, 100.1))
+        self.assertTrue(t.cooling())
+        bz.cooldown = False
+        self.assertFalse(t.place_buy("ENCHANTED_COAL", 100, 100.1))         # still cooling: no menus opened
+        self.assertEqual(bz.orders, [])
+        t.cooldown_until = 0
+        self.assertTrue(t.place_buy("ENCHANTED_COAL", 100, 100.1))
 
     def test_spiked_price_is_valued_at_the_median(self):
         t = self.t

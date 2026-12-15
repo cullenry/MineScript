@@ -117,6 +117,25 @@ Each entry records the date, what changed, decisions made, and what's next.
     Used by margin_for, so flips and crafts stop buying into a pump.
   Live check 15:00: no bait or spike on any held item, so normal trading is unaffected. Tests: ManipulationTest
   (5; they fail on the old code). Sim helper set_price() moves the book levels too. 79 tests pass.
+- 14:56 + 14:59 recordings (user, trader stopped): Cobblestone buy/cancel/claim/sell, the four sell-price buttons
+  (Same as Best Offer / Best Offer -0.1 / 10% of Spread / Custom Price), Custom Price -> sign -> Confirm (an overbid
+  is refused: "Error! Invalid price! ... Allowed overbid: <spread>"), the confirm lore "Placing orders is on cooldown!",
+  and Order options -> "Flip Order" ("Directly create a new sell offer for Nx products"). Flip Order was greyed out both
+  times ("can't be flipped until it is filled!"). A fully filled order's lore says "Right-click for options!"
+  (left click = claim). NOT yet recorded: what happens after an enabled Flip Order is clicked.
+  The user also cancelled the trader's Whale Bait buy (3.15m) and the Fine Ruby remainder by hand, and sold the 26
+  Fine Ruby (+~75k). The ledger catches up from latest.log on the next start.
+- Pricing via Custom Price (user OK'd): every order has a target. Sells: sell_target = bait-free best offer - jump.
+  Buys: buy_target = bait-free top + jump (kept below the best offer). jump = 0.1, or for a NEW order in a penny war
+  (CROWD_RIVALS=6 rivals within 1%) min(10% of spread, JUMP_MAX=0.75% of price). Relists always step 0.1 (no race
+  down). set_price(): click the preset button if its "Unit price" lore matches the target (or beats it when no jump
+  is meant), else Custom Price + sign. A menu price more than price_tolerance (3%) from the target is skipped (stale
+  data), so Custom Price only bridges bait-sized gaps. Cooldown: confirm lore or chat "on cooldown" -> no orders for
+  COOLDOWN_S=60. A craft group isn't dropped for it; new step 3b tops up missing ingredient orders later.
+  Live check: most traded items have 6+ rivals at the top, so new orders often step 0.6-0.75% (a 1.5% cap was too
+  generous: up to 3% of margin per flip). Tests: ManipulationTest now 8 (Custom Price bait bypass, crowded jump,
+  far-off skip, cooldown); the fake models Unit-price lore + Custom Price. 82 tests pass.
+- NEXT for Flip Order: the user records right-click on a 100%-filled buy order -> Flip Order -> the screens -> confirm.
 - NEXT: the user restarts the trader (`\bzauto dry` first is wise), then watches trader.log for `craft plan:`,
   `Crafted`, `Dropping the ... craft`, `craft group ... over`. Step 2 (multi-step chains) waits for that.
 

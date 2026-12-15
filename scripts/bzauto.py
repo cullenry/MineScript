@@ -78,6 +78,12 @@ BAIT_COINS = 50_000         # a price level only counts as real competition once
 BAIT_FRAC = 0.10            # this many coins AND this share of our amount; smaller ones are ignored (they fill & vanish)
 BAIT_SLIP = 0.005           # the confirm screen may beat the bait-free price by at most this (else a bait is on top: wait)
 SPIKE_Z = 2.0               # a live best offer this many std-devs over its 7-day mean is a spike: value it at the median
+# Pricing (2026-12-15). Every order gets a target price; if the menu's "Top Order +0.1" / "Best Offer -0.1" button
+# matches it the trader clicks that, otherwise it types the target in with "Custom Price".
+CROWD_RIVALS = 6            # this many rival orders within 1% of the best price = a penny war...
+JUMP_SPREAD = 0.10          # ...so a NEW order steps this share of the spread ahead (Hypixel's "10% of Spread")...
+JUMP_MAX = 0.0075           # ...but never more than this share of the price. Relists only step 0.1 (no race down).
+COOLDOWN_S = 60             # "Placing orders is on cooldown!": no new orders for this long
 ANTI_AFK = True
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -122,6 +128,8 @@ L = {
     "confirm_sell": ["Sell Offer"],
     "cancel_order": ["Cancel Order", "Cancel Offer", "Cancel"],
     "price_line": ["price per unit", "unit price", "per unit"],
+    "custom_price": ["Custom Price"],
+    "price_title": ["How much do you want to pay", "At what price are you selling"],
 }
 # ----------------------------------------------------------------------------
 
@@ -260,6 +268,7 @@ class Trader:
         self.craft_fails = {}              # craft output -> Quick Craft attempts in a row that made nothing
         self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
         self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
+        self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
 
     # ---------------- events / pacing
     def pump(self):
@@ -430,6 +439,8 @@ class Trader:
             time.sleep(min(0.1, left))
 
     def on_chat(self, msg: str):
+        if "placing orders is on cooldown" in msg.lower():
+            self.cooldown_until = time.time() + COOLDOWN_S
         ev = self.T.parse_chat(msg)
         if not ev:
             return
@@ -767,8 +778,96 @@ class Trader:
         return None
 
     # ---------------- actions
-    def place_buy(self, pid, qty, expect):
+    def cooling(self):
+        return time.time() < self.cooldown_until
+
+    @staticmethod
+    def unit_price(slot):
+        """'Unit price: 455.1 coins' from a pricing button's lore."""
+        for line in (slot.lore if slot else []):
+            if line.lower().startswith("unit price"):
+                from bz.trader import parse_num
+                return parse_num(line.split(":", 1)[-1])
+        return None
+
+    def jump(self, pid, side):
+        """How far a NEW order steps past the best price: 0.1, or into the spread when the top is crowded
+        (a penny war). Never on relists, so undercut wars can't walk the price down in big steps."""
+        prod = self.products.get(pid)
+        it = self.ledger.items.get(pid)
+        if not prod or (it and [t for t in it.relists if time.time() - t < 3600]):
+            return 0.1
+        from bz.book import near_top_orders
+        rivals = near_top_orders((prod.bids if side == "buy" else prod.asks) or [])
+        bid, ask = self.real_top(pid, "bid"), self.real_top(pid, "ask")
+        if rivals < CROWD_RIVALS or not bid or not ask or ask <= bid:
+            return 0.1
+        return max(0.1, round(min(JUMP_SPREAD * (ask - bid), JUMP_MAX * (ask if side == "sell" else bid)), 1))
+
+    def sell_target(self, pid, qty):
+        """Our sell offer price: bait-free best offer minus the jump, never at or below the top buy order."""
+        ask = self.real_top(pid, "ask", qty)
+        if not ask:
+            return None
+        p = ask - self.jump(pid, "sell")
+        bid = self.real_top(pid, "bid")
+        return round(max(p, bid + 0.1) if bid and bid + 0.1 < ask else p, 1)
+
+    def set_price(self, s, key, target, side, name):
+        """On the price screen: click the preset button (key) when it gives the target (or better for us), else
+        type the target in with Custom Price. Returns the confirm screen, or None."""
+        btn = find(s, key)
+        bp = self.unit_price(btn)
+        better = bp is not None and (bp <= target + 0.05 if side == "buy" else bp >= target - 0.05)
+        exact = bp is not None and abs(bp - target) < 0.05
+        custom = find(s, "custom_price")
+        if bp is not None and not self.T.price_ok(bp, target, self.ts):
+            # far off (> price_tolerance): the API snapshot is stale or the market jumped; don't guess
+            self.fail(f"{name}: the menu's price {bp:,.1f} is far from the expected {target:,.1f}; skipped", s)
+            return None
+        if btn and (bp is None or exact or (better and self.jump_off)):
+            self.click(btn)
+        elif custom:
+            log(f"{name}: preset gives {bp}, target {target:,.1f}: typing it with Custom Price")
+            self.click(custom)
+            if not self.wait(lambda x: x is not None and x.kind == "sign"):
+                self.fail("price sign didn't open", self.gui.screen())
+                return None
+            self.sleep(human(*CLICK_DELAY))
+            self.gui.fill_sign(f"{target:.1f}")
+        elif btn:
+            self.click(btn)
+        else:
+            self.fail(f"no price button for {name}", s)
+            return None
+        title = "confirm_buy_title" if side == "buy" else "confirm_sell_title"
+        btn_key = "confirm_buy" if side == "buy" else "confirm_sell"
+        c = self.wait(lambda x: title_has(x, title) and find_btn(x, btn_key) is not None)
+        if c is None:
+            cur = self.gui.screen()
+            err = next((l for sl in (cur.slots if cur else []) for l in sl.lore if "invalid price" in l.lower()
+                        or "too much" in l.lower()), None)
+            self.fail(f"Hypixel refused {name} at {target:,.1f}: {err}" if err else
+                      f"no {side} confirm screen", cur)
+        return c
+
+    def confirm_blocked(self, s, name):
+        """Confirm screens that can't be confirmed: all 14 slots used, or the placing cooldown."""
+        if self.too_many_orders(s):
+            return self.fail(f"all order slots are in use; {name} skipped", s) or True
+        if any("on cooldown" in l.lower() for sl in s.slots for l in sl.lore):
+            self.cooldown_until = time.time() + COOLDOWN_S
+            return self.fail(f"Hypixel's order cooldown; no new orders for {COOLDOWN_S}s", s) or True
+        return False
+
+    def place_buy(self, pid, qty, expect, jumped=False):
+        """Buy order for qty at `expect` per unit (the target: bait-free top +0.1, or more for a crowded new
+        order). jumped=True: the target deliberately beats the top by more than 0.1."""
         name = self.names.get(pid)
+        if self.cooling():
+            log(f"order cooldown: not buying {name} now")
+            return False
+        self.jump_off = not jumped
         s = self.open_product(pid)
         if not s:
             return False
@@ -782,15 +881,14 @@ class Trader:
             return self.fail("amount sign didn't open", self.gui.screen())
         self.sleep(human(*CLICK_DELAY))
         self.gui.fill_sign(str(int(qty)))
-        s = self.wait(lambda s: find(s, "top_plus") is not None)
+        s = self.wait(lambda s: find(s, "top_plus") is not None or find(s, "custom_price") is not None)
         if not s:
-            return self.fail("no 'Top Order +0.1' button after the amount", self.gui.screen())
-        s = self.click(find(s, "top_plus"))
-        s = self.wait(lambda s: title_has(s, "confirm_buy_title") and find_btn(s, "confirm_buy") is not None)
+            return self.fail("no price screen after the amount", self.gui.screen())
+        s = self.set_price(s, "top_plus", round(expect, 1), "buy", name)
         if not s:
-            return self.fail("no buy-order confirm screen", self.gui.screen())
-        if self.too_many_orders(s):
-            return self.fail(f"all order slots are in use; {name} not bought", s)
+            return False
+        if self.confirm_blocked(s, name):
+            return False
         seen = self.confirm_price(s)
         if seen is None:
             return self.fail("can't read the price on the confirm screen; skipped", s)
@@ -860,6 +958,19 @@ class Trader:
         """Where our buy order should go: bait-free top buy order +0.1."""
         top = self.real_top(pid, "bid", qty)
         return top + 0.1 if top else None
+
+    def buy_target(self, pid, qty=1):
+        """A NEW buy order's price: bait-free top + the jump (more than 0.1 in a penny war), kept below the best
+        offer. -> (price, jumped)"""
+        top = self.real_top(pid, "bid", qty)
+        if not top:
+            return None, False
+        p = top + self.jump(pid, "buy")
+        ask = self.real_top(pid, "ask")
+        if ask and p >= ask - 0.1:
+            p = max(top + 0.1, ask - 0.2)
+        p = round(p, 1)
+        return p, p > top + 0.15
 
     # ---------------- craft groups (all ingredients of one craft plan share craft_to)
     def craft_members(self, out):
@@ -1026,9 +1137,15 @@ class Trader:
         return s is not None and any("too many orders" in l.lower() for sl in s.slots for l in sl.lore)
 
     def place_sell(self, pid, floor, qty=None):
-        """Create Sell Offer at Best Offer -0.1. Inventory items: Hypixel sells every one you carry. Storage items
-        (essence, recorded 2026-12-15): it first asks 'How many are you selling?', so type in qty (ours only)."""
+        """Create Sell Offer at our target price (sell_target: bait-free best -0.1, or a step into the spread for a
+        crowded new listing). Inventory items: Hypixel sells every one you carry. Storage items (essence, recorded
+        2026-12-15): it first asks 'How many are you selling?', so type in qty (ours only)."""
         name = self.names.get(pid)
+        if self.cooling():
+            log(f"order cooldown: not listing {name} now")
+            return False
+        target = self.sell_target(pid, qty or 1)
+        self.jump_off = target is None or self.jump(pid, "sell") <= 0.1
         s = self.open_product(pid)
         if not s:
             return False
@@ -1048,12 +1165,17 @@ class Trader:
             s = self.wait(lambda s: find(s, "best_minus") is not None)
         if not s:
             return self.fail(f"no 'Best Offer -0.1' button for {name}", self.gui.screen())
-        s = self.click(find(s, "best_minus"))
-        s = self.wait(lambda s: title_has(s, "confirm_sell_title") and find_btn(s, "confirm_sell") is not None)
-        if not s:
-            return self.fail("no sell-offer confirm screen", self.gui.screen())
-        if self.too_many_orders(s):
-            return self.fail(f"all order slots are in use; {name} not listed", s)
+        if target is None:
+            s = self.click(find(s, "best_minus"))
+            s = self.wait(lambda s: title_has(s, "confirm_sell_title") and find_btn(s, "confirm_sell") is not None)
+            if not s:
+                return self.fail("no sell-offer confirm screen", self.gui.screen())
+        else:
+            s = self.set_price(s, "best_minus", max(target, floor), "sell", name)
+            if not s:
+                return False
+        if self.confirm_blocked(s, name):
+            return False
         seen = self.confirm_price(s)
         if seen is None:
             return self.fail("can't read the price on the confirm screen; skipped", s)
@@ -1063,9 +1185,9 @@ class Trader:
             return self.fail(f"the confirm screen sells {selling:,.0f} {name}, more than the trader's {qty:,}", s)
         if seen < floor:
             return self.fail(f"{name} sell price {seen:,.1f} is under our floor {floor:,.1f}; holding", s)
-        real = self.real_top(pid, "ask", qty or 1)
-        if real and seen < real - 0.1 - max(real * BAIT_SLIP, 0.15):
-            return self.fail(f"{name}: 'Best Offer -0.1' gives {seen:,.1f} but real sellers are at {real:,.1f} "
+        want = max(target, floor) if target else None
+        if want and seen < want - max(want * BAIT_SLIP, 0.15):
+            return self.fail(f"{name}: the confirm screen lists at {seen:,.1f} but we want {want:,.1f} "
                              f"(a small offer underneath?); holding", s)
         if self.dry:
             say(f"§7DRY: would list §f{name} §7@ {seen:,.1f}")
@@ -1387,8 +1509,24 @@ class Trader:
             it = self.ledger.get(pid)
             if qty >= 1 and n_orders < self.slots_max and price and self.place_buy(pid, qty, price):
                 n_orders += 1
-            elif it.craft_to:                  # one ingredient short = no complete sets: the craft goes as a unit
+            elif it.craft_to and not self.cooling():   # one ingredient short = no complete sets: drop the unit
                 self.drop_group(it.craft_to, f"couldn't re-place the {self.names.get(pid)} order")
+
+        # 3b) craft groups missing an ingredient order (placing was on cooldown): place it now
+        for out in self.craft_groups():
+            members = self.craft_members(out)
+            if self.dry or any(it.craft_stop for it in members.values()):
+                continue
+            for i, it in members.items():
+                need = it.craft_n * it.craft_q - it.lot.qty
+                if it.buy_started or need < 1 or n_orders >= self.slots_max or self.cooling():
+                    continue
+                price = self.buy_price(i, need)
+                if price and self.place_buy(i, need, price):
+                    n_orders += 1
+                elif not self.cooling():
+                    self.drop_group(out, f"couldn't place the {self.names.get(i)} order")
+                    break
 
         # 4) new flips
         free = self.slots_max - n_orders
@@ -1418,7 +1556,8 @@ class Trader:
                 for i, _ in ings:              # stack size unknown: one look at its Bazaar page teaches it
                     if i not in self.stacks and self.open_product(i):
                         self.leave()
-                prices = {i: self.buy_price(i, p.n * q) for i, q in ings}
+                targets = {i: self.buy_target(i, p.n * q) for i, q in ings}
+                prices = {i: t[0] for i, t in targets.items()}
                 if not all(prices.values()):
                     continue
                 per_craft = sum(q * prices[i] for i, q in ings)
@@ -1433,9 +1572,11 @@ class Trader:
                     + " + ".join(f"{n * q:,} {self.names.get(i)}" for i, q in ings))
                 placed = 0
                 for i, q in ings:
-                    if self.place_buy(i, n * q, prices[i]):
+                    if self.place_buy(i, n * q, prices[i], jumped=targets[i][1]):
                         placed += 1
                         free -= 1
+                    elif self.cooling():       # Hypixel's cooldown: the top-up step places the rest later
+                        break
                     else:                      # a set with a missing ingredient can't be crafted: drop it all
                         self.drop_group(out, f"couldn't place the {self.names.get(i)} order")
                         break
@@ -1444,13 +1585,13 @@ class Trader:
                 ok = False                     # slots already counted per ingredient
             else:
                 pid = p.opp.output
-                price = self.buy_price(pid, p.n)
+                price, jumped = self.buy_target(pid, p.n)
                 if not price:
                     continue
                 n = min(p.n, int(left / (price * (1 + self.ts.price_tolerance))))
                 if n < 1:
                     break
-                ok = self.place_buy(pid, n, price)
+                ok = self.place_buy(pid, n, price, jumped=jumped)
             if ok:
                 free -= 1
             if free <= 0:
