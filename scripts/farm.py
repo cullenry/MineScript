@@ -184,6 +184,8 @@ CROP_BLOCKS = {"wheat": ("wheat",), "carrot": ("carrots",), "potato": ("potatoes
 ROW_END_LOOK = (0.8, 1.8)      # rows mode: a lane ends when neither of these points (blocks, along the lane) holds a crop
 ROW_STEP_MAX = 4               # rows mode: look this far ahead for the next crop column
 ROW_STEP_SLACK = 0.35          # rows mode: how far off the new column's centre still counts as in it
+ROW_STOP_EARLY = 0.3           # rows mode (\farm auto): stop a lane this far before the last crop's centre...
+ROW_STOP_REACT = 0.25          # ...plus this many seconds of walking (the loop's reaction time + sliding)
 PASSABLE = ("air", "cave_air", "water", "short_grass", "tall_grass", "fern", "snow", "light")
 
 
@@ -259,7 +261,7 @@ def plan_field(cells, near):
     d = "right" if strafe_axis(yaw, "right") == lane_vec else "left"
     xy = (lambda cc, rr: (cc + 0.5, rr + 0.5)) if along_z else (lambda cc, rr: (rr + 0.5, cc + 0.5))
     return {"start": xy(c0, r0), "end": xy(c1, r1), "yaw": yaw, "dir": d, "lanes": len(cols),
-            "along": "z" if along_z else "x", "length": hi - lo + 1}
+            "along": "z" if along_z else "x", "length": hi - lo + 1, "span": (lo + 0.5, hi + 0.5)}
 
 
 def release_all():
@@ -394,6 +396,8 @@ class Farmer:
         self.rows = cfg.get("step") == "rows"
         self.step = 1.0 if self.rows else float(cfg.get("step", 0) or 0)
         self.crop_blocks = CROP_BLOCKS.get(cfg.get("crop"), ())
+        self.span = tuple(cfg["span"]) if self.rows and cfg.get("span") else None   # (first, last) crop centre on a lane
+        self.lane_axis = 2 if cfg.get("along", "z") == "z" else 0
         self.radius = xz_dist(self.start, self.end) + LEAVE_MARGIN
         self.chat = trader if trader is not None else _Chat()
         self.probe = probe
@@ -724,7 +728,12 @@ class Farmer:
                 stuck = (now - lane_t > LANE_GRACE and self.hist and now - self.hist[0][0] >= STUCK_SECS * 0.9
                          and xz_dist(self.hist[0][1], p) < STUCK_MOVE)
                 if self.rows and not stuck and now - lane_t > LANE_GRACE:
-                    stuck = row_ended(m.getblock, p, strafe_axis(self.base_rot[0], self.dir), self.crop_blocks)
+                    if self.span:                          # we know where the rows end: stop by position
+                        left = self.lane_left(p)
+                        speed = (xz_dist(self.hist[0][1], p) / max(0.05, now - self.hist[0][0])) if self.hist else 0.0
+                        stuck = left <= ROW_STOP_EARLY + speed * ROW_STOP_REACT
+                    else:
+                        stuck = row_ended(m.getblock, p, strafe_axis(self.base_rot[0], self.dir), self.crop_blocks)
                 if stuck and not falling:
                     self.next_lane(forward=self.step > 0)
                     lane_t, lane_y = time.time(), m.player().position[1]
@@ -735,9 +744,36 @@ class Farmer:
             self.farm_secs += time.time() - t0
         return why
 
+    def lane_sign(self):
+        v = strafe_axis(self.base_rot[0], self.dir)
+        return v[0] if self.lane_axis == 0 else v[1]
+
+    def lane_left(self, p):
+        """Rows mode with a known span: blocks left to the last crop's centre on this lane (negative = past it)."""
+        sign = self.lane_sign()
+        target = self.span[1] if sign > 0 else self.span[0]
+        return (target - p[self.lane_axis]) * sign
+
+    def back_into_lane(self):
+        """Slid past the last crop: strafe back until on it (never off the end of the rows)."""
+        time.sleep(0.15)                                    # let the slide finish
+        if self.lane_left(m.player().position) >= -0.4:
+            return
+        back = "left" if self.dir == "right" else "right"
+        self.press_dir(back, True)
+        end = time.time() + 1.5
+        try:
+            while time.time() < end and self.lane_left(m.player().position) < -0.15:
+                time.sleep(0.02)
+        finally:
+            self.press_dir(back, False)
+        time.sleep(0.1)
+
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
         self.lanes += 1
+        if self.rows and self.span:
+            self.back_into_lane()
         if forward and self.rows:
             self.row_step()
         elif forward:
@@ -1309,7 +1345,8 @@ def cmd_setup(args):
     cfg = load_config()
     cfg.update({"crop": crop, "start": pos, "yaw": round(yaw, 1), "pitch": round(pitch, 1),
                 "slot": selected_slot(), "dir": d, "step": step})
-    cfg.pop("end", None)
+    for k in ("end", "span", "along"):
+        cfg.pop(k, None)
     save_config(cfg)
     m.echo(f"{TAG} §aSaved: {crop}, start {pos[0]:.1f} {pos[1]:.1f} {pos[2]:.1f}, yaw {yaw:.1f} pitch {pitch:.1f}, "
            f"first lane {d}, {'rows (a /desk preset)' if step == 'rows' else 'step ' + str(step) if step else 'drop'} "
@@ -1366,7 +1403,8 @@ def cmd_auto(args):
     cfg = load_config()
     cfg.update({"crop": name, "start": (plan["start"][0], feet, plan["start"][1]),
                 "end": (plan["end"][0], feet, plan["end"][1]), "yaw": plan["yaw"], "pitch": AUTO_PITCH,
-                "slot": slot if slot is not None else selected_slot(), "dir": plan["dir"], "step": "rows"})
+                "slot": slot if slot is not None else selected_slot(), "dir": plan["dir"], "step": "rows",
+                "span": plan["span"], "along": plan["along"]})
     save_config(cfg)
     log(f"auto: {name}, {len(cells)} crops, {plan['lanes']} lanes x {plan['length']} along {plan['along']}, "
         f"start {cfg['start']}, end {cfg['end']}, yaw {plan['yaw']}, first lane {plan['dir']}")

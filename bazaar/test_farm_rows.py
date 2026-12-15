@@ -72,6 +72,7 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(p["yaw"], -90.0)                          # face east, across the rows
         self.assertEqual(p["dir"], "right")                        # first lane south
         self.assertEqual(p["end"], (44.5, -142.5))                 # 80 lanes: back at the north end
+        self.assertEqual(p["span"], (-142.5, -49.5))               # first and last crop centre on a lane
 
     def test_plot1_from_the_south_east(self):
         p = farm.plan_field(plot1(), (40, -55))
