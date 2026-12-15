@@ -55,5 +55,46 @@ class RowsTest(unittest.TestCase):
         self.assertIsNone(farm.next_row(preset, (12.5, FEET, 3.5), (1, 0), CROPS))
 
 
+def plot1():
+    """Plot 1 as \\farm probe map read it: crop columns x -45..44 minus a beam every 9th (x -41, -32, ... 40),
+    rows along z -143..-50, one missing crop at (0, -74)."""
+    beams = set(range(-41, 41, 9))
+    return {(x, z) for x in range(-45, 45) if x not in beams for z in range(-143, -49)} - {(0, -74)}
+
+
+class AutoTest(unittest.TestCase):
+    def test_plot1_from_the_north_west(self):
+        p = farm.plan_field(plot1(), (-40, -130))
+        self.assertEqual(p["lanes"], 80)
+        self.assertEqual(p["along"], "z")
+        self.assertEqual(p["length"], 94)
+        self.assertEqual(p["start"], (-44.5, -142.5))
+        self.assertEqual(p["yaw"], -90.0)                          # face east, across the rows
+        self.assertEqual(p["dir"], "right")                        # first lane south
+        self.assertEqual(p["end"], (44.5, -142.5))                 # 80 lanes: back at the north end
+
+    def test_plot1_from_the_south_east(self):
+        p = farm.plan_field(plot1(), (40, -55))
+        self.assertEqual(p["start"], (44.5, -49.5))
+        self.assertEqual(p["yaw"], 90.0)                           # face west
+        self.assertEqual(p["dir"], "right")                        # facing west, right is north
+        self.assertEqual(p["end"], (-44.5, -49.5))
+
+    def test_odd_lanes_end_at_the_far_end(self):
+        cells = {(x, z) for x in range(0, 3) for z in range(0, 30)}
+        p = farm.plan_field(cells, (0, 0))
+        self.assertEqual(p["end"], (2.5, 29.5))
+
+    def test_rows_along_x(self):
+        cells = {(x, z) for x in range(0, 40) for z in range(0, 6)}
+        p = farm.plan_field(cells, (0, 0))
+        self.assertEqual(p["along"], "x")
+        self.assertEqual(p["yaw"], 0.0)                            # face south (+z), across the rows
+        self.assertEqual(farm.strafe_axis(p["yaw"], p["dir"]), (1, 0))
+
+    def test_nothing_there(self):
+        self.assertIsNone(farm.plan_field(set(), (0, 0)))
+
+
 if __name__ == "__main__":
     unittest.main()

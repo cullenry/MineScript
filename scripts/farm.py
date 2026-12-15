@@ -13,6 +13,10 @@ Usage (in-game chat):
                 Stand IN the first column at one end, face across the rows (toward the others), and look down
                 steeply (~65-75 deg) so the crosshair is on the crop you stand in.
         Then set your Garden spawn on this spot, so /warp garden brings you back here.
+  \\farm auto [crop] [solo [hours H] | run <cap> ...]
+        For a /desk preset farm (rows mode): stand anywhere on the plot. It finds the crop rows, saves the farm
+        (start at the corner nearest you, end, angle, hoe slot), flies you to the start and farms (solo by default).
+        Every lap it /warp garden's back and flies to the start if your Garden spawn isn't on it.
   \\farm end                    stand where the farm FINISHES (the last lane's end) and run this
   \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
   \\farm solo [hours H]          farm only, no trading
@@ -220,6 +224,42 @@ def next_row(getblock, pos, f, crops):
         if b not in PASSABLE:
             jump = True
     return None
+
+
+AUTO_PITCH = 70.0              # \farm auto: look this far down (crosshair on the crop you stand in)
+AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
+
+
+def plan_field(cells, near):
+    """\farm auto: the lanes of a rows farm from its crop cells {(x, z)}. Starts at the corner nearest `near`
+    (x, z). Returns {start: (x, z), end: (x, z), yaw, dir, lanes, along} or None."""
+    if len(cells) < 20:
+        return None
+    adj_z = sum((x, z + 1) in cells for x, z in cells)
+    adj_x = sum((x + 1, z) in cells for x, z in cells)
+    along_z = adj_z >= adj_x                                # rows run along z: lanes along z, step along x
+    col = (lambda c: c[0]) if along_z else (lambda c: c[1])
+    run = (lambda c: c[1]) if along_z else (lambda c: c[0])
+    counts = {}
+    for c in cells:
+        counts[col(c)] = counts.get(col(c), 0) + 1
+    cols = sorted(k for k, n in counts.items() if n >= AUTO_MIN_COL * max(counts.values()))
+    lo, hi = min(run(c) for c in cells if col(c) in cols), max(run(c) for c in cells if col(c) in cols)
+    nx, nz = near
+    near_col, near_run = (nx, nz) if along_z else (nz, nx)
+    c0 = cols[0] if abs(near_col - cols[0]) <= abs(near_col - cols[-1]) else cols[-1]
+    r0 = lo if abs(near_run - lo) <= abs(near_run - hi) else hi
+    step = 1 if c0 == cols[0] else -1                        # we walk across the columns this way
+    lane = 1 if r0 == lo else -1                             # the first lane goes this way
+    c1 = cols[-1] if step == 1 else cols[0]
+    r1 = r0 if len(cols) % 2 == 0 else (hi if r0 == lo else lo)
+    f = (step, 0) if along_z else (0, step)
+    yaw = {(1, 0): -90.0, (-1, 0): 90.0, (0, 1): 0.0, (0, -1): 180.0}[f]
+    lane_vec = (0, lane) if along_z else (lane, 0)
+    d = "right" if strafe_axis(yaw, "right") == lane_vec else "left"
+    xy = (lambda cc, rr: (cc + 0.5, rr + 0.5)) if along_z else (lambda cc, rr: (rr + 0.5, cc + 0.5))
+    return {"start": xy(c0, r0), "end": xy(c1, r1), "yaw": yaw, "dir": d, "lanes": len(cols),
+            "along": "z" if along_z else "x", "length": hi - lo + 1}
 
 
 def release_all():
@@ -590,9 +630,14 @@ class Farmer:
                     raise Interrupt(f"{WARP_CMD} didn't move you")
                 self.sleep_plain(human(0.6, 1.2))       # let the chunk and position settle
                 p = tuple(m.player().position)
-                if xz_dist(p, self.start) > START_RADIUS:
+                if xz_dist(p, self.start) > 2 * PLOT_SIZE:
                     raise Interrupt(f"{WARP_CMD} landed {xz_dist(p, self.start):.0f} blocks from the farm start. "
                                     f"Set your Garden spawn on the farm start.")
+                if xz_dist(p, self.start) > START_RADIUS:        # spawn elsewhere in the Garden: fly over
+                    log(f"{WARP_CMD} landed {xz_dist(p, self.start):.0f} blocks from the farm start: flying there")
+                    self.last_pos = p
+                    self.warping = False
+                    self.go_to_start()
             finally:
                 self.last_pos = tuple(m.player().position)
                 self.warping = False
@@ -919,6 +964,52 @@ class Farmer:
             for press in (m.player_press_forward, m.player_press_jump, m.player_press_sneak):
                 press(False)
 
+    def walk_to(self, x, z, tol=0.2, secs=8.0):
+        """Walk (sneaking for the last block) until within `tol` of (x, z)."""
+        end = time.time() + secs
+        try:
+            while time.time() < end:
+                p = m.player().position
+                dx, dz = x - p[0], z - p[2]
+                d = math.hypot(dx, dz)
+                if d <= tol:
+                    return True
+                yaw = -math.degrees(math.atan2(dx, dz))
+                if ang_diff(yaw, m.player_orientation()[0]) > 20:
+                    m.player_press_forward(False)
+                    self.set_rotation(yaw, 35.0)
+                m.player_press_sneak(d < 1.2)
+                m.player_press_forward(True)
+                self.pump()
+                time.sleep(0.03)
+            return False
+        finally:
+            m.player_press_forward(False)
+            m.player_press_sneak(False)
+
+    def go_to_start(self):
+        """Get onto the farm start from anywhere in the Garden: fly over to it, land, then walk the last bit."""
+        sx, sy, sz = self.start
+        p = m.player().position
+        if xz_dist(p, self.start) > START_RADIUS or abs(p[1] - sy) > 2.5:
+            if self.probe is None or not self.fly(True):
+                raise Interrupt(f"can't fly to the farm start ({sx:.0f} {sy:.0f} {sz:.0f}); stand on it and start again")
+            self.hunting = True                     # (the watchdog allows flying speeds and distances)
+            try:
+                self.climb(max(p[1], sy) + 5)
+                if not self.fly_to_point((sx, sy + 5 + 1.62, sz), near=1.0, secs=45.0):
+                    raise Interrupt(f"couldn't fly to the farm start ({sx:.0f} {sy:.0f} {sz:.0f})")
+            finally:
+                self.hunting = False
+        self.land()
+        if not self.walk_to(sx, sz):
+            raise Interrupt(f"couldn't walk onto the farm start ({sx:.1f} {sz:.1f})")
+        self.last_pos = tuple(m.player().position)
+        self.dir = self.first_dir
+        self.set_rotation(*self.farm_rotation())
+        if self.slot is not None and selected_slot() != self.slot:
+            m.player_inventory_select_slot(self.slot)
+
     def plot_centre(self):
         return tuple(round(v / PLOT_SIZE) * PLOT_SIZE for v in (self.start[0], self.start[2]))
 
@@ -1135,7 +1226,7 @@ class Farmer:
         next_break = self.farm_secs + random.uniform(*BREAK_EVERY_MIN) * 60 if BREAK_EVERY_MIN else None
         if self.slot is not None and selected_slot() != self.slot:
             m.player_inventory_select_slot(self.slot)
-        self.land()
+        self.go_to_start()
         while True:
             try:
                 why = self.segment(human(SEGMENT_MIN[0], SEGMENT_MIN[1]))
@@ -1225,6 +1316,67 @@ def cmd_setup(args):
            f"between lanes, tool in slot {cfg['slot']}.")
     m.echo(f"{TAG} §fNow set your Garden spawn HERE (so {WARP_CMD} lands here), then walk to the farm's end and "
            f"run §e\\farm end§f.")
+
+
+def scan_crops(crops, r=PLOT_SIZE // 2):
+    """The crop cells {(x, z)} of the plot you're on, at the height with the most of them, and that height."""
+    p = m.player().position
+    cx, cz = (round(v / PLOT_SIZE) * PLOT_SIZE for v in (p[0], p[2]))
+    xs, zs = range(cx - r, cx + r), range(cz - r, cz + r)
+    best, best_y = set(), None
+    for y in range(round(p[1]) - 4, round(p[1]) + 5):
+        pos = [[x, y, z] for z in zs for x in xs]
+        got = []
+        for i in range(0, len(pos), 4096):
+            got += m.getblocklist(pos[i:i + 4096])
+        cells = {(q[0], q[2]) for q, b in zip(pos, got) if block_id(b) in crops}
+        if len(cells) > len(best):
+            best, best_y = cells, y
+    return best, best_y
+
+
+def hoe_slot():
+    try:
+        for it in m.player_inventory():
+            if it.slot is not None and 0 <= it.slot <= 8 and "hoe" in (it.item or "").lower():
+                return it.slot
+    except Exception:
+        pass
+    return None
+
+
+def cmd_auto(args):
+    """\farm auto [crop] [solo [hours H] | run <cap> ...]: find the farm on this plot, save it, go to its start, farm."""
+    low = [a.lower() for a in args]
+    crop = low[0] if low and low[0] in CROPS else None
+    rest = args[1:] if crop else args
+    found = None
+    for name in ([crop] if crop else list(CROPS)):
+        cells, y = scan_crops(CROP_BLOCKS[name])
+        if found is None or len(cells) > len(found[1]):
+            found = (name, cells, y)
+    name, cells, y = found
+    p = m.player().position
+    plan = plan_field(cells, (p[0], p[2]))
+    if plan is None:
+        m.echo(f"{TAG} §cNo crop farm found on this plot. Stand on the plot you want farmed and try again.")
+        return
+    feet = y - 1 + 0.9375                                   # standing on the farmland under the crops
+    slot = hoe_slot()
+    cfg = load_config()
+    cfg.update({"crop": name, "start": (plan["start"][0], feet, plan["start"][1]),
+                "end": (plan["end"][0], feet, plan["end"][1]), "yaw": plan["yaw"], "pitch": AUTO_PITCH,
+                "slot": slot if slot is not None else selected_slot(), "dir": plan["dir"], "step": "rows"})
+    save_config(cfg)
+    log(f"auto: {name}, {len(cells)} crops, {plan['lanes']} lanes x {plan['length']} along {plan['along']}, "
+        f"start {cfg['start']}, end {cfg['end']}, yaw {plan['yaw']}, first lane {plan['dir']}")
+    m.echo(f"{TAG} §aFound a {name} farm: {plan['lanes']} rows x {plan['length']} blocks. Going to its start "
+           f"({plan['start'][0]:.0f}, {plan['start'][1]:.0f}).")
+    sub = [a.lower() for a in rest]
+    if sub and sub[0] == "run":
+        cmd_farm(rest[1:], trade=True)
+    else:
+        cmd_farm(rest[1:] if sub and sub[0] == "solo" else rest, trade=False)
 
 
 def cmd_end():
@@ -1431,6 +1583,8 @@ def main(args):
     rest = args[1:]
     if cmd == "setup":
         cmd_setup(rest)
+    elif cmd == "auto":
+        cmd_auto(rest)
     elif cmd == "end":
         cmd_end()
     elif cmd == "status":
