@@ -140,6 +140,9 @@ _ICONS = re.compile(r"[\ue000-\uf8ff\u2742]")   # Hypixel's font icons, e.g. the
 
 
 _MOJI = re.compile(r"[\u0080-\uffff]{2,}")
+# An icon (U+E000-U+EFFF = UTF-8 EE xx xx) read as cp1252 whose last byte has no cp1252 character arrives as "î€?" with a
+# real "?", so it can't be decoded back (2026-12-15: "î€? Flawless Ruby Gemstone" was never recognised as our order)
+_BROKEN_ICON = re.compile(r"\u00ee[\u0080-\uffff].?(?=\s|$)")
 
 
 def _unmoji(m):
@@ -152,6 +155,7 @@ def _unmoji(m):
 
 def clean(text: str) -> str:
     t = _MOJI.sub(_unmoji, fix_text(text or ""))
+    t = _BROKEN_ICON.sub("", t)
     t = _ICONS.sub("", _COLOR.sub("", t))
     return re.sub(r"\s{2,}", " ", t).strip()
 

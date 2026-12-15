@@ -337,6 +337,14 @@ class FakeBazaar:
             self.screen_ = self.manage()
 
 
+class CleanNameTest(unittest.TestCase):
+    def test_icons_and_mojibake(self):
+        self.assertEqual(bzgui.clean("\u00ee\u20ac? Flawless Ruby Gemstone"), "Flawless Ruby Gemstone")
+        self.assertEqual(bzgui.clean("\ue001 Fine Sapphire Gemstone"), "Fine Sapphire Gemstone")
+        self.assertEqual(bzgui.clean("Bazaar \u00e2\u017e\u0153 Mining"), "Bazaar \u279c Mining")
+        self.assertEqual(bzgui.clean("Enchanted Coal"), "Enchanted Coal")
+
+
 class FlipOrderTest(unittest.TestCase):
     """A filled flip buy -> right-click -> Flip Order -> price sign (recorded 2026-12-15 15:07)."""
 

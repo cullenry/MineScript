@@ -26,6 +26,14 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-15 18:25: live check of the 18:22 run (latest code) + gem name fix
+- 18:22 run (cap 40m, compounding) is on the compactor build: 3 clean cycles, no errors, no skipped items planned.
+- BUG: the 16:16 buy order "1x Flawless Ruby Gemstone @ 2,200,000.7" shows in the order list as "î€? Flawless Ruby
+  Gemstone" (an icon whose last UTF-8 byte has no cp1252 character arrives as a literal "?"). The name maps to no product,
+  so it was never managed (no relist or cancel, and not counted in the cap), and the ledger reset its buy_started after 2
+  cycles. Fix: bzgui `_BROKEN_ICON` strips it; test CleanNameTest. 100 tests pass. Needs a restart. The ruby order also
+  needs re-adopting (FLAWLESS_RUBY_GEM.buy_started set, trader stopped) or cancelling by hand.
+
 ## 2026-12-15 night: Personal Compactor support
 - The user has a Personal Compactor in the accessory bag. Hypixel API (profile Kiwi, decoded NBT): Personal Compactor
   4000, slot `personal_compact_0` = ENCHANTED_ENDER_PEARL. The API listed it in the personal vault; the user says it's in the
