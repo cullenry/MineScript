@@ -49,11 +49,11 @@ FLOOR_ROI = 0.02              # never list below cost + 2% after fees
 RELIST_DROP = 0.97            # an expired item is relisted at 97% of the new target (still >= floor)
 CYCLE_SECS = (55, 80)
 TITLE_AH = ("Auction House",)
-TITLE_MANAGE = ("Manage Auctions", "Your Auctions")
+TITLE_MANAGE = ("Manage Auctions", "Your Auctions", "Auctions Management")
 TITLE_CREATE = ("Create BIN Auction", "Create Auction")
 TITLE_CONFIRM = ("Confirm BIN Auction", "Confirm")
 BTN_CREATE = ("Create Auction",)
-BTN_MANAGE = ("Manage Auctions", "Your Auctions")
+BTN_MANAGE = ("Manage Auctions", "Your Auctions", "Auctions Management")   # (seen: "Auctions Management")
 BTN_TO_BIN = ("Switch to BIN",)
 BTN_PRICE = ("Item Price", "BIN Price", "Price")
 BTN_DURATION = ("Duration",)
@@ -187,11 +187,17 @@ class Flipper(ahshop.Shop):
         if not b:
             self.dump(s, "no create/manage")
             raise RuntimeError("no Create Auction / Manage Auctions button")
+        end = time.time() + 3                        # its lore says "Loading..." for a moment after the menu opens
+        while time.time() < end and "loading" in b.text().lower():
+            self.sleep(0.25)
+            cur = self.gui.screen()
+            b = (cur.find(*BTN_CREATE) or cur.find(*BTN_MANAGE) or b) if cur else b
+        ah_title = s.title                           # e.g. "Co-op Auction House"
         self.click(b)
-        s = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.title not in TITLE_AH
-                             and not any(t == x.title for t in TITLE_AH), ahshop.OPEN_TIMEOUT)
-        if s and not isinstance(s, str) and any(t in s.title for t in TITLE_MANAGE):
-            b = s.find(*BTN_CREATE)
+        s = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.title != ah_title,
+                             ahshop.OPEN_TIMEOUT)
+        if s and not isinstance(s, str) and not any(t in s.title for t in TITLE_CREATE):
+            b = s.find(*BTN_CREATE)                  # a management menu: its Create Auction button
             if not b:
                 self.dump(s, "manage without create")
                 raise RuntimeError("Manage Auctions has no Create Auction button (all slots used?)")
