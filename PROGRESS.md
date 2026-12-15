@@ -30,6 +30,12 @@ Each entry records the date, what changed, decisions made, and what's next.
 - 78 cycles; realised 277.7k -> 2.02m (+1.74m in 1h42m on a 1m base). Cross-checked from raw chat claims:
   sold 9.47m - bought 8.67m + held at cost 1.22m = 2,021,441 = ledger. Top earners: Ench Brown Mushroom 333k
   (fast ~25% flips), Ench Pork 251k, Ench Redstone 170k, Strong Dragon Fragment 158k, Ench Red Sand 139k.
+- Planner settings for the trader (user's point: rank by turnover/volume, not margin, to compound faster):
+  the planner already ranks by profit per coin per day, but capped turnovers at 4/day (a person), so fast
+  high-volume flips were undervalued. bzauto now plans with PLAN_CYCLES_PER_DAY=48, PLAN_FLIP_HOURS=0.05,
+  PLAN_MAX_HOURS=8, PLAN_MAX_POSITION=0.15. At 20m: 7 positions, 38-112 min per flip (e.g. Enchanted
+  Golden Hopper, 25%/flip but ~10 h, drops out; Enchanted Pufferfish 11%/flip in ~1 h comes in).
+  Next run: `\bzauto run 20m`.
 - Errors (17, all recovered): 14x enchanted books not found (API "Enchantment Smarty Pants 1" is "Smarty Pants I"
   in-game) -> names fixed, and any product that can't be found is now skipped for 6 h; 3x "no Cancel button" =
   the order filled between reading the list and clicking it -> now logged quietly.

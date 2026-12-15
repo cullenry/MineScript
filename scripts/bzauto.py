@@ -54,6 +54,13 @@ def _find_game_log():
 
 GAME_LOG = _find_game_log()
 CYCLE_SECONDS = 90          # pause between cycles
+# Planner settings for the trader. It ranks flips by profit per coin per day (that's what compounds), i.e.
+# profit per flip x how many times a day the same coins can go round. A person re-runs a flip ~4x a day; the trader
+# re-runs it as soon as it fills, so fast, high-volume items are worth far more to it than slow high-margin ones.
+PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (planner default 4 = a person)
+PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + relist)
+PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
+PLAN_MAX_POSITION = 0.15    # at most this share of the cap in one item (spread over more items)
 ANTI_AFK = True             # while waiting: small, smooth glances (and now and then a sneak tap) so you aren't AFK
 CLICK_DELAY = (0.35, 0.8)   # random pause before each click (seconds)
 SCREEN_TIMEOUT = 6.0        # wait this long for a menu to open
@@ -875,7 +882,9 @@ class Trader:
         e = self.engine
         busy = {pid for pid, it in self.ledger.items.items()
                 if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
-        settings = e.Settings(tax=self.tax, slots=free_slots)
+        settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
+                              flip_hours=PLAN_FLIP_HOURS, max_hours=PLAN_MAX_HOURS,
+                              max_position_frac=PLAN_MAX_POSITION)
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
         opps = [o for o in e.enumerate_opportunities(self.products, []) if o.output not in busy]
         opps, ctx = self.planner.with_trends(ctx, opps, [capital])
