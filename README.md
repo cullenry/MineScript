@@ -32,7 +32,7 @@ to each one with your vacuum, then warps back and farms on.
 \farm end                      at the last lane end
 \farm solo                     farm only (test one lap first)
 \farm run 40m                  farm + trade with a 40m cap   (options: slots N, fixed, hours H)
-\farm pests                     what the pest hunter sees (check this near some pests first)
+\farm pests                    what the pest hunter sees (check this near some pests first)
 ```
 Needs an Agronomy Sack plus a Personal Farming Compactor, a Replenish tool, and a Booster Cookie.
 Details: [docs/farming.md](docs/farming.md).
