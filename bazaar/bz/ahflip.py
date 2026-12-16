@@ -134,6 +134,47 @@ def net(price, hours=LIST_HOURS):
     return price - seller_fees(price, hours)
 
 
+# ---- relisting: how long to list for, and the lowest price as an item ages (2026-12-16: 38m of a 40m AH cap sat in
+# 13 listings, some 12 h old, so the sniper could only buy deals under ~2m). Every relist pays the listing fee again
+# (1% / 2% / 2.5% + the duration fee): what was paid before is gone either way, so a relist is judged on its own fees.
+AH_DURATIONS = (12, 24, 48)
+AH_BREAKEVEN_HOURS = 48       # held this long: the floor drops from cost + FLOOR_ROI to break-even (after this listing's fees)
+AH_CUT_HOURS = 96             # ...and from here to AH_MAX_LOSS under cost
+AH_MAX_LOSS = 0.10
+AH_STALE_HOURS = 12           # a listing this old with a cheaper one in front of it is reported
+
+
+def pick_duration(per_day):
+    """Shortest listing that still gives the item about twice its expected time to sell (24 h / sales a day), so an
+    item that didn't sell comes back for repricing soon. Unknown rate: 48 h. Shorter listings also have a lower
+    duration fee (100 coins for 12 h vs 1,200 for 48 h); the cost is the listing fee again if it comes back."""
+    if not per_day or per_day <= 0:
+        return 48
+    for h in AH_DURATIONS:
+        if h >= 2 * 24 / per_day:
+            return h
+    return 48
+
+
+def price_for_net(goal, hours=LIST_HOURS):
+    """Smallest list price whose net (after this listing's fees and the collection tax) is at least goal."""
+    p = max(1.0, goal)
+    while net(p, hours) < goal:
+        p *= 1.002
+    return p
+
+
+def list_floor(cost, held_hours, hours=LIST_HOURS, roi=0.02):
+    """Lowest list price for an item held this long: cost + roi, then break-even, then up to AH_MAX_LOSS under."""
+    if held_hours < AH_BREAKEVEN_HOURS:
+        goal = cost * (1 + roi)
+    elif held_hours < AH_CUT_HOURS:
+        goal = cost
+    else:
+        goal = cost * (1 - AH_MAX_LOSS)
+    return price_for_net(goal, hours)
+
+
 # ---------------------------------------------------------------- sales history
 
 class History:

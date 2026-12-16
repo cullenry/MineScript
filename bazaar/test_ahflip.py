@@ -270,6 +270,34 @@ class SellTest(unittest.TestCase):
         price = self.fl.target_for(self.it)
         self.assertGreaterEqual(ahflip.net(price), 1.9e6 * 1.02 - 1)
 
+    def test_listing_length_follows_how_fast_it_sells(self):
+        self.assertEqual([ahflip.pick_duration(d) for d in (6, 2, 0.5, 0, None)], [12, 24, 48, 48, 48])
+
+    def test_floor_relaxes_as_the_item_ages(self):
+        for held, goal in ((10, 1.02e6), (60, 1.0e6), (200, 0.9e6)):
+            p = ahflip.list_floor(1e6, held, 12, 0.02)
+            self.assertGreaterEqual(ahflip.net(p, 12), goal)
+            self.assertLess(ahflip.net(p / 1.003, 12), goal)          # the lowest such price, not just any
+
+    def test_an_expired_item_is_relisted_at_what_it_resells_for_now(self):
+        self.it.update(target=2.0e6, expired=1)                    # didn't sell at 2.0m; the market says 1.8m
+        self.assertEqual(self.fl.target_for(self.it), 1.8e6)
+
+    def test_an_old_listing_behind_a_cheaper_one_is_reported_once(self):
+        said = []
+        old = ahflip_script.say
+        ahflip_script.say = said.append
+        try:
+            self.it.update(status="listed", listed_price=2.0e6, listed_at=time.time() - 13 * 3600,
+                           listed_auction="A1", listed_hours=48)
+            self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.9e6))
+            self.fl.report_stale()
+            self.fl.report_stale()
+        finally:
+            ahflip_script.say = old
+        self.assertEqual(len(said), 1)
+        self.assertIn("Repriced when it comes back in ~35 h", said[0])
+
     def test_claim_sold_and_expired(self):
         self.fake.inv.clear()                                   # everything is on the AH
         self.it.update(status="listed", listed_auction="A1", listed_price=1.8e6)

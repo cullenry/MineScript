@@ -170,10 +170,37 @@ class Flipper(ahshop.Shop):
                 tgt = under
         if it.get("expired"):
             tgt *= RELIST_DROP ** it["expired"]
-        floor = it["cost"] * (1 + FLOOR_ROI)
-        while self.F.net(floor) < it["cost"] * (1 + FLOOR_ROI):
-            floor *= 1.005
+            # it didn't sell at the old price: also no more than what it resells for now (the market moved)
+            fresh, *_ = self.F.resale(it["key"], self.market, self.hist, exclude=skip, me=self.me, cofl=self.cofl)
+            if fresh:
+                tgt = min(tgt, fresh)
+        held_h = (time.time() - it.get("bought_at", time.time())) / 3600
+        floor = self.F.list_floor(it["cost"], held_h, self.duration_for(it), FLOOR_ROI)
         return max(round(tgt), round(floor))
+
+    def duration_for(self, it):
+        _, per_day, _, _ = self.hist.stats(it["key"])
+        return self.F.pick_duration(per_day)
+
+    def report_stale(self):
+        """Listings AH_STALE_HOURS old with a cheaper one in front: say once. They're repriced when they come back
+        (an expired listing returns to the inventory); cancel one by hand to relist it sooner."""
+        now = time.time()
+        for it in self.led.items:
+            if it.get("status") != "listed" or it.get("stale_said"):
+                continue
+            if now - it.get("listed_at", now) < self.F.AH_STALE_HOURS * 3600:
+                continue
+            skip = {x for x in (it.get("listed_auction"), it.get("bought_auction")) if x}
+            nxt = self.market.lowest(it["key"], skip, seller_not=self.me) if self.market else None
+            if nxt is None or nxt.price >= it.get("listed_price", 0):
+                continue
+            it["stale_said"] = True
+            back = it.get("listed_at", now) + it.get("listed_hours", LIST_HOURS) * 3600 - now
+            say(f"§e{it['name']}: listed {fmt(it.get('listed_price', 0))} for {(now - it['listed_at']) / 3600:.0f} h; "
+                f"someone lists it at {fmt(nxt.price)}. Repriced when it comes back in ~{max(0, back) / 3600:.0f} h.")
+            log(f"STALE {it['name']} listed {it.get('listed_price')} vs {nxt.price}")
+        self.led.save()
 
     def find_held(self, it):
         for sl in self.gui.inventory():
@@ -297,7 +324,8 @@ class Flipper(ahshop.Shop):
             self.gui.close()
         if self.find_held(it):
             raise RuntimeError("the item is still in your inventory: not listed")
-        it.update(status="listed", listed_price=float(price), listed_at=time.time(), listed_auction="")
+        it.update(status="listed", listed_price=float(price), listed_at=time.time(), listed_auction="",
+                  listed_hours=hours, stale_said=False)
         self.led.save()
         say(f"§alisted {it['name']} at {fmt(price)}")
         return True
@@ -328,8 +356,9 @@ class Flipper(ahshop.Shop):
                 say("§eall auction slots are in use")
                 break
             price = self.target_for(it)
+            hours = self.duration_for(it)
             try:
-                self.list_item(it, price)
+                self.list_item(it, price, hours)
                 listed += 1
                 n += 1
             except RuntimeError as e:
@@ -529,6 +558,7 @@ class Sniper:
             self.fl.sync_listings()
             self.fl.claim_all()
             self.fl.sell_all()
+            self.fl.report_stale()
             log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
                 f"{self.feed.updates} AH updates read, sniped {self.sniped}")
         self._guard("housekeeping", go)

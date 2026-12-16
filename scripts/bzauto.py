@@ -108,6 +108,11 @@ PLAN_MAX_SELL_HOURS = 1.5   # each batch must be sellable within this long of th
 BAIT_COINS = 50_000         # a price level only counts as real competition once the orders at or ahead of it hold
 BAIT_FRAC = 0.10            # this many coins AND this share of our amount; smaller ones are ignored (they fill & vanish)
 BAIT_SLIP = 0.005           # the confirm screen may beat the bait-free price by at most this (else a bait is on top: wait)
+DIP_Z = 2.0                 # a live best offer this many std-devs UNDER its 7-day mean is a dip: old stock is then
+                            # held at break-even instead of cutting the loss into it (trader.sell_floor)
+INVENTORY_REPORT_SECS = 3600   # "what's filling your inventory" when it blocks a relist/craft: at most this often
+FLIP_SPARE_SLOTS = 1        # a flip's size fits the inventory minus this, so cancelling its sell offer to relist
+                            # always has room for the refund (1,400 Enchanted Copper Ingot needed 23 slots, 15 free)
 SPIKE_Z = 2.0               # a live best offer this many std-devs over its 7-day mean is a spike: value it at the median
 # Pricing (2026-12-15). Every order gets a target price; if the menu's "Top Order +0.1" / "Best Offer -0.1" button
 # matches it the trader clicks that, otherwise it types the target in with "Custom Price".
@@ -427,6 +432,8 @@ class Trader:
                 (raw, q), = r["ingredients"].items()
                 self.compact[raw] = (target, q)
         self.trends = {}                   # item id -> 7-day Trend (from the planner), for spike-proof valuations
+        self.stuck_said = set()            # items reported as "more than max_cut_loss under cost" (once a run)
+        self.inv_said = 0.0                # last "what's filling your inventory" report
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
         self.no_trade = set()              # item ids never flipped or crafted (\\farm puts its crops here)
@@ -2071,6 +2078,44 @@ class Trader:
             except OSError:
                 pass
 
+    def is_dip(self, pid, ask):
+        """The live best offer is unusually low vs its 7-day prices (a crash that tends to come back)."""
+        tr = self.trends.get(pid)
+        try:
+            return bool(ask) and tr is not None and tr.z_live("ask", ask) < -DIP_Z
+        except Exception:
+            return False
+
+    def report_stuck(self, pid, o, best):
+        """Stock the floor won't sell: more than max_cut_loss under cost. Say so once; you decide."""
+        if pid in self.stuck_said:
+            return
+        self.stuck_said.add(pid)
+        it = self.ledger.get(pid)
+        say(f"§e{o.name}: the market ({best:,.1f}) is more than {self.ts.max_cut_loss:.0%} under what the trader paid "
+            f"({it.lot.cost:,.1f}); holding the sell offer. Cancel it by hand to take the loss.")
+
+    def report_inventory(self, why):
+        """Name what fills the inventory (not the trader's stock), at most once an hour."""
+        if time.time() - self.inv_said < INVENTORY_REPORT_SECS:
+            return
+        self.inv_said = time.time()
+        try:
+            inv = self.gui.inventory()
+        except Exception:
+            return
+        ours = {pid for pid, it in self.ledger.items.items() if it.lot.qty > 0}
+        slots = {}
+        for sl in inv:
+            if sl.index < 36 and sl.count > 0:
+                pid = sl.sb_id if sl.sb_id in self.products else self.pid_of(sl.name)
+                if pid not in ours:
+                    key = bzgui.clean(sl.name) or sl.sb_id or "?"
+                    slots[key] = slots.get(key, 0) + 1
+        top = sorted(slots.items(), key=lambda kv: -kv[1])[:6]
+        say(f"§eInventory is blocking the trader ({why}). Your items using the most slots: "
+            + ", ".join(f"{k} ({n})" for k, n in top) + ". Move some to storage/sacks.")
+
     def stack(self, pid):
         return self.stacks.get(pid, 1 if pid.startswith("ENCHANTMENT_") else 64)     # books never stack
 
@@ -2154,8 +2199,11 @@ class Trader:
                                       margin=lambda b, pid=pid: self.margin_for(pid, b),
                                       top=self.real_top(pid, "bid", o.remaining or o.amount))
             else:
-                d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts,
-                                       best=self.real_top(pid, "ask", o.remaining or o.amount))
+                best = self.real_top(pid, "ask", o.remaining or o.amount)
+                d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts, best=best,
+                                       dip=self.is_dip(pid, best))
+                if "under cost; holding" in d.reason:
+                    self.report_stuck(pid, o, best)
             if self.finish and o.side == "BUY":
                 d = self.T.Decision("cancel", "finishing: no more buying")
             if d.action == "relist" and prod and (
@@ -2186,6 +2234,7 @@ class Trader:
                 need = -(-o.remaining // max(1, self.stack(pid))) + 1
                 if need > room:
                     d = self.T.Decision("keep", f"no room for the refund ({need} slots needed, {room} free)")
+                    self.report_inventory(f"relisting {o.name} needs {need} free slots, {room} free")
                 else:
                     room -= need - 1
             log(f"DECIDE {o.side} {o.name} @{o.price}: {d.action} ({d.reason})")
@@ -2274,8 +2323,8 @@ class Trader:
                         f"not listing (it would sell yours too). Move the extra out of your inventory.")
                     self.warned.add(pid)
                 continue
-            floor = self.T.sell_floor(it.lot, self.tax, self.ts)
             real = self.real_top(pid, "ask", it.lot.qty)
+            floor = self.T.sell_floor(it.lot, self.tax, self.ts, dip=self.is_dip(pid, real))
             if real and real - 0.1 < floor:
                 log(f"HOLD {pid}: best real offer {real} - 0.1 < floor {floor:.1f}")
                 continue
@@ -2410,8 +2459,14 @@ class Trader:
                 if not price:
                     continue
                 n = min(p.n, int(left / (price * (1 + self.ts.price_tolerance))))
+                fits = max(0, self.free_inventory_slots() - FLIP_SPARE_SLOTS) * self.stack(pid)
+                if n > fits:
+                    log(f"flip {pid}: {n:,} -> {fits:,} (what a relist refund would fit in the inventory)")
+                    n = fits
                 if n < 1:
-                    break
+                    if fits < 1:
+                        self.report_inventory("no room for a new flip")
+                    continue
                 ok = self.place_buy(pid, n, price, jumped=jumped)
             if ok:
                 free -= 1

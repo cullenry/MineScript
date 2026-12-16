@@ -27,6 +27,41 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 23:30: capital back to work: Bazaar loss-cutting floor, inventory-sized flips, AH relist rules
+
+Research (SkyTools, Fyba; web search was down): Fyba's flip coins/hour assume 100% of a market's instant trades
+(our planner assumes 5%). SkyTools rates are gross, and Topaz/Mineshafts include Mining Fiesta Glossy Gemstones (Cole, ~4.5 days
+left). Our measured rates: Bazaar ~3-5m/h at a 40m cap, AH ~0.7m/h. The problems found: the trader used 11.5m of its 41m
+cap, and **38m of the 40m AH cap was tied up in 13 listings**, so the sniper's budget (cap - tied up) was ~2m.
+
+**Bazaar (bz/trader.py, bzauto):**
+- `sell_floor` steps: cost + 1% → break-even at `stop_loss_hours` **6** (was 24) → a loss ramping to `max_cut_loss`
+  **20%** under break-even over `cut_loss_hours` 24. Past 20% it holds and says once ("Cancel it by hand to take
+  the loss"). A **dip** (live best offer > `DIP_Z` 2 sd under its 7-day mean, when the planner has the trend) holds at
+  break-even. Enchanted Glass (cost 366.8k, market 324k, 25.5 h) would now relist at the market. Copper Block
+  (market above break-even) sells after 6 h.
+- New flips are sized to fit the inventory minus `FLIP_SPARE_SLOTS` (1), so cancelling one to relist always has room
+  for the refund (1,400 Copper Ingot needed 23 slots with 15 free).
+- `report_inventory`: when the inventory blocks a relist or a new flip, it names your items using the most slots (at
+  most once an hour).
+
+**AH (bz/ahflip.py, scripts/ahflip.py):**
+- `pick_duration`: the shortest of 12/24/48 h that is >= 2x the expected time to sell (24 / sales a day), so an item
+  that doesn't sell comes back for repricing sooner. Unknown rate: 48 h. Duration fee 100 (12 h) vs 1,200 (48 h).
+  The listing fee is paid again per relist; earlier fees are sunk, so each relist is judged on its own fees.
+- `list_floor` by hours held: cost + 2% net → break-even net at 48 h → 10% under cost net at 96 h
+  (`price_for_net` finds the lowest list price for a net goal after that listing's fees and the 1% collection tax).
+- After an expiry the price is also capped at what it resells for now (`resale`), not only target x 0.97^n.
+- `report_stale`: a listing 12 h+ old with a cheaper one in front is reported once, with when it comes back.
+- **Not built: cancelling a live listing early.** There's no recording of our own auction's view or its cancel button.
+  The 13 current 48 h listings get repriced as they expire.
+
+Tests: +2 trader (floor steps, Glass case), +4 AH (duration, aging floor, fresh relist price, stale report).
+216/216 pass. Untested in-game.
+
+**User actions suggested:** look at the Bazaar Flipper upgrade in /cs (+7 slots/level and lower tax in the planner's
+model; cost unknown, the wikis are gone). Raise the AH cap (`ah 60m`; ~76m in coins). Clear inventory space.
+
 ## 2026-12-16 22:40: re-buys survive an AH snipe (fixes the half-done Rejuvenate V chain)
 
 At 19:47-19:48 the trader cancelled three outbid buys to relist them (Rejuvenate II for the Rejuvenate V anvil chain,

@@ -23,7 +23,11 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 class TraderSettings:
     min_margin: float = 0.02         # a flip must still earn this (after tax) at relist prices, else stop buying it
     min_sell_margin: float = 0.01    # never list below cost * (1 + this) / (1 - tax) ...
-    stop_loss_hours: float = 24.0    # ...until stock is this old; then allow break-even
+    stop_loss_hours: float = 6.0     # ...until stock is this old; then allow break-even...
+    cut_loss_hours: float = 24.0     # ...then a loss growing to max_cut_loss over this many more hours. Stock that
+    max_cut_loss: float = 0.20       # hasn't sold in 6 h at our floor won't come back soon, and an order slot plus
+                                     # its coins earn more in new flips (Enchanted Glass held 25 h, 12% under cost,
+                                     # 2026-12-16). Past max_cut_loss it is held and reported, not dumped.
     relist_cooldown_s: float = 180   # min seconds between relists of one order
     max_relists_per_hour: int = 6    # per item: stop chasing a price war
     max_buy_hours: float = 12.0      # cancel buy orders still unfilled after this
@@ -270,13 +274,26 @@ class Ledger:
 
 # ------------------------------------------------------------------ decisions
 
-def sell_floor(lot: Lot, tax: float, ts: TraderSettings, now: float | None = None) -> float:
-    """Lowest per-unit sell price that still makes the lot worth selling."""
+def sell_floor(lot: Lot, tax: float, ts: TraderSettings, now: float | None = None, dip: bool = False) -> float:
+    """Lowest per-unit sell price that still makes the lot worth selling: cost + min_sell_margin; break-even once the
+    stock is stop_loss_hours old; then down to max_cut_loss under break-even over cut_loss_hours. dip=True (the market
+    is unusually low right now vs its 7-day prices): never below break-even, wait for it to come back."""
     now = now or time.time()
     if lot.qty <= 0 or lot.cost <= 0:
         return 0.0
-    margin = 0.0 if (lot.since and now - lot.since > ts.stop_loss_hours * 3600) else ts.min_sell_margin
-    return lot.cost * (1 + margin) / (1 - tax)
+    even = lot.cost / (1 - tax)
+    age = (now - lot.since) / 3600 if lot.since else 0.0
+    if age <= ts.stop_loss_hours:
+        return even * (1 + ts.min_sell_margin)
+    if dip or ts.cut_loss_hours <= 0:
+        return even
+    frac = min(1.0, (age - ts.stop_loss_hours) / ts.cut_loss_hours)
+    return even * (1 - ts.max_cut_loss * frac)
+
+
+def cut_floor(lot: Lot, tax: float, ts: TraderSettings) -> float:
+    """The lowest the floor ever goes (max_cut_loss under break-even)."""
+    return lot.cost / (1 - tax) * (1 - ts.max_cut_loss) if lot.qty > 0 and lot.cost > 0 else 0.0
 
 
 def flip_margin(buy: float, sell: float, tax: float) -> float:
@@ -317,7 +334,7 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
 
 
 def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-                now: float | None = None, best: float | None = None) -> Decision:
+                now: float | None = None, best: float | None = None, dip: bool = False) -> Decision:
     """An open SELL offer: keep it, or move it under the new best offer if that still clears our floor.
     best: the best offer that really competes (bait-free); default the raw best offer."""
     now = now or time.time()
@@ -331,8 +348,12 @@ def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts:
     it = ledger.get(pid)
     if it.lot.qty <= 0:
         return Decision("keep", "not ours (no ledger stock); leaving it alone")
-    if best - TICK < sell_floor(it.lot, tax, ts, now):
-        return Decision("keep", f"undercut to {best:,.1f}, below our floor; waiting")
+    floor = sell_floor(it.lot, tax, ts, now, dip)
+    if best - TICK < floor:
+        if best - TICK < cut_floor(it.lot, tax, ts):
+            return Decision("keep", f"undercut to {best:,.1f}, more than {ts.max_cut_loss:.0%} under cost; holding")
+        return Decision("keep", f"undercut to {best:,.1f}, below our floor {floor:,.1f}"
+                                f"{' (a dip: holding at break-even)' if dip else ''}; waiting")
     if not ledger.can_relist(pid, ts, now):
         return Decision("keep", "undercut, relist cooling down")
     return Decision("relist", f"undercut ({o.price:,.1f} > {best:,.1f})")

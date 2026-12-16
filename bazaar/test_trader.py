@@ -102,6 +102,29 @@ class DecideTest(unittest.TestCase):
         lot = T.Lot(10, 100.0, since=1)
         self.assertGreater(T.sell_floor(lot, 0.0, self.ts, now=3600), T.sell_floor(lot, 0.0, self.ts, now=10 * 86400))
 
+    def test_floor_steps_margin_then_break_even_then_a_capped_loss(self):
+        lot, h = T.Lot(10, 100.0, since=1), 3600
+        even = 100.0 / (1 - 0.0125)
+        self.assertAlmostEqual(T.sell_floor(lot, 0.0125, self.ts, now=1 + 1 * h), even * 1.01)
+        self.assertAlmostEqual(T.sell_floor(lot, 0.0125, self.ts, now=1 + 6.5 * h), even * (1 - 0.20 * 0.5 / 24))
+        mid = T.sell_floor(lot, 0.0125, self.ts, now=1 + 18 * h)                  # half way down the ramp
+        self.assertAlmostEqual(mid, even * 0.90)
+        self.assertAlmostEqual(T.sell_floor(lot, 0.0125, self.ts, now=1 + 100 * h), even * 0.80)   # never past 20%
+        self.assertAlmostEqual(T.sell_floor(lot, 0.0125, self.ts, now=1 + 100 * h, dip=True), even)   # a dip: wait
+
+    def test_old_glass_is_cut_but_a_crash_is_held_and_reported(self):
+        # Enchanted Glass 2026-12-16: 6 bought at 366,846, listed 400k, market 324k, 25.5 h old -> sell at the market
+        now = 1_000_000.0
+        self.led.bought("X", 6, 366_846.0, now=now - 25.5 * 3600)
+        o = T.OrderInfo(0, "SELL", "X", 6, 0, 399_997.6, False)
+        d = T.decide_sell(o, product(300_000.0, 324_089.0), 0.0125, self.led, "X", self.ts, now=now)
+        self.assertEqual(d.action, "relist")
+        d = T.decide_sell(o, product(300_000.0, 324_089.0), 0.0125, self.led, "X", self.ts, now=now, dip=True)
+        self.assertEqual(d.action, "keep")
+        d = T.decide_sell(o, product(200_000.0, 250_000.0), 0.0125, self.led, "X", self.ts, now=now)
+        self.assertEqual(d.action, "keep")                                         # 33% under: held, reported
+        self.assertIn("under cost; holding", d.reason)
+
     def test_price_ok(self):
         self.assertTrue(T.price_ok(100.1, 100.0, self.ts))
         self.assertFalse(T.price_ok(110.0, 100.0, self.ts))
