@@ -104,6 +104,8 @@ COOLDOWN_S = 60             # "Placing orders is on cooldown!": no new orders fo
 FLIP_ORDERS = True          # a fully filled flip buy -> right-click -> "Flip Order" -> sign with the price: the items
                             # go straight into a sell offer, never into the inventory (recorded 2026-12-15 15:07)
 ANTI_AFK = True
+AFK_NAP = (6, 40)           # seconds between anti-AFK moves (a random amount each time)
+LEAVE_ON_ALARM = False      # `\bzauto run <cap> afk`: when the watchdog stops the trader, also leave the server
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
 # Watchdog: things the trader never does itself. If one happens, someone else did it (a staff check, a server move, or
@@ -361,6 +363,7 @@ class Trader:
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
         self.no_trade = set()              # item ids never flipped or crafted (\\farm puts its crops here)
+        self.home_look = None              # anti-AFK looks wander around this (yaw, pitch), set on the first move
         self.snipe_check = None            # () -> True when an AH snipe is waiting (\\bzauto run ... ah <cap>)
 
     # ---------------- events / pacing
@@ -709,21 +712,75 @@ class Trader:
             if not ANTI_AFK or scr is not None:
                 self.sleep(min(left, 1.0))
                 continue
-            nap = time.time() + min(left, random.uniform(15, 35))
+            nap = time.time() + min(left, random.uniform(*AFK_NAP))
             while time.time() < nap and not self.wake:
                 self.sleep(0.25)
                 self.safe_point()
             if self.wake or time.time() >= end - 3:
                 continue
-            yaw, pitch = m.player_orientation()
-            self.turn_to(yaw + random.choice((-1, 1)) * random.uniform(4, 14),
-                         max(-60.0, min(60.0, pitch + random.uniform(-6, 6))))
-            self.sleep(human(0.8, 2.5))
-            self.turn_to(yaw + random.uniform(-1.5, 1.5), pitch + random.uniform(-1.0, 1.0))
-            if random.random() < 0.3:
+            self.fidget()
+
+    def fidget(self, depth=0):
+        """One anti-AFK move, picked at random each time so there's no pattern: look somewhere new (a random walk
+        around where it was facing on the first move, never straight back), look at a nearby player, a few small
+        fidgets, a sneak tap, a jump, or a tiny step and back. Sometimes nothing."""
+        yaw, pitch = m.player_orientation()
+        if self.home_look is None:
+            self.home_look = (yaw, pitch)
+        hy = self.home_look[0]
+
+        def look(dy, dp):
+            y0, p0 = m.player_orientation()
+            ny = hy + max(-55.0, min(55.0, ((y0 + dy - hy + 180) % 360) - 180))    # stay within ~55 deg of home
+            self.turn_to(ny, max(-35.0, min(50.0, p0 + dp)))
+
+        pick = random.choices(("look", "glance", "player", "fidgets", "sneak", "jump", "step", "none"),
+                              (30, 14, 14, 10, 10, 6, 6, 10))[0]
+        if pick == "look":
+            look(random.choice((-1, 1)) * random.uniform(5, 35), random.uniform(-12, 12))
+        elif pick == "glance":
+            look(random.choice((-1, 1)) * random.uniform(20, 50), random.uniform(-15, 15))
+            self.sleep(human(0.6, 3.0))
+            look(random.uniform(-25, 25), random.uniform(-8, 8))
+        elif pick == "player":
+            me = m.player()
+            others = [e for e in m.entities(type="minecraft:player", sort="nearest", limit=6, max_distance=12)
+                      if e.name != me.name]
+            if not others:
+                return self.fidget(depth + 1) if depth < 3 else None
+            e = random.choice(others)
+            ex, ey, ez = me.position
+            dx, dy, dz = e.position[0] - ex, e.position[1] + 1.5 - (ey + 1.62), e.position[2] - ez
+            ty = -math.degrees(math.atan2(dx, dz))
+            tp = -math.degrees(math.atan2(dy, math.hypot(dx, dz)))
+            look(((ty - yaw + 180) % 360) - 180, tp - pitch)
+            self.sleep(human(1.0, 4.0))
+        elif pick == "fidgets":
+            for _ in range(random.randint(2, 4)):
+                look(random.uniform(-8, 8), random.uniform(-4, 4))
+                self.sleep(human(0.2, 0.9))
+        elif pick == "sneak":
+            for _ in range(random.choice((1, 1, 1, 2, 3))):
                 m.player_press_sneak(True)
-                self.sleep(human(0.15, 0.4))
+                self.sleep(human(0.12, 0.45))
                 m.player_press_sneak(False)
+                self.sleep(human(0.1, 0.4))
+        elif pick == "jump":
+            m.player_press_jump(True)
+            self.sleep(human(0.08, 0.15))
+            m.player_press_jump(False)
+            self.sleep(0.8)
+        elif pick == "step":
+            keys = random.choice(((m.player_press_left, m.player_press_right),
+                                  (m.player_press_right, m.player_press_left),
+                                  (m.player_press_forward, m.player_press_backward),
+                                  (m.player_press_backward, m.player_press_forward)))
+            secs = human(0.08, 0.2)
+            for press in keys:                       # a little step, then back to the same spot
+                press(True)
+                self.sleep(secs)
+                press(False)
+                self.sleep(human(0.3, 1.2))
 
     BAZAAR_TITLES = ("bazaar", "how many do you want", "how much do you want", "confirm buy order",
                      "confirm sell offer", "order options", "at what price", "edit sign")
@@ -2130,6 +2187,10 @@ def cmd_trade(gui, args, dry, finish=False):
         compound = not finish and not any(a.lower() == "fixed" for a in args[1:])
         slots = next((int(b) for a, b in zip(args[1:], args[2:]) if a.lower() == "slots" and b.isdigit()), None)
         ah_cap = next((fmt.parse_amount(b) for a, b in zip(args[1:], args[2:]) if a.lower() == "ah"), None)
+        if any(a.lower() == "afk" for a in args[1:]):
+            global LEAVE_ON_ALARM
+            LEAVE_ON_ALARM = True
+            say("§eAFK mode: if anything unexpected happens, it stops and leaves the server.")
         _trade(gui, cap, dry, finish, compound, slots, ah_cap)
     finally:
         drop_lock()
@@ -2192,6 +2253,14 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
             t.ledger.save()
             say("stopped.")
         if interrupted:
+            if LEAVE_ON_ALARM:
+                log(f"AFK mode: leaving the server ({interrupted})")
+                left = False
+                try:
+                    left = gui.disconnect()
+                except Exception as e:
+                    log(f"disconnect failed: {e!r}")
+                log("left the server" if left else "could NOT leave the server")
             alarm(gui, interrupted)
 
 

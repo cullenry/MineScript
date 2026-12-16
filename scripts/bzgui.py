@@ -27,6 +27,7 @@ Minecraft = JavaClass("net.minecraft.client.Minecraft")
 DataComponents = JavaClass("net.minecraft.core.component.DataComponents")
 ContainerInput = JavaClass("net.minecraft.world.inventory.ContainerInput")
 InputConstants = JavaClass("com.mojang.blaze3d.platform.InputConstants")
+ClientLevel = JavaClass("net.minecraft.client.multiplayer.ClientLevel")
 FS = "~f~"
 RS = "~r~"
 LS = "~l~"
@@ -113,6 +114,15 @@ def fill_sign(text):
 
 def key_down(code):
   return InputConstants.isKeyDown(code)
+
+def disconnect(direct):
+  # what the pause menu's Disconnect button does (PauseScreen, MC 26.4 jar): run it on the game thread
+  mc = Minecraft.getInstance()
+  if direct:
+    mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE)
+  else:
+    mc.execute(lambda: mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE))
+  return True
 
 def close():
   mc = Minecraft.getInstance()
@@ -232,6 +242,7 @@ class Gui:
         self._close = self._script.get("close")
         self._key_down = self._script.get("key_down")
         self._mouse_pos = self._script.get("mouse_pos")
+        self._disconnect = self._script.get("disconnect")
 
     # ---- reading
     def mouse_pos(self):
@@ -279,6 +290,24 @@ class Gui:
 
     def close(self) -> None:
         self._close()
+
+    def disconnect(self) -> bool:
+        """Leave the server, like Disconnect in the pause menu. True once the game is back on its menus."""
+        import minescript as m
+        for direct in (False, True):
+            try:
+                self._disconnect(direct)
+            except Exception:
+                continue
+            end = time.time() + 6
+            while time.time() < end:
+                time.sleep(0.5)
+                try:
+                    if m.player() is None:
+                        return True
+                except Exception:
+                    return True                 # no player = not in a world any more
+        return False
 
     # ---- waiting
     def wait_for(self, pred, timeout: float = 5.0, poll: float = 0.1) -> Screen | None:

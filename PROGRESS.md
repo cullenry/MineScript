@@ -27,6 +27,18 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 10:55: random anti-AFK, AFK mode leaves the server
+- Logs after the pricing restart: Piglin Sword collected (the missed-collect fix) and listed at 6.90m; new snipes
+  Necromancer Lord Chestplate 8.0m -> listed 9.80m and an Armadillo pet -> 3.50m. Bazaar realised 52.89m.
+- Anti-AFK (Trader.fidget): was always "glance 4-14 deg left/right, then back". Now every 6-40 s one random move:
+  look somewhere new (random walk, kept within 55 deg of where it first faced, pitch -35..50), a glance away and
+  elsewhere, look at a nearby player's head, 2-4 small fidgets, 1-3 sneak taps, a jump, or a tiny step and back;
+  sometimes nothing. test_fidget.py checks it stays near home, varies, and releases every key.
+- `\bzauto run <cap> ... afk`: when the watchdog raises Interrupt (DM, staff tag, alert words, teleport, drift,
+  camera/hotbar changed, a menu it didn't open) it calls gui.disconnect() before the alarm: bzgui's Pyjinn runs
+  Minecraft.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE) on the game thread (what PauseScreen's
+  Disconnect does in the 26.4 jar, checked with javap), then directly if that didn't work. Not tested in game.
+
 ## 2026-12-16 10:40: AH pricing review
 - Listing price = the target judged at buy time (cost + flip profit + fees), not a fresh re-price. A competitor up to
   FOLLOW_GAP (10%) under it is undercut; a cheaper one-off is ignored (it sells first). Expiry: x0.97 each, >= floor.

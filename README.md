@@ -48,6 +48,8 @@ Quick Crafts ingredient sets, and checks every confirm screen against the API pr
 \bzauto run 40m ah 15m          same, plus AH sniping: every new AH listing is judged within seconds of each API
                                update; a really good deal pulls the trader out of its Bazaar cycle to buy it
                                (at most 15m in AH items). Watch deals without the game: python -m bz.ahflip snipes
+\bzauto run 40m ah 15m afk      same; if the watchdog stops it (DM, staff, teleport, menu it didn't open...)
+                               it also leaves the server (Disconnect, as in the pause menu)
 \bzauto finish                 stop buying, sell what it holds, then stop
 \bzauto status                 ledger and realised profit
 ```
