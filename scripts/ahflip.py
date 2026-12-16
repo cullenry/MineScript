@@ -47,6 +47,7 @@ AUTO_MIN_PER_DAY = 3.0        # run mode: only things that sell at least 3 times
 AUTO_MAX_BUYS = 2             # per scan
 FLOOR_ROI = 0.02              # never list below cost + 2% after fees
 RELIST_DROP = 0.97            # an expired item is relisted at 97% of the new target (still >= floor)
+FOLLOW_GAP = 0.10             # undercut a competitor listed up to 10% under our target; ignore cheaper one-offs
 CYCLE_SECS = (55, 80)
 TITLE_AH = ("Auction House",)
 TITLE_MANAGE = ("Manage Auctions", "Your Auctions", "Auctions Management")
@@ -153,13 +154,20 @@ class Flipper(ahshop.Shop):
 
     # ---- selling
     def target_for(self, it):
-        """Live resale price for a held item, never under the floor (cost + FLOOR_ROI after fees)."""
-        # (the listing we bought from is still in the market until the next API update: never price against it)
-        skip = {it["bought_auction"]} if it.get("bought_auction") else set()
-        tgt, n, per_day, med, st = self.F.resale(it["key"], self.market, self.hist, exclude=skip, me=self.me,
-                                                 cofl=self.cofl)
-        if tgt is None:
-            tgt = it.get("target", 0)
+        """The listing price: what it was judged to resell for when bought (cost + the flip's profit + fees).
+        If someone now lists the same key a little cheaper (within FOLLOW_GAP), undercut them; a much cheaper one is
+        a one-off (it sells first, then ours does), so keep ours. Each expiry drops it RELIST_DROP. Never under the
+        floor (cost + FLOOR_ROI after fees)."""
+        tgt = float(it.get("target") or 0)
+        skip = {it["bought_auction"]} if it.get("bought_auction") else set()   # (still in the market for a minute)
+        nxt = self.market.lowest(it["key"], skip, seller_not=self.me) if self.market else None
+        if tgt <= 0:
+            tgt, *_ = self.F.resale(it["key"], self.market, self.hist, exclude=skip, me=self.me, cofl=self.cofl)
+            tgt = tgt or 0
+        elif nxt is not None:
+            under = nxt.price - max(1.0, nxt.price * self.F.UNDERCUT)
+            if tgt * (1 - FOLLOW_GAP) <= under < tgt:
+                tgt = under
         if it.get("expired"):
             tgt *= RELIST_DROP ** it["expired"]
         floor = it["cost"] * (1 + FLOOR_ROI)

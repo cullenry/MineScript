@@ -27,6 +27,17 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 10:40: AH pricing review
+- Listing price = the target judged at buy time (cost + flip profit + fees), not a fresh re-price. A competitor up to
+  FOLLOW_GAP (10%) under it is undercut; a cheaper one-off is ignored (it sells first). Expiry: x0.97 each, >= floor.
+- Valuation (resale, judge, snipes): History.stats takes prices from the last 24 h when it has MIN_SALES of them;
+  value = min(median, 1.35 x p25) so a key that sells at very different prices (Adaptive Belt*5: 1.5m and 4m)
+  is valued at the low end (2.03m: the 2.0m belt buy would now be refused, it sold for +48k); snipes on plain keys
+  (no stars/recomb) are also capped at Coflnet's median when Coflnet has >= 0.3 sales a day.
+- Upgrades (user asked: add a cheap enchant/upgrade before reselling?): checked recombs on the 4 keys with sales both
+  ways: all lose 2.9-9m (recomb 11.9m). Hot potato books and enchants aren't in the keys (BORING), so the data
+  can't price them yet; applying them would also need anvil automation. Not built.
+
 ## 2026-12-16 10:15: first real snipes
 - 09:39-10:10 with `ah 15m`: 5 snipes bought (Heroic Piglin Sword 5.98m, Adaptive Belt 2.0m, Diver's Shirt 1.31m,
   Shadow Assassin Helmet 2.45m; 1 missed: "already sold to someone else"), all listed by the bot. Bazaar side: +2.18m.

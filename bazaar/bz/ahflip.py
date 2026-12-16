@@ -215,13 +215,16 @@ class History:
         return max((time.time() - self.first) / 86400, 60 / 86400) if self.first else 0.0
 
     def stats(self, key):
-        """-> (n, sales per day, median price, 25th percentile) over the history window."""
-        cut = time.time() - self.days * 86400
-        ps = sorted(p for t, p in self.sales.get(key, ()) if t >= cut)
-        if not ps:
+        """-> (n, sales per day, median price, 25th percentile) over the history window. The prices come from the
+        last day alone when it has MIN_SALES of them (prices move); the rate always from the whole window."""
+        now = time.time()
+        sales = [(t, p) for t, p in self.sales.get(key, ()) if t >= now - self.days * 86400]
+        if not sales:
             return 0, 0.0, None, None
         cov = self.coverage_days()
-        return len(ps), len(ps) / cov if cov else 0.0, ps[len(ps) // 2], ps[len(ps) // 4]
+        recent = sorted(p for t, p in sales if t >= now - 86400)
+        ps = recent if len(recent) >= MIN_SALES else sorted(p for _, p in sales)
+        return len(sales), len(sales) / cov if cov else 0.0, ps[len(ps) // 2], ps[len(ps) // 4]
 
 
 # ---------------------------------------------------------------- active auctions
@@ -368,13 +371,31 @@ class Cofl:
             pass
 
 
+SPREAD_P25 = 1.35            # value = median, but at most 1.35 x the 25th percentile: when the same key sells at
+                             # very different prices (1.5m and 4m: really different variants), trust the low end
+
+
+def sale_value(med, p25):
+    """What a key reliably sells for, from its median and 25th percentile."""
+    if med is None:
+        return None
+    return min(med, p25 * SPREAD_P25) if p25 else med
+
+
+def plain_key(key):
+    """Keys whose Coflnet price is for exactly this item (no stars/recomb in the key: Coflnet mixes those)."""
+    return "*" not in key and not key.endswith("+R")
+
+
 def resale(key, market: Market, hist: History, exclude=(), me=None, cofl: Cofl | None = None, cofl_min_vol=1.0):
-    """-> (target price, n sales, sales/day, median, 'ok'|'thin'|why-not). 'ok' = backed by our history or Coflnet."""
+    """-> (target price, n sales, sales/day, value, 'ok'|'thin'|why-not). 'ok' = backed by our history or Coflnet.
+    Target = the next cheapest other listing (minus an undercut), never above what the key reliably sells for."""
     nxt = market.lowest(key, exclude, seller_not=me)
-    n, per_day, med, _ = hist.stats(key)
+    n, per_day, med, p25 = hist.stats(key)
     target = nxt.price - max(1.0, nxt.price * UNDERCUT) if nxt else None
     if n >= MIN_SALES:
-        return (min(target, med) if target else med), n, per_day, med, "ok"
+        val = sale_value(med, p25)
+        return (min(target, val) if target else val), n, per_day, val, "ok"
     cm = cofl.get(key) if cofl else None
     if cm and cm[1] >= cofl_min_vol:
         cmed, vol = cm
@@ -488,6 +509,10 @@ def judge_snipe(li: Listing, market: Market, hist: History, me=None, cofl: Cofl 
                                              cofl_min_vol=SNIPE_COFL_MIN_VOL)
     if st != "ok" or target is None:
         return None
+    if cofl is not None and plain_key(li.key):          # second opinion: never value above Coflnet's median
+        cm = cofl.get(li.key)
+        if cm and cm[1] >= SNIPE_COFL_MIN_VOL and cm[0] < target:
+            target = cm[0]
     profit = net(target) - li.price
     roi = profit / li.price
     hold_d = 1 / per_day if per_day > 0 else 3.0

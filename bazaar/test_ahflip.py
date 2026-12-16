@@ -242,6 +242,18 @@ class SellTest(unittest.TestCase):
         self.it["bought_auction"] = "bought-1"
         self.assertEqual(self.fl.target_for(self.it), 1.8e6)
 
+    def test_lists_at_the_buy_time_target(self):
+        self.it["target"] = 2.0e6                               # judged at buy time: cost + the flip's profit
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 2.5e6))
+        self.assertEqual(self.fl.target_for(self.it), 2.0e6)    # not dragged up or down by the market now
+
+    def test_follows_a_close_competitor_but_not_a_one_off(self):
+        self.it["target"] = 2.0e6
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.9e6))
+        self.assertAlmostEqual(self.fl.target_for(self.it), 1.9e6 * (1 - ahflip.UNDERCUT), delta=1)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.4e6))   # 30% under: sells first, then ours
+        self.assertEqual(self.fl.target_for(self.it), 2.0e6)
+
     def test_floor(self):
         self.it["cost"] = 1.9e6                                 # the market fell under what we paid
         price = self.fl.target_for(self.it)
@@ -294,6 +306,24 @@ class StuckAndSoldTest(SellTest):
         self.assertIn("someone else", str(cm.exception))
         self.assertEqual(len(self.fl.led.items), n)
         self.assertEqual(self.fake.collected, [], "never clicks Collect on someone else's auction")
+
+
+class ValueTest(unittest.TestCase):
+    def test_mixed_sales_trust_the_low_end(self):
+        # the Adaptive Belt*5: sold at 1.5m and 4m (different variants under one key); median 4m is not a value
+        self.assertAlmostEqual(ahflip.sale_value(4.0e6, 1.5e6), 1.5e6 * ahflip.SPREAD_P25)
+        self.assertEqual(ahflip.sale_value(2.28e6, 2.0e6), 2.28e6)     # a tight market: the median
+
+    def test_recent_prices_win(self):
+        h = FakeHist({})
+        hist = ahflip.History.__new__(ahflip.History)
+        hist.days, now = 3, time.time()
+        old = [(now - 2 * 86400, 5e6)] * 20
+        new = [(now - 3600, 3e6)] * ahflip.MIN_SALES
+        hist.sales = {"K": old + new}
+        hist.coverage_days = lambda: 3.0
+        n, per_day, med, p25 = hist.stats("K")
+        self.assertEqual((n, med), (20 + ahflip.MIN_SALES, 3e6))
 
 
 class JudgeSnipeTest(unittest.TestCase):
