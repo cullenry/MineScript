@@ -27,9 +27,11 @@ It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader ke
 The default Carrot preset: crops x -45..44, z -143..-50, with a water channel under a wooden beam every 9th
 column, so the strips are 4, 8 (x9) and 4 wide (80 columns of 94). Posts stick up from the beams on 2 rows in 3,
 but never on the end rows. A cobblestone wall runs round the edge, with some one-block grass gaps.
-`\farm auto carrot solo`, from anywhere on the plot: it walks each column, ends each lane on the last carrot (so
-the grass gaps don't matter), and jumps each beam on the wall-end row, where there are no posts. After the last
-column it flies back to the start. A lap takes ~25 min at walking speed (faster with more speed), so "lost" means
+`\farm auto carrot solo`: run it on the plot, and it tells you which corner is the start (the one nearest you). Stand
+on that corner and run it again: it lines you up with WASD (sneaking), turns to the farming angle, sets your Garden
+spawn there (`/setspawn`) and farms. It walks each column, ends each lane on the last carrot (so the grass gaps
+don't matter), and jumps each beam on the wall-end row, where there are no posts. After the last column,
+`/warp garden` brings you back to the start (no flying; flying back is the FLY_TO_START setting, off by default). A lap takes ~25 min at walking speed (faster with more speed), so "lost" means
 no lane finished for 2 min, not no lap. Simulated in bazaar/test_farm_sim.py (CarrotPlotTest).
 `\farm probe map` finds the crop layer itself and adds side views (heights of beams, posts and walls).
 

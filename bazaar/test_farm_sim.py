@@ -73,7 +73,7 @@ class World:
     def __init__(self, mode="drop", lanes=4, length=20.0):
         self.mode, self.n, self.L = mode, lanes, length
         self.t = 1_000_000.0
-        self.keys = {k: False for k in ("left", "right", "forward", "attack", "jump", "sneak", "use")}
+        self.keys = {k: False for k in ("left", "right", "forward", "backward", "attack", "jump", "sneak", "use")}
         self.flying = False
         self.mayfly = True
         self.slot = 0
@@ -105,10 +105,7 @@ class World:
                     self.events.remove(ev)
                     ev[1]()
             if self.flying:
-                yaw = math.radians(self.rot[0])
-                if self.keys["forward"]:
-                    self.pos[0] += -math.sin(yaw) * 8.0 * d
-                    self.pos[2] += math.cos(yaw) * 8.0 * d
+                self.move_keys(8.0, d)
                 self.pos[1] += (5.0 if self.keys["jump"] else 0) * d - (5.0 if self.keys["sneak"] else 0) * d
                 self.vacuum(d)
                 continue
@@ -120,12 +117,8 @@ class World:
             if self.mode == "rows":                  # a /desk preset: see RowsWorld
                 self.rows_step(d)
                 continue
-            if self.mode == "free":                  # walk where you face (sneaking: slower)
-                if self.keys["forward"]:
-                    yaw = math.radians(self.rot[0])
-                    v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
-                    self.pos[0] += -math.sin(yaw) * v * d
-                    self.pos[2] += math.cos(yaw) * v * d
+            if self.mode == "free":                  # WASD relative to where you face (sneaking: slower)
+                self.move_keys(self.SPEED * (0.3 if self.keys["sneak"] else 1.0), d)
                 continue
             dx = (-1 if self.keys["left"] else 0) + (1 if self.keys["right"] else 0)
             self.pos[0] = min(self.L, max(0.0, self.pos[0] + dx * self.SPEED * d))
@@ -136,6 +129,16 @@ class World:
                 at_end = (k % 2 == 0 and self.pos[0] <= 0.0 and dx < 0) or (k % 2 == 1 and self.pos[0] >= self.L and dx > 0)
                 if at_end and k < self.n - 1:
                     self.fall_to = 100.0 - 3 * (k + 1)
+
+
+def _move_keys(self, v, d):
+    yaw = math.radians(self.rot[0])
+    f = (-math.sin(yaw), math.cos(yaw))
+    r = (-math.cos(yaw), -math.sin(yaw))
+    kf = (1 if self.keys["forward"] else 0) - (1 if self.keys.get("backward") else 0)
+    kr = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
+    self.pos[0] += (f[0] * kf + r[0] * kr) * v * d
+    self.pos[2] += (f[1] * kf + r[1] * kr) * v * d
 
 
 def _vacuum(self, d):
@@ -162,6 +165,7 @@ def _press_jump(self, on):
 
 
 World.vacuum = _vacuum
+World.move_keys = _move_keys
 World.press_jump = _press_jump
 
 
@@ -227,11 +231,10 @@ def install(world):
     def set_rot(y, p):
         world.rot[:] = [y, p]
     M.player_set_orientation = set_rot
-    for k in ("left", "right", "forward", "attack", "sneak", "use"):
+    for k in ("left", "right", "forward", "backward", "attack", "sneak", "use"):
         setattr(M, f"player_press_{k}", lambda on, k=k: world.keys.__setitem__(k, on))
     M.player_press_jump = world.press_jump
-    for k in ("backward", "sprint"):
-        setattr(M, f"player_press_{k}", lambda on: None)
+    M.player_press_sprint = lambda on: None
     M.player_inventory = lambda: [types.SimpleNamespace(slot=world.slot, selected=True)]
 
     def select(n):
@@ -551,24 +554,79 @@ class GoToStartTest(unittest.TestCase):
         return farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
 
     def test_flies_over_and_lands_on_the_start(self):
+        """...like a player: a few separate curved turns (not a camera glued to the target every frame), looking
+        ahead at an everyday pitch, not down at a point in the air."""
         w = World("free")
         install(w)
         w.start = (-44.5, 100.0, 0.5)
         w.pos[:] = [40.0, 100.0, 70.0]            # ~110 blocks away (e.g. paused, then wandered off)
         f = self.farmer(w)
-        f.go_to_start()
+        looks, pitches = [], []
+        real_turn = farm.curve_turn
+
+        def counting_turn(yaw, pitch, *a, **kw):
+            looks.append((yaw, pitch, w.flying))
+            return real_turn(yaw, pitch, *a, **kw)
+        farm.curve_turn = counting_turn
+        real_set = M.player_set_orientation
+
+        def watch(y, p):
+            if w.flying and any(lk[2] for lk in looks[:-1]):       # after the first turn in flight has finished
+                pitches.append(p)
+            real_set(y, p)
+        M.player_set_orientation = watch
+        try:
+            f.go_to_start()
+        finally:
+            farm.curve_turn = real_turn
+            M.player_set_orientation = real_set
         self.assertLess(farm.xz_dist(w.pos, w.start), 0.3)
         self.assertFalse(w.flying)
         self.assertEqual(w.warps, 0)
         self.assertFalse(any(w.keys.values()))
+        flying_looks = [lk for lk in looks if lk[2]]
+        self.assertTrue(1 <= len(flying_looks) <= 10, f"a few separate turns in flight, got {len(flying_looks)}")
+        self.assertLessEqual(max(pitches), farm.CRUISE_PITCH[1] + 8, "looks ahead, not down at a point")
 
-    def test_rewarp_flies_back_instead_of_warping(self):
+    def test_rewarp_warps_onto_the_spawn_by_default(self):
         w = World("free")
         install(w)
         w.start = (-44.5, 100.0, 0.5)
         w.pos[:] = [15.0, 100.0, 0.5]             # the farm's far end
         f = self.farmer(w)
         f.rewarp("farm done")
+        self.assertLess(farm.xz_dist(w.pos, w.start), 0.3)
+        self.assertEqual(w.warps, 1)
+        self.assertFalse(w.flying)
+
+    def test_warp_landing_a_few_blocks_off_walks_and_lines_up(self):
+        w = World("free")
+        install(w)
+        w.start = (-44.5, 100.0, 0.5)
+        w.pos[:] = [15.0, 100.0, 0.5]
+        f = self.farmer(w)
+        real = M.execute
+
+        def warp_off(cmd):
+            real(cmd)
+            w.pos[:] = [w.start[0] + 2.6, 100.0, w.start[2] - 3.1]   # the spawn isn't quite on the start
+        M.execute = warp_off
+        f.rewarp("farm done")
+        self.assertLess(farm.xz_dist(w.pos, w.start), 0.35)
+        self.assertFalse(w.flying)
+        self.assertFalse(any(w.keys.values()))
+
+    def test_rewarp_flies_back_when_allowed(self):
+        w = World("free")
+        install(w)
+        w.start = (-44.5, 100.0, 0.5)
+        w.pos[:] = [15.0, 100.0, 0.5]
+        f = self.farmer(w)
+        farm.FLY_TO_START = True
+        try:
+            f.rewarp("farm done")
+        finally:
+            farm.FLY_TO_START = False
         self.assertLess(farm.xz_dist(w.pos, w.start), 0.3)
         self.assertEqual(w.warps, 0)
 

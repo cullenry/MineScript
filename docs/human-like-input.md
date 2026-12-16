@@ -51,3 +51,17 @@ Overkill for us:
 
 Worth another look only for **aim-heavy** scripts that rotate continuously (slayer/aim assist), and then only its
 planner's path (the angles per tick), not the renderer.
+
+## `\farm` movement (2026-12-17, after the user found the flight "robotic and obvious")
+
+- Getting back to the start: `/setspawn` on the farm start + `/warp garden` after each lap, as farmers do (SkyHanni
+  even has keybinds for it). Flying back is off by default (FLY_TO_START).
+- Flying (pests, or FLY_TO_START): the camera is **not** glued to the target. Each trip picks its own habits
+  (a looking-ahead pitch of 6-20 deg, a heading slop of 6-12 deg, how early to let go of W); the heading is
+  corrected now and then (every 0.35-1.1 s, human-shaped) with `curve_turn`, with a little aim error. It climbs on
+  the way, not straight up first. Only within 10 blocks of a pest does it aim at it, again by separate turns.
+  The old code turned 35 % of the remaining angle toward a point every frame: a perfect glide that never missed.
+- Lining up on a spot: WASD while sneaking, by where the spot is relative to the camera, not camera swings at it.
+  The walking pitch is 15-45 deg, picked per walk (it was always exactly 35).
+- Small angle changes: an eased 0.1-0.3 s nudge (it was a constant-speed linear slide), and only at ~15 % of lane
+  changes (it was 50 %).

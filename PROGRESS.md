@@ -27,6 +27,22 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 01:20: \farm movement made human (the user: "the flying thing did not work... too robotic and obvious")
+- First in-game run (22:46): `\farm auto carrot solo` from the middle of the plot flew to the south-west corner; the
+  user stopped it after 9 s. Cause: aim_step glued the camera to a point 5 blocks above the start (35 % of the
+  remaining angle every frame, the pitch diving as it got close), a straight-up climb then a beeline, walk_to's
+  fixed 35 deg pitch, and linear micro-slides at half of all lane changes.
+- Now (details in docs/human-like-input.md): no flying to the start by default (FLY_TO_START = False). `\farm auto`
+  says where the start corner is unless you stand on it; on it, it lines you up (sneaking, WASD: `nudge_keys` /
+  `line_up`), turns to the farm angle, runs `/setspawn` (SETSPAWN_CMD, not yet seen in game: check chat) and farms.
+  rewarp = `/warp garden`; landing <= 8 blocks off: walk there; further: alarm (or fly if FLY_TO_START).
+  Flight (pests / FLY_TO_START): `start_trip` + `move_toward` with per-trip habits and occasional `look` turns
+  (curve_turn); aiming only within AIM_NEAR of a pest. `micro_turn` (eased) replaces the linear slide;
+  DRIFT_CHANCE 0.15. aim_step and TURN_RATE removed.
+- Tests: fake World now moves with all 4 keys (flying too). GoToStartTest: flight = 1-10 separate turns, pitch
+  <= cruise + 8 after the first turn; rewarp warps by default; a warp landing 4 blocks off walks and lines up;
+  flies back only with FLY_TO_START. 40 OK (x5). One traced flight: 4 turns in 18 s. Deployed.
+
 ## 2026-12-17 00:40: \farm fits the Carrot preset (simulated lap)
 - The third probe (22:41, crop layer found at y 71) plus the user's screenshots: Carrot preset on Plot 1 = crops
   x -45..44, z -143..-50, farmland at y 70; water at y 70 under a beam at y 71 (top slab / stairs / planks) every 9th

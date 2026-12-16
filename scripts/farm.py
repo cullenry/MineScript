@@ -14,9 +14,10 @@ Usage (in-game chat):
                 steeply (~65-75 deg) so the crosshair is on the crop you stand in.
         Then set your Garden spawn on this spot, so /warp garden brings you back here.
   \\farm auto [crop] [solo [hours H] | run <cap> ...]
-        For a /desk preset farm (rows mode): stand anywhere on the plot. It finds the crop rows, saves the farm
-        (start at the corner nearest you, end, angle, hoe slot), flies you to the start and farms (solo by default).
-        Every lap it /warp garden's back and flies to the start if your Garden spawn isn't on it.
+        For a /desk preset farm (rows mode): stand on the plot. It finds the crop rows and saves the farm (start
+        at the corner nearest you, end, angle, hoe slot). If you're not on that corner it tells you where it is.
+        On it, it lines you up (sneaking, WASD), faces the farm, sets your Garden spawn there (/setspawn) and farms
+        (solo by default). After each lap /warp garden brings you back. No flying (FLY_TO_START = False).
   \\farm end                    stand where the farm FINISHES (the last lane's end) and run this
   \\farm run <cap> [slots N] [fixed] [hours H]   farm + trade (cap etc. as for \\bzauto run)
   \\farm solo [hours H]          farm only, no trading
@@ -87,7 +88,8 @@ LOST_LIMIT = 3                 # ...this many times in a row = stop with an alar
 WARP_CMD = "/warp garden"
 WARP_TIMEOUT = 8.0
 START_RADIUS = 3.0             # after a rewarp you must be this close to the saved start
-DRIFT = (0.5, 0.4)             # yaw / pitch: up to this many degrees of variation, re-picked at lane changes
+DRIFT = (0.5, 0.4)             # yaw / pitch: up to this many degrees of variation, re-picked now and then
+DRIFT_CHANCE = 0.15            # ...at this share of lane changes (a locked-mouse farmer rarely touches it)
 
 # Safety (things the farm never does itself: if one happens, someone else did it -> stop + alarm)
 WATCH_LOOK = 6.0               # degrees the camera turned that the farm didn't turn
@@ -121,7 +123,15 @@ VISITORS = True               # serve Garden visitors between segments (scripts/
 VISIT_EVERY_MIN = (20, 35)
 VISIT_FIRST_MIN = (3, 8)       # first visit this long after starting
 HUNT_RETRY_SECS = 300          # ...or after one that found nothing
-TURN_RATE = (140, 260)         # degrees/s the camera follows a pest at (picked per hunt)
+FLY_TO_START = False           # True: fly back to the farm start when near it. False (default): /warp garden onto the
+                               # Garden spawn, which \farm auto sets on the start (/setspawn), like a player does
+WALK_TO_START_MAX = 8.0        # a warp that lands this close to the start: walk the rest (further: alarm, or fly)
+CRUISE_PITCH = (6.0, 20.0)     # flying: look this far down ahead (picked per trip), not at the target point
+LOOK_EVERY = (0.35, 1.1)       # flying: seconds between two course corrections (human-shaped)
+LOOK_SLOP = (6.0, 12.0)        # flying: heading error you put up with before correcting (picked per trip)
+AIM_SLOP = 4.0                 # chasing a pest within AIM_NEAR blocks: correct the aim beyond this many degrees
+AIM_NEAR = 10.0
+COAST = (1.2, 2.4)             # flying: let go of W this many blocks early and drift in
 PLOT_SIZE = 96                 # Garden plots are 96 x 96, centred on multiples of 96 (the barn is at 0, 0)
 PEST_NAMES = ("beetle", "cricket", "dragonfly", "earthworm", "field mouse", "firefly", "fly", "locust", "moth",
               "mite", "mosquito", "praying mantis", "rat", "slug", "mouse")
@@ -263,6 +273,39 @@ def plan_field(cells, near):
     xy = (lambda cc, rr: (cc + 0.5, rr + 0.5)) if along_z else (lambda cc, rr: (rr + 0.5, cc + 0.5))
     return {"start": xy(c0, r0), "end": xy(c1, r1), "yaw": yaw, "dir": d, "lanes": len(cols),
             "along": "z" if along_z else "x", "length": hi - lo + 1, "span": (lo + 0.5, hi + 0.5)}
+
+
+def micro_turn(yaw, pitch):
+    """A small camera nudge (up to a few degrees): eased in and out over a human-varied 0.1-0.3 s, no bow."""
+    y0, p0 = m.player_orientation()
+    dy = (yaw - y0 + 180) % 360 - 180
+    dp = max(-90.0, min(90.0, pitch)) - p0
+    if abs(dy) <= 0.05 and abs(dp) <= 0.05:
+        return
+    dur = human(0.1, 0.3)
+    t0 = time.time()
+    while True:
+        u = min(1.0, (time.time() - t0) / dur)
+        e = u * u * (3 - 2 * u)
+        m.player_set_orientation(y0 + dy * e, p0 + dp * e)
+        if u >= 1.0:
+            break
+        time.sleep(0.004)
+
+
+def nudge_keys(dx, dz, yaw, tol):
+    """Line up on a spot (dx, dz) away, sneaking: hold W/S/A/D by where the spot is relative to the camera."""
+    r = math.radians(yaw)
+    f = (-math.sin(r), math.cos(r))                       # where W takes you
+    rt = (-math.cos(r), -math.sin(r))                     # where D takes you
+    a_f = dx * f[0] + dz * f[1]
+    a_r = dx * rt[0] + dz * rt[1]
+    k = tol * 0.6
+    m.player_press_sneak(True)
+    m.player_press_forward(a_f > k)
+    m.player_press_backward(a_f < -k)
+    m.player_press_right(a_r > k)
+    m.player_press_left(a_r < -k)
 
 
 def release_all():
@@ -413,7 +456,6 @@ class Farmer:
         self.hoe_slot = self.slot
         self.pests = 0                     # from the scoreboard
         self.hunting = False
-        self.turn_rate = random.uniform(*TURN_RATE)    # camera follow speed when flying (a hunt picks its own)
         self.hunt_after = 0.0
         self.visit_after = time.time() + random.uniform(*VISIT_FIRST_MIN) * 60
         self.visitors = None
@@ -590,13 +632,12 @@ class Farmer:
         self.verify_rot()
         if smooth:
             curve_turn(yaw, pitch, self.sleep_plain)
-        y0, p0 = m.player_orientation()
-        if ang_diff(y0, yaw) > 0.05 or abs(p0 - pitch) > 0.05:      # small corrections: a short slide, not a snap
-            steps = random.randint(4, 9)
-            for i in range(1, steps + 1):
-                k = i / steps
-                m.player_set_orientation(y0 + ((yaw - y0 + 180) % 360 - 180) * k, p0 + (pitch - p0) * k)
-                time.sleep(0.016)
+        micro_turn(yaw, pitch)                              # small corrections: an eased nudge, not a slide
+        self.expect = tuple(m.player_orientation())
+
+    def look(self, yaw, pitch):
+        """A curved, human-timed turn (bzauto.curve_turn) that the watchdog knows we made."""
+        curve_turn(yaw, max(-89.0, min(89.0, pitch)), self.sleep_plain)
         self.expect = tuple(m.player_orientation())
 
     def sleep_plain(self, secs):
@@ -617,7 +658,7 @@ class Farmer:
         log(f"rewarp ({why})")
         self.sleep(human(0.25, 0.9))
         pos = tuple(m.player().position)
-        if self.rows and self.probe is not None and xz_dist(pos, self.start) < 2 * PLOT_SIZE:
+        if FLY_TO_START and self.rows and self.probe is not None and xz_dist(pos, self.start) < 2 * PLOT_SIZE:
             self.last_pos = pos                     # in the Garden near the farm: fly back, no warp
             self.go_to_start()
         elif xz_dist(pos, self.start) > 1.0:
@@ -646,11 +687,22 @@ class Farmer:
                 if xz_dist(p, self.start) > 2 * PLOT_SIZE:
                     raise Interrupt(f"{WARP_CMD} landed {xz_dist(p, self.start):.0f} blocks from the farm start. "
                                     f"Set your Garden spawn on the farm start.")
-                if xz_dist(p, self.start) > START_RADIUS:        # spawn elsewhere in the Garden: fly over
-                    log(f"{WARP_CMD} landed {xz_dist(p, self.start):.0f} blocks from the farm start: flying there")
+                off = xz_dist(p, self.start)
+                if off > START_RADIUS and off <= WALK_TO_START_MAX and abs(p[1] - self.start[1]) < 1.5:
+                    log(f"{WARP_CMD} landed {off:.1f} blocks from the farm start: walking there")
+                    self.warping = False
+                    self.land()
+                    if not self.walk_to(self.start[0], self.start[2], tol=0.3):
+                        raise Interrupt(f"couldn't walk onto the farm start ({self.start[0]:.1f} {self.start[2]:.1f})")
+                elif off > START_RADIUS and FLY_TO_START and self.probe is not None:
+                    log(f"{WARP_CMD} landed {off:.0f} blocks from the farm start: flying there")
                     self.last_pos = p
                     self.warping = False
                     self.go_to_start()
+                elif off > START_RADIUS:
+                    raise Interrupt(f"{WARP_CMD} landed {off:.0f} blocks from the farm start. Stand on the start "
+                                    f"({self.start[0]:.1f} {self.start[2]:.1f}) and run \\farm auto again: it sets "
+                                    f"your Garden spawn there (/setspawn).")
             finally:
                 self.last_pos = tuple(m.player().position)
                 self.warping = False
@@ -804,7 +856,7 @@ class Farmer:
                 time.sleep(0.02)
             m.player_press_forward(False)
         self.dir = "right" if self.dir == "left" else "left"
-        if random.random() < 0.5:                          # now and then a slightly different angle, never a snap
+        if random.random() < DRIFT_CHANCE:                 # now and then a slightly different angle, never a snap
             self.set_rotation(*self.farm_rotation(), smooth=False)
         time.sleep(human(0.03, 0.12))
         self.press_dir(self.dir, True)
@@ -892,23 +944,55 @@ class Farmer:
         e = self.eye()
         return sorted(pts, key=lambda q: math.dist(q, e))
 
-    def aim_step(self, target, dt):
-        """Follow a moving point: turn part of the way each frame, at most TURN_RATE deg/s (no snapping)."""
-        ex, ey, ez = self.eye()
-        dx, dy, dz = target[0] - ex, target[1] - ey, target[2] - ez
-        yaw1 = -math.degrees(math.atan2(dx, dz))
-        pitch1 = max(-89.0, min(89.0, -math.degrees(math.atan2(dy, math.hypot(dx, dz)))))
+    def start_trip(self):
+        """Pick this trip's habits: how far down you look while flying, how sloppy a heading you accept, when you
+        let go of W. Picked per trip, so no two flights look the same."""
+        self.cruise_pitch = random.uniform(*CRUISE_PITCH)
+        self.look_slop = random.uniform(*LOOK_SLOP)
+        self.coast = random.uniform(*COAST)
+        self.next_look = 0.0
+        self.trip_prev = None
+
+    def move_toward(self, target, near, dt, aim=False):
+        """One frame of flying toward `target`. The camera is NOT glued to the target: you look roughly where you're
+        going at a normal "looking ahead" pitch and correct the heading now and then with a curved turn, like a
+        player. With aim=True (a pest), the last AIM_NEAR blocks aim at it, again by separate turns. W is let go
+        a little early so you drift in. True once within `near` blocks."""
+        e = self.eye()
+        dx, dy, dz = target[0] - e[0], target[1] - e[1], target[2] - e[2]
+        horiz = math.hypot(dx, dz)
+        d = math.dist(e, target)
+        if d <= near:
+            m.player_press_forward(False)
+            m.player_press_jump(False)
+            m.player_press_sneak(False)
+            return True
+        now = time.time()
+        speed = 0.0
+        if self.trip_prev is not None:
+            pt, pe = self.trip_prev
+            speed = math.hypot(e[0] - pe[0], e[2] - pe[2]) / max(0.01, now - pt)
+        self.trip_prev = (now, e)
+        want_yaw = -math.degrees(math.atan2(dx, dz))
+        aiming = aim and d < AIM_NEAR
+        want_pitch = -math.degrees(math.atan2(dy, horiz)) if aiming else self.cruise_pitch
+        slop = AIM_SLOP if aiming else self.look_slop
         y0, p0 = m.player_orientation()
-        dyaw = (yaw1 - y0 + 180) % 360 - 180
-        dp = pitch1 - p0
-        dist = math.hypot(dyaw, dp)
-        if dist < 0.3:
-            return dist
-        step = min(dist * 0.35, self.turn_rate * dt, dist)
-        k = step / dist
-        m.player_set_orientation(y0 + dyaw * k, p0 + dp * k)
-        self.expect = tuple(m.player_orientation())
-        return dist
+        off_yaw = ang_diff(y0, want_yaw)
+        if horiz > 1.0 and (off_yaw > slop or abs(p0 - want_pitch) > slop * 1.5) and now >= self.next_look:
+            if off_yaw > 50:
+                m.player_press_forward(False)              # a big turn: stop pushing forward while you turn
+            jitter = 0.6 if aiming else 1.5
+            self.look(want_yaw + random.gauss(0.0, jitter), want_pitch + random.gauss(0.0, jitter))
+            self.next_look = time.time() + human(*LOOK_EVERY) * (0.5 if aiming else 1.0)
+        facing = ang_diff(m.player_orientation()[0], want_yaw) < 40
+        coasting = horiz < self.coast and speed > 2.0
+        m.player_press_forward(facing and horiz > near * 0.6 and not coasting)
+        want = target[1] - 1.62 + 0.3                       # feet a little below the target: eyes level with it
+        y = m.player().position[1]
+        m.player_press_jump(y < want - 0.5)
+        m.player_press_sneak(y > want + 0.5)
+        return False
 
     def fly(self, on):
         """Double-tap jump until flight is on/off. False if the game won't let you fly."""
@@ -949,24 +1033,6 @@ class Farmer:
         finally:
             m.player_press_jump(False)
 
-    def move_toward(self, target, near, dt):
-        """One frame of flying toward `target` (an aim point). True once within `near` blocks of it."""
-        self.aim_step(target, dt)
-        e = self.eye()
-        d = math.dist(e, target)
-        if d <= near:
-            m.player_press_forward(False)
-            m.player_press_jump(False)
-            m.player_press_sneak(False)
-            return True
-        horiz = math.hypot(target[0] - e[0], target[2] - e[2])
-        m.player_press_forward(horiz > near * 0.6)
-        want = target[1] - 1.62 + 0.3                       # feet a little below the target: eyes level with it
-        y = m.player().position[1]
-        m.player_press_jump(y < want - 0.5)
-        m.player_press_sneak(y > want + 0.5)
-        return False
-
     def chase(self, first):
         """Fly to one pest and vacuum it. True when it's gone."""
         last = first
@@ -974,6 +1040,7 @@ class Farmer:
         prev = time.time()
         best = (time.time(), math.dist(self.eye(), first))
         sucking = 0.0
+        self.start_trip()
         while time.time() - t0 < CHASE_SECS:
             self.pump()
             self.check()
@@ -986,7 +1053,7 @@ class Farmer:
             cur = min(pts, key=lambda q: math.dist(q, last))
             last = cur
             d = math.dist(self.eye(), cur)
-            if self.move_toward(cur, VACUUM_RANGE * 0.8, dt) or d <= VACUUM_RANGE:
+            if self.move_toward(cur, VACUUM_RANGE * 0.8, dt, aim=True) or d <= VACUUM_RANGE:
                 m.player_press_use(True)
                 sucking += dt
             else:
@@ -1004,6 +1071,7 @@ class Farmer:
     def fly_to_point(self, target, near=3.0, secs=20.0):
         end = time.time() + secs
         prev = time.time()
+        self.start_trip()
         try:
             while time.time() < end:
                 self.pump()
@@ -1019,8 +1087,10 @@ class Farmer:
                 press(False)
 
     def walk_to(self, x, z, tol=0.2, secs=8.0):
-        """Walk (sneaking for the last block) until within `tol` of (x, z)."""
+        """Walk to (x, z): turn toward it with a curved turn (a varied, everyday pitch), walk, and for the last
+        metre line up with WASD while sneaking, as a player does, instead of swinging the camera at the spot."""
         end = time.time() + secs
+        pitch = random.uniform(15.0, 45.0)
         try:
             while time.time() < end:
                 p = m.player().position
@@ -1028,18 +1098,26 @@ class Farmer:
                 d = math.hypot(dx, dz)
                 if d <= tol:
                     return True
-                yaw = -math.degrees(math.atan2(dx, dz))
-                if ang_diff(yaw, m.player_orientation()[0]) > 20:
-                    m.player_press_forward(False)
-                    self.set_rotation(yaw, 35.0)
-                m.player_press_sneak(d < 1.2)
-                m.player_press_forward(True)
+                if d > 1.3:
+                    yaw = -math.degrees(math.atan2(dx, dz))
+                    off = ang_diff(yaw, m.player_orientation()[0])
+                    if off > 25:
+                        if off > 60:
+                            m.player_press_forward(False)
+                        self.look(yaw + random.gauss(0.0, 2.0), pitch + random.gauss(0.0, 2.0))
+                    for press in (m.player_press_left, m.player_press_right, m.player_press_backward):
+                        press(False)
+                    m.player_press_sneak(False)
+                    m.player_press_forward(True)
+                else:
+                    nudge_keys(dx, dz, m.player_orientation()[0], tol)
                 self.pump()
                 time.sleep(0.03)
             return False
         finally:
-            m.player_press_forward(False)
-            m.player_press_sneak(False)
+            for press in (m.player_press_forward, m.player_press_backward, m.player_press_left,
+                          m.player_press_right, m.player_press_sneak):
+                press(False)
 
     def go_to_start(self):
         """Get onto the farm start from anywhere in the Garden: fly over to it, land, then walk the last bit."""
@@ -1052,8 +1130,8 @@ class Farmer:
             try:
                 if not self.fly(True):
                     raise Interrupt(f"couldn't switch flying on to reach the farm start ({sx:.0f} {sy:.0f} {sz:.0f})")
-                self.climb(max(p[1], sy) + 5)
-                if not self.fly_to_point((sx, sy + 5 + 1.62, sz), near=1.0, secs=45.0):
+                cruise = sy + random.uniform(3.5, 6.5)       # climb on the way, not straight up first
+                if not self.fly_to_point((sx, cruise + 1.62, sz), near=1.2, secs=45.0):
                     raise Interrupt(f"couldn't fly to the farm start ({sx:.0f} {sy:.0f} {sz:.0f})")
             finally:
                 self.hunting = False
@@ -1073,7 +1151,6 @@ class Farmer:
         vac = self.vacuum_slot()
         release_all()
         say(f"§7{self.pests} pests: hunting them.")
-        self.turn_rate = random.uniform(*TURN_RATE)
         self.hunting = True
         killed = 0
         try:
@@ -1402,8 +1479,48 @@ def hoe_slot():
     return None
 
 
+AUTO_ON_START = 2.5            # \farm auto starts farming only when you stand this close to the start corner
+SETSPAWN_CMD = "/setspawn"     # the Garden's "set spawn here" command (/warp garden then lands here)
+
+
+def compass(dx, dz):
+    """'north-west' etc. for a direction (dx, dz); north is -z."""
+    ns = "north" if dz < -0.4 * abs(dx) else "south" if dz > 0.4 * abs(dx) else ""
+    ew = "west" if dx < -0.4 * abs(dz) else "east" if dx > 0.4 * abs(dz) else ""
+    return "-".join(w for w in (ns, ew) if w) or "here"
+
+
+def corner_name(plan):
+    """Which corner of the field the plan starts at: 'north-west' etc."""
+    (sx, sz), (lo, hi) = plan["start"], plan["span"]
+    if plan["along"] == "z":
+        ns = "north" if abs(sz - lo) <= abs(sz - hi) else "south"
+        ew = "west" if plan["yaw"] == -90.0 else "east"      # facing east = walking across toward the east
+    else:
+        ew = "west" if abs(sx - lo) <= abs(sx - hi) else "east"
+        ns = "north" if plan["yaw"] == 0.0 else "south"      # facing south = walking across toward the south
+    return f"{ns}-{ew}"
+
+
+def line_up(x, z, tol=0.15, secs=6.0):
+    """Sneak onto (x, z) with WASD (no camera moves). True when there."""
+    end = time.time() + secs
+    try:
+        while time.time() < end:
+            p = m.player().position
+            dx, dz = x - p[0], z - p[2]
+            if math.hypot(dx, dz) <= tol:
+                return True
+            nudge_keys(dx, dz, m.player_orientation()[0], tol)
+            time.sleep(0.03)
+        return False
+    finally:
+        release_all()
+
+
 def cmd_auto(args):
-    """\farm auto [crop] [solo [hours H] | run <cap> ...]: find the farm on this plot, save it, go to its start, farm."""
+    """\farm auto [crop] [solo [hours H] | run <cap> ...]: find the farm on this plot and save it. If you stand on
+    its start corner: line up, face the farm, /setspawn there, and farm. If not: say where the start is."""
     low = [a.lower() for a in args]
     crop = low[0] if low and low[0] in CROPS else None
     rest = args[1:] if crop else args
@@ -1428,8 +1545,26 @@ def cmd_auto(args):
     save_config(cfg)
     log(f"auto: {name}, {len(cells)} crops, {plan['lanes']} lanes x {plan['length']} along {plan['along']}, "
         f"start {cfg['start']}, end {cfg['end']}, yaw {plan['yaw']}, first lane {plan['dir']}")
-    m.echo(f"{TAG} §aFound a {name} farm: {plan['lanes']} rows x {plan['length']} blocks. Going to its start "
-           f"({plan['start'][0]:.0f}, {plan['start'][1]:.0f}).")
+    sx, sz = plan["start"]
+    d = math.hypot(p[0] - sx, p[2] - sz)
+    if d > AUTO_ON_START or abs(p[1] - feet) > 1.5:
+        m.echo(f"{TAG} §aFound a {name} farm: {plan['lanes']} rows x {plan['length']} blocks. §eIts start is the "
+               f"{corner_name(plan)} corner, x {sx:.1f} z {sz:.1f}: {d:.0f} blocks {compass(sx - p[0], sz - p[2])} "
+               f"of you. Walk onto it and run §f\\farm auto {name}{(' ' + ' '.join(rest)) if rest else ''}§e again "
+               f"(it sets your Garden spawn there, so /warp garden brings you back after each lap).")
+        return
+    if not line_up(sx, sz):
+        m.echo(f"{TAG} §cCouldn't line up on the start (x {sx:.1f} z {sz:.1f}). Stand on it and try again.")
+        return
+    curve_turn(plan["yaw"] + random.uniform(-DRIFT[0], DRIFT[0]), AUTO_PITCH + random.uniform(-DRIFT[1], DRIFT[1]))
+    time.sleep(human(0.25, 0.7))
+    m.execute(SETSPAWN_CMD)
+    time.sleep(human(0.6, 1.2))
+    cfg["spawn"] = [sx, sz]
+    save_config(cfg)
+    log(f"auto: {SETSPAWN_CMD} on the start ({sx}, {sz})")
+    m.echo(f"{TAG} §aFound a {name} farm: {plan['lanes']} rows x {plan['length']} blocks. Garden spawn set on its "
+           f"start (check chat for the game's reply), so /warp garden brings you back here after each lap.")
     sub = [a.lower() for a in rest]
     if sub and sub[0] == "run":
         cmd_farm(rest[1:], trade=True)
