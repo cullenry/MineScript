@@ -122,14 +122,21 @@ class FakeAH:
 
     def screen(self):
         st = self.state
-        if st == "home":
-            return bzgui.Screen("container", "x", "Auction House", 1, [S(11, "Auctions Browser"), S(15, "Create Auction")], 54)
+        if st == "home":                       # as recorded: co-op AH, auctions already up -> Manage Auctions
+            return bzgui.Screen("container", "x", "Co-op Auction House", 1,
+                                [S(11, "Auctions Browser"), S(13, "Manage Bids"), S(15, "Manage Auctions")], 54)
+        if st == "manage":
+            return bzgui.Screen("container", "x", "Manage Auctions", 6,
+                                [S(10, "Fabled Atomsplit Katana", "ATOMSPLIT_KATANA", ["Status: Sold!"]),
+                                 S(20, "Claim Your Listings Only"), S(21, "Claim All"), S(22, "Go Back"),
+                                 S(23, "Sort"), S(24, "Create Auction")], 54)
         if st == "create":
-            slots = [S(31, "Item Price", "", [f"Price: {self.price:,} coins"]), S(33, "Duration", "", [f"Duration: {self.dur}"]),
-                     S(29, "Create BIN Auction", "", ["Click to create!"])]
+            slots = [S(31, f"Item price: {self.price:,} coins", "", ["Click to edit!"]),
+                     S(33, f"Duration: {self.dur}", "", ["Click to edit!"]),
+                     S(29, "Create BIN Auction", "", ["Click to submit!"]), S(48, "Switch to Auction"), S(49, "Go Back")]
             if self.placed:
                 sb, u, name = self.placed
-                slots.append(S(13, name, sb, [], u))
+                slots.append(S(13, "AUCTION FOR ITEM:", sb, ["", name, "Click to pickup!"], u))
             return bzgui.Screen("container", "x", "Create BIN Auction", 2, slots, 54)
         if st == "sign":
             return bzgui.Screen("sign", "Sign", "")
@@ -137,7 +144,8 @@ class FakeAH:
             return bzgui.Screen("container", "x", "Auction Duration", 3,
                                 [S(10, "1 Hour"), S(11, "6 Hours"), S(12, "12 Hours"), S(13, "24 Hours"), S(14, "2 Days")], 54)
         if st == "confirm":
-            return bzgui.Screen("container", "x", "Confirm BIN Auction", 4, [S(11, "Confirm"), S(15, "Cancel")], 54)
+            return bzgui.Screen("container", "x", "Confirm BIN Auction", 4,
+                                [S(11, "Confirm BIN Auction", "", ["Selling: x", "Cost: 16,200 coins"]), S(15, "Cancel")], 54)
         if isinstance(st, tuple):
             return bzgui.Screen("container", "x", "BIN Auction View", 5, [S(13, "x", "PET"), S(31, "Collect Auction")], 54)
         return None
@@ -148,6 +156,8 @@ class FakeAH:
     def click(self, idx, button=0, shift=False):
         st = self.state
         if st == "home" and idx == 15:
+            self.state = "manage"
+        elif st == "manage" and idx == 24:
             self.state = "create"
         elif st == "create":
             if idx >= self.SIZE:
@@ -166,7 +176,7 @@ class FakeAH:
         elif st == "confirm" and idx == 11:
             self.listed.append((self.placed, self.price, self.dur))
             self.placed = None
-            self.state = None
+            self.state = ("view", "new-auction")          # (as recorded: it shows the new auction's view)
             self.eq.q.put(types.SimpleNamespace(type="chat", message="BIN Auction started for [Lvl 64] Megalodon!"))
         elif isinstance(st, tuple) and idx == 31:
             self.collected.append(st[1])

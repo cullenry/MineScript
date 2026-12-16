@@ -27,6 +27,17 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 09:40: AH listing menus recorded
+- The user recorded a full listing (gui_record.txt 09:33-09:35): "Co-op Auction House" -> slot 15 "Manage Auctions"
+  ("Auctions Management" + "Loading..." while it loads; "Create Auction" when nothing is listed) -> "Manage Auctions"
+  (co-op partners' auctions too; Claim All 21, Create Auction 24) -> "Create BIN Auction" (BIN is the default;
+  item slot 13 "AUCTION FOR ITEM:"; 29 "Create BIN Auction"; 31 "Item price: 1,500,000 coins"; 33 "Duration: 2 Days";
+  48 "Switch to Auction") -> price sign ("Couldn't read this number!" on a bad entry) -> "Auction Duration"
+  (10-14: 1 Hour ... 2 Days, 16 Custom Duration) -> "Confirm BIN Auction" (11 "Confirm BIN Auction", 15 Cancel)
+  -> chat "BIN Auction started for <item>!" and the screen becomes the new auction's "BIN Auction View".
+  Fees seen: 1% + 1,200 for 2 days. ahflip's flow matches; the test fake AH now uses these exact menus.
+- The Tater Helmet (sniped 779k) was listed by hand at 1.5m; marked listed in the ledger.
+
 ## 2026-12-16 00:00: \farm rows mode for /desk presets; visitors instant-buy fix
 - Visitors: the Bazaar instant buy stalled after "Custom Amount" (clicked without waiting for the menu to switch to the
   sign). Now waits like bzauto's buy orders, logs each screen to farming/visitors.log, one /gfs try. Untested in game.
