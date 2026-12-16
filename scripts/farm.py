@@ -242,7 +242,7 @@ def next_row(getblock, pos, f, crops):
 
 AUTO_PITCH = 81.0              # \farm auto: look this far down (crosshair well inside the crop you stand in: at 78
                                # a little drift put it on the next column's crop)
-COL_STEP_TOL = 0.15            # rows: a step to the next column ends this close to its centre
+COL_STEP_TOL = 0.18            # rows: a step to the next column ends this close to its centre (sneaking onto it)
 LOG_LANES = True               # rows: one farm.log line per lane (column, where it ended, worst drift)
 AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
 
@@ -937,6 +937,7 @@ class Farmer:
                 self.check()
                 time.sleep(0.02)
             m.player_press_forward(False)
+        self.last_pos = tuple(m.player().position)         # we moved ourselves (the step doesn't run the watchdog)
         self.dir = "right" if self.dir == "left" else "left"
         if random.random() < DRIFT_CHANCE:                 # now and then a slightly different angle, never a snap
             self.set_rotation(*self.farm_rotation(), smooth=False)
@@ -984,46 +985,73 @@ class Farmer:
         self.step_once(target, jump, along)
 
     def step_once(self, target, jump, along):
-        """One walk forward (or back) to `target` (a position along the facing axis), jumping if a beam is in
-        between, then small corrections onto it."""
-        p = tuple(m.player().position)
-        sign = 1 if target >= along(p) else -1
+        """One step to `target` (a position along the facing axis). A beam: walk and jump until you're down in the
+        next column (sneaking would stop you at the beam's edge). Then, and for a plain one-block step, sneak onto the
+        centre: ~1.3 blocks/s, so it stops where it should. At full speed it overshot and went back and forth."""
         if jump:
             m.player_press_attack(False)                   # don't dig at the beam on the way over
+            p = tuple(m.player().position)
+            sign = 1 if target >= along(p) else -1
+            key = m.player_press_forward if sign > 0 else m.player_press_backward
+            key(True)
+            m.player_press_jump(True)
+            end = time.time() + STEP_TIMEOUT + abs(target - along(p)) / 3.0
+            try:
+                while time.time() < end:
+                    q = m.player().position
+                    a = along(q) * sign
+                    if a > target * sign - 1.0:            # over the beam: no more jumps
+                        m.player_press_jump(False)
+                    if a >= target * sign - 0.2 and q[1] < self.start[1] + 0.3:    # past it and down
+                        break
+                    self.pump()
+                    time.sleep(0.02)
+            finally:
+                key(False)
+                m.player_press_jump(False)
+            time.sleep(human(0.15, 0.3))                    # land
+        elif abs(target - along(m.player().position)) > 1.6:   # a long way (not a column step): walk most of it
+            self.walk_along(target - math.copysign(0.6, target - along(m.player().position)), along)
+        self.sneak_onto(target, along, COL_STEP_TOL if self.cols else ROW_STEP_SLACK)
+        if jump:
+            m.player_press_attack(True)
+
+    def walk_along(self, target, along, secs=4.0):
+        p = m.player().position
+        sign = 1 if target >= along(p) else -1
         key = m.player_press_forward if sign > 0 else m.player_press_backward
         key(True)
-        if jump:
-            m.player_press_jump(True)
-        end = time.time() + STEP_TIMEOUT + abs(target - along(p)) / 3.0
+        end = time.time() + secs
         try:
-            while time.time() < end:
-                a = along(m.player().position) * sign
-                if jump and a > target * sign - 1.0:       # over the beam: no more jumps
-                    m.player_press_jump(False)
-                if a >= target * sign - ROW_STEP_SLACK:
-                    break
+            while time.time() < end and along(m.player().position) * sign < target * sign:
                 self.pump()
-                self.check()
                 time.sleep(0.02)
         finally:
             key(False)
-            m.player_press_jump(False)
-        if jump:
-            time.sleep(human(0.35, 0.5))                    # land
-        tol = COL_STEP_TOL if self.cols else ROW_STEP_SLACK
-        for _ in range(4 if self.cols else 2):              # overshot (a jump carries you) or short: walk back to it
-            err = along(m.player().position) - target
-            if abs(err) <= tol:
-                break
-            k2 = m.player_press_backward if err > 0 else m.player_press_forward
-            k2(True)
-            t_end = time.time() + 1.0
-            while time.time() < t_end and abs(along(m.player().position) - target) > 0.1:
-                time.sleep(0.02)
-            k2(False)
-            time.sleep(0.1)
-        if jump:
-            m.player_press_attack(True)
+
+    def sneak_onto(self, target, along, tol, secs=3.0):
+        """Sneak W/S until within `tol` of `target` along the facing axis. Polls only the position (no slow
+        checks in between, which let you slide past)."""
+        held = None
+        m.player_press_sneak(True)
+        try:
+            end = time.time() + secs
+            while time.time() < end:
+                err = target - along(m.player().position)
+                if abs(err) <= tol:
+                    break
+                want = "forward" if err > 0 else "backward"
+                if want != held:
+                    if held:
+                        getattr(m, f"player_press_{held}")(False)
+                    getattr(m, f"player_press_{want}")(True)
+                    held = want
+                time.sleep(0.01)
+        finally:
+            if held:
+                getattr(m, f"player_press_{held}")(False)
+            m.player_press_sneak(False)
+        time.sleep(human(0.04, 0.1))
 
     # ---------------- pests
     def vacuum_slot(self):

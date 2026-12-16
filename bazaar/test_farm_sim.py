@@ -4,6 +4,7 @@ python -m unittest -v test_farm_sim
 """
 import os
 import queue
+import random
 import sys
 import math
 import tempfile
@@ -485,7 +486,9 @@ class CarrotPlotWorld(RowsWorld):
         nx = self.pos[0] + mx
         side = 0.3 if mx > 0 else -0.3
         into = math.floor(nx + side)
-        if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
+        if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into and not k:
+            pass                                  # brushing a beam's side while strafing: just blocked (harmless)
+        elif mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
             rows = {math.floor(self.pos[2] - 0.3), math.floor(self.pos[2] + 0.29)}
             if any(self.post(into, z) for z in rows):
                 self.post_hits += 1               # a post is too high to jump
@@ -546,8 +549,28 @@ class CarrotPlotTest(unittest.TestCase):
         cfg["cols"] = plan["cols"]
         cfg["yaw"] = plan["yaw"] + 0.05            # held exact in game (lane 1: 0.01 drift); a hair off here
         f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
+        rng = random.Random(7)
+        real_pump = f.pump
+
+        def slow_pump():                                  # the game's slow moments (inventory reads etc.)
+            if rng.random() < 0.08:
+                w.step(0.3)
+            real_pump()
+        f.pump = slow_pump
+        steps = []
+        real_step = f.row_step
+
+        def timed_step():
+            t0, jump = w.t, abs(f.cols[f.col_i + 1] - f.cols[f.col_i]) > 1 if f.col_i + 1 < len(f.cols) else False
+            real_step()
+            steps.append((w.t - t0, jump))
+        f.row_step = timed_step
         why = f.segment(40.0)
         self.assertEqual(why, "time")
+        plain = [t for t, j in steps if not j]
+        jumps = [t for t, j in steps if j]
+        self.assertLess(max(plain), 2.0, f"a one-block step is quick, no back and forth: worst {max(plain):.1f}s")
+        self.assertLess(max(jumps), 4.0, f"a beam step: worst {max(jumps):.1f}s")
         self.assertTrue(set(w.COLS) <= w.cols_done, f"missed columns: {sorted(set(w.COLS) - w.cols_done)}")
         lap1 = w.lane_cols[:80]
         self.assertEqual(lap1, plan["cols"], "each column once, in order, no strip farmed twice")

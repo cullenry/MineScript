@@ -27,6 +27,21 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 03:00: \farm rows: sneak onto the next column (it struggled at lane ends)
+- In game (23:04): lanes 1-5 fine (drift 0.02-0.25), the first beam crossed on the first try. Then the one-block
+  step after lane 5 took 9+ s: full-speed W plus a 0.15 target plus slow loop moments meant overshoot, then back,
+  4 tries of 1 s each.
+- step_once: a beam = walk + jump until past it and down (sneaking would stop at the beam's edge); then sneak_onto
+  (W/S sneaking, polls only the position, 10 ms) to within COL_STEP_TOL 0.18. walk_along for long moves.
+  next_lane refreshes last_pos after the step (the sim caught a false "teleported 8 blocks": the step no longer runs
+  the watchdog).
+- Sim: random 0.3 s stalls in pump (8 %); a step is timed: one-block median 0.73 s (worst 0.79), beam 0.73 (worst
+  1.06); 80 columns in order. Brushing a beam's side while strafing no longer counts as a post hit (only during a
+  step). 42 OK (x3). Deployed.
+- The user asked about farming the middle columns two at a time. Not possible with one crosshair (one block per
+  tick under it; you break one crop per block walked). A camera sway to alternate columns would look robotic.
+  The lever is Garden speed (the meta: ~377 speed, near the 20 blocks/s cap).
+
 ## 2026-12-17 02:30: \farm rows: no W/S mid-lane, resume in place, own camera moves = pause
 - In game (22:59): lane 1 drift 0.01 (the exact yaw works); lane 2 drift 0.95: the W/S re-centring held W through
   one of the loop's slow moments (the inventory check) and pushed it a column over. The user: "the w,s thing breaks
