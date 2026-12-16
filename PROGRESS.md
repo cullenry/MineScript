@@ -27,6 +27,37 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 22:10: log check: "random quits" were Hypixel reboots; Bazaar no longer left open between cycles
+
+User: "stuck on the mining page for a while, sometimes randomly quits."
+
+**Quits (21:02 and 21:33): Hypixel scheduled reboots.** The chat shows "[Important] This server will restart soon:
+Scheduled Reboot", then 60 s of "You can't use this when the server is about to restart!" (so /bz failed:
+"couldn't open the Bazaar"), then "Evacuating to Hub..." / "Evacuating to Your Island...". The evacuation **teleport**
+arrives before the world event, so the watchdog raised "teleported 25.4 blocks" and stopped. At 21:02, in afk mode, it
+also disconnected. The disconnect call blocked until a world loaded again (the user reconnected at 21:11), so it logged
+"could NOT leave" and the alarm came 9 min late, but it had in fact left.
+- `bzauto`: `note_server_chat` (called from `route_chat` and from ahshop's pump) remembers the restart warning. It
+  matches system lines only, so a player typing the text doesn't count. For `REBOOT_WINDOW` (180 s) after it, a teleport or drift
+  is treated as `ServerMoved` → `rejoin_skyblock` (which waits 8-14 s first and clears the flag), not an alarm.
+- During the countdown `_trade_step` closes the menu and idles until moved, instead of failing to open /bz.
+
+**"Stuck on Mining":** it wasn't hung. Each cycle ended on the Bazaar's front page (Bazaar ➜ Mining) and left it open
+through the ~90 s wait. Anti-AFK fidgets also don't run while a menu is open. Also, since ~21:50 `PLAN` has been empty: nothing
+passes the trader's filters (8 free order slots, 15 free inventory slots, `PLAN_MAX_SELL_HOURS` 1.5). The CLI's top
+picks are a 9-ingredient Water Orb (needs 10 slots) and Revenant Viscera (36k flesh, doesn't fit).
+Stale sells holding slots: Enchanted Glass @ 400k since 2026-12-15 23:12 (market 324k) and Copper Block @ 242k
+(market 234k), both "below our floor; waiting". Copper Ingot sell can't be relisted (refund needs 23 slots, 15 free).
+- `bzauto`: with /bz (cookie) it now closes the menu after each cycle, so idle anti-AFK runs and the screen isn't parked
+  on Mining.
+
+**Tests:** 13 sim tests failed when the whole suite ran together. They had been failing before this change and pass
+alone: `test_farm_sim` installs its fake `minescript` first, and `test_bzauto_sim`'s `setdefault` kept that one (no purse
+sidebar, no `EventType.WORLD`). The sim now fills in the missing attributes. 3 new reboot tests. **205/205 pass.**
+
+**Next:** restart `\bzauto` to load this. Decide what to do with long-stale sells below cost (Glass), e.g. a max age
+after which it sells at market or reports them.
+
 ## 2026-12-16 19:45: first in-game anvil test, and faster book placement
 
 `\bzauto combine` worked first time:

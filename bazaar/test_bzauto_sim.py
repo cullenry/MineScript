@@ -55,7 +55,13 @@ class FakeEQ:
 
 
 fake_m.EventQueue = FakeEQ
-sys.modules.setdefault("minescript", fake_m)
+_installed = sys.modules.setdefault("minescript", fake_m)
+for _k, _v in vars(fake_m).items():          # another test file's fake came first (test_farm_sim): fill in what it lacks
+    if not _k.startswith("__") and not hasattr(_installed, _k):   # (no purse sidebar = every cycle stopped, 13 errors)
+        setattr(_installed, _k, _v)
+for _k, _v in vars(fake_m.EventType).items():
+    if not hasattr(_installed.EventType, _k):
+        setattr(_installed.EventType, _k, _v)    # (test_farm_sim's EventType has no WORLD)
 sys.modules.setdefault("java", types.ModuleType("java"))
 sys.path.insert(0, SCRIPTS)
 import bzgui   # noqa: E402
@@ -1464,7 +1470,7 @@ class RejoinTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
         bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
-        bzauto._SERVER.update(moved=0.0, rejoining=False)
+        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0)
         self.state = {"sb": False, "cmds": []}
 
         def execute(cmd):
@@ -1485,7 +1491,7 @@ class RejoinTest(unittest.TestCase):
     def tearDown(self):
         for p in self.patches:
             p.stop()
-        bzauto._SERVER.update(moved=0.0, rejoining=False)
+        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0)
 
     @staticmethod
     def fast_wait(t, secs, until=None):
@@ -1521,6 +1527,52 @@ class RejoinTest(unittest.TestCase):
                 bzauto.rejoin_skyblock(t)
         self.assertEqual(len(self.state["cmds"]), bzauto.REJOIN_TRIES)
         self.assertFalse(bzauto._SERVER["rejoining"])
+
+    def _teleport_after(self, t, line):
+        """Watch from one spot, see `line` in chat, then jump 25 blocks (the evacuation). Returns what watch() raised."""
+        state = {"pos": (0.0, 70.0, 0.0)}
+        with mock.patch.object(bzauto.m, "player", create=True,
+                               new=lambda: types.SimpleNamespace(position=state["pos"])), \
+                mock.patch.object(bzauto.m, "player_orientation", create=True, new=lambda: (90.0, 10.0)):
+            t.anchor, t.last_watch = None, 0
+            t.watch()
+            t.route_chat(line)
+            state["pos"] = (25.4, 70.0, 0.0)
+            t.last_watch = 0
+            try:
+                t.watch()
+            except BaseException as e:      # noqa: BLE001 (ServerMoved is a BaseException)
+                return e
+        return None
+
+    def test_scheduled_reboot_evacuation_is_a_server_move_not_an_alarm(self):
+        # 2026-12-16 21:01 and 21:32: the restart warning, then 'Evacuating to Hub...' teleported us and the run stopped
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        t.gui.revive = lambda: None
+        bzauto._SERVER["reboot"] = 0.0
+        e = self._teleport_after(t, "[Important] This server will restart soon: Scheduled Reboot")
+        self.assertIsInstance(e, bzauto.ServerMoved)
+        self.state["sb"] = True                          # evacuated to the Hub: still SkyBlock
+        bzauto.rejoin_skyblock(t)
+        self.assertEqual(self.state["cmds"], [])
+        self.assertFalse(bzauto.reboot_pending())        # cleared: the next teleport is an alarm again
+
+    def test_a_player_typing_the_restart_text_does_not_disarm_the_teleport_alarm(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        bzauto._SERVER["reboot"] = 0.0
+        e = self._teleport_after(t, "[VIP] someone: This server will restart soon")
+        self.assertIsInstance(e, bzauto.Interrupt)
+
+    def test_restart_countdown_waits_instead_of_opening_the_bazaar(self):
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        t = make_trader(bz, self.tmp)
+        bzauto._SERVER["reboot"] = time.time()
+        waited = []
+        t.idle = lambda secs, wakeable=True: waited.append(secs)
+        t.cycle = lambda: self.fail("cycled during the restart countdown")
+        self.assertFalse(bzauto._trade_step(t, 1, False, None, None))
+        self.assertTrue(waited and 0 < waited[0] <= bzauto.REBOOT_WINDOW)
+        bzauto._SERVER["reboot"] = 0.0
 
 
 if __name__ == "__main__":

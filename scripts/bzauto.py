@@ -125,6 +125,7 @@ LEAVE_ON_ALARM = False      # `\bzauto run <cap> afk`: when the watchdog stops t
 REJOIN = True               # Hypixel sends you to another server (a lobby, limbo, a SkyBlock restart): /skyblock and
                             # carry on trading. False = stop with the alarm instead.
 REJOIN_TRIES = 4            # /skyblock attempts before giving up (then it alarms, and leaves in afk mode)
+REBOOT_WINDOW = 180          # seconds after Hypixel's "server will restart soon" in which a teleport is the evacuation
 REJOIN_WAIT = 30            # seconds each /skyblock gets to land you back in SkyBlock
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -261,7 +262,7 @@ class ServerMoved(BaseException):
     it; the run loop catches it and goes back to SkyBlock (see rejoin_skyblock)."""
 
 
-_SERVER = {"moved": 0.0, "rejoining": False}   # shared by every Trader/Shop on the queue (the AH sniper has its own pump)
+_SERVER = {"moved": 0.0, "rejoining": False, "reboot": 0.0}   # shared by every Trader/Shop on the queue (the AH sniper has its own pump)
 
 
 def server_moved(ev=None):
@@ -271,6 +272,26 @@ def server_moved(ev=None):
         _SERVER["moved"] = time.time()
     else:
         raise Interrupt("Hypixel moved us to another server")
+
+
+# Hypixel's scheduled reboots (2026-12-16 21:01 and 21:32): "[Important] This server will restart soon: Scheduled
+# Reboot", 60 s in which /bz answers "You can't use this when the server is about to restart!", then "Evacuating to
+# Hub..." / "Evacuating to Your Island..." teleports us before the world event arrives. The watchdog took that teleport
+# for an alarm and stopped (and in afk mode left the server). System lines only: a player's chat starts with a name.
+_REBOOT_LINES = re.compile(r"^(\[Important\] This server will restart soon|You can't use this when the server is about "
+                           r"to restart|Evacuating to )")
+
+
+def note_server_chat(text):
+    """Remember Hypixel's restart warning, so the evacuation that follows is a server move, not an alarm."""
+    if _REBOOT_LINES.match(text or ""):
+        if not reboot_pending():
+            log(f"server restart announced: {text[:80]}")
+        _SERVER["reboot"] = time.time()
+
+
+def reboot_pending() -> bool:
+    return bool(_SERVER["reboot"]) and time.time() - _SERVER["reboot"] < REBOOT_WINDOW
 
 
 def check_moved():
@@ -477,6 +498,7 @@ class Trader:
         self.watch()
 
     def route_chat(self, text):
+        note_server_chat(text)
         if "stashed away" in text.lower():
             self.stash_at = time.time()          # Hypixel put items in your stash (no room when they came)
         if text.startswith("[Bazaar]"):
@@ -533,9 +555,13 @@ class Trader:
             return
         jump = math.dist(pos, self.last_pos)
         self.last_pos = pos
+        away = math.dist(pos, self.anchor)
+        if (jump > WATCH_TELEPORT or away > WATCH_DRIFT) and REJOIN and reboot_pending():
+            log(f"moved {max(jump, away):.1f} blocks during Hypixel's server restart: the evacuation, rejoining")
+            _SERVER["moved"] = time.time()
+            raise ServerMoved()
         if jump > WATCH_TELEPORT:
             raise Interrupt(f"teleported {jump:.1f} blocks")
-        away = math.dist(pos, self.anchor)
         if away > WATCH_DRIFT:
             raise Interrupt(f"moved {away:.1f} blocks from where it started")
         if time.time() - self.last_hotbar > 2.0:            # the held slot: the trader never changes it
@@ -2571,6 +2597,16 @@ _next_break = {}
 
 def _trade_step(t, n, dry, sniper, fmt):
     """One Bazaar cycle and the wait after it. True = the run is over. Raises SnipeNow at a safe point when a snipe waits."""
+    if REJOIN and reboot_pending():
+        # /bz is refused until Hypixel moves us: wait for the move (pump raises ServerMoved) instead of failing to open
+        log("server restart pending: waiting for Hypixel to move us")
+        say("§7Hypixel is restarting this server; waiting to be moved, then carrying on.")
+        t.close()
+        try:
+            t.idle(max(5.0, REBOOT_WINDOW - (time.time() - _SERVER["reboot"])), wakeable=False)
+        except UserActive:
+            t.wait_until_quiet()
+        return False
     log(f"===== cycle {n} =====")
     try:
         t.cycle()
@@ -2609,6 +2645,8 @@ def _trade_step(t, n, dry, sniper, fmt):
     if sniper is not None and sniper.due():
         t.close()
         sniper.step()
+    if t.use_cmd:
+        t.close()      # don't sit on the Bazaar's front page (Mining) between cycles; /bz reopens it in a second
     try:
         t.idle(human(CYCLE_SECONDS * 0.7, CYCLE_SECONDS * 1.3))   # never the same cycle length twice
     except UserActive:
@@ -2668,6 +2706,8 @@ def rejoin_skyblock(t, sniper=None):
         m.player_press_sneak(False)
         log("server moved: rejoining SkyBlock")
         say("§eHypixel moved us to another server; going back to SkyBlock.")
+        if reboot_pending():
+            _quiet_wait(t, human(8, 14))                     # the teleport comes a moment before the server change
         back = False
         for attempt in range(1, REJOIN_TRIES + 1):
             _quiet_wait(t, 60, in_world)
@@ -2693,6 +2733,7 @@ def rejoin_skyblock(t, sniper=None):
         except Exception:
             t.gui.revive()
         _SERVER["moved"] = 0.0
+        _SERVER["reboot"] = 0.0
         for tr in (t, getattr(sniper, "fl", None)):
             if tr is None:
                 continue
