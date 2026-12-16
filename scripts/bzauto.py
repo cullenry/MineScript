@@ -108,6 +108,10 @@ MISSING_WRITE_OFF_H = 0.75  # ledger stock missing this long (after a stash pick
 STASH_MIN_FREE = 6          # free inventory slots needed before /pickupstash (stash items the trader bought)
 AFK_NAP = (6, 40)           # seconds between anti-AFK moves (a random amount each time)
 LEAVE_ON_ALARM = False      # `\bzauto run <cap> afk`: when the watchdog stops the trader, also leave the server
+REJOIN = True               # Hypixel sends you to another server (a lobby, limbo, a SkyBlock restart): /skyblock and
+                            # carry on trading. False = stop with the alarm instead.
+REJOIN_TRIES = 4            # /skyblock attempts before giving up (then it alarms, and leaves in afk mode)
+REJOIN_WAIT = 30            # seconds each /skyblock gets to land you back in SkyBlock
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
 # Watchdog: things the trader never does itself. If one happens, someone else did it (a staff check, a server move, or
@@ -236,6 +240,28 @@ class UserActive(Exception):
 
 class SnipeNow(Exception):
     """A really good AH deal just appeared: drop what the Bazaar cycle is doing and go buy it."""
+
+
+class ServerMoved(BaseException):
+    """Hypixel moved us to another server (world change). A BaseException so no `except Exception` in a cycle swallows
+    it; the run loop catches it and goes back to SkyBlock (see rejoin_skyblock)."""
+
+
+_SERVER = {"moved": 0.0, "rejoining": False}   # shared by every Trader/Shop on the queue (the AH sniper has its own pump)
+
+
+def server_moved(ev=None):
+    """A world event arrived: remember it; the next pump raises ServerMoved (unless a rejoin is already handling it)."""
+    log(f"world event: connected={getattr(ev, 'connected', '?')}")
+    if REJOIN:
+        _SERVER["moved"] = time.time()
+    else:
+        raise Interrupt("Hypixel moved us to another server")
+
+
+def check_moved():
+    if _SERVER["moved"] and not _SERVER["rejoining"]:
+        raise ServerMoved()
 
 
 class Interrupt(Stop):
@@ -384,10 +410,13 @@ class Trader:
                     self.user_seen("key" if ev.type == EventType.KEY else "mouse button")
                 if ev.type == EventType.CHAT:
                     self.route_chat(bzgui.clean(ev.message))
+                if ev.type == EventType.WORLD:
+                    server_moved(ev)
         except queue.Empty:
             pass
         if self.gui.key_down(STOP_KEY):
             raise Stop()
+        check_moved()                          # (before watch(): the move itself is a "teleport")
         backlog = self.log_pos is None         # the first read replays chat from while the trader was stopped
         for line in self.read_game_log():
             if backlog and not line.startswith("[Bazaar]"):
@@ -420,11 +449,15 @@ class Trader:
                 self.sleep(0.5)
         finally:
             self.pausing = False
+        self.forget_place()
+        say("§7Carrying on.")
+
+    def forget_place(self):
+        """Forget where we stood, looked and what we held, so the watchdog starts fresh from here."""
         self.anchor = self.expect_rot = self.hotbar = None
         self.mouse = None
         self.last_watch = 0.0
         self.watch()
-        say("§7Carrying on.")
 
     def route_chat(self, text):
         if "stashed away" in text.lower():
@@ -2294,6 +2327,8 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
         events.register_key_listener()
         events.register_mouse_listener()
         events.register_chat_listener()
+        events.register_world_listener()       # without one, Minescript kills the job when Hypixel moves us
+        _SERVER.update(moved=0.0, rejoining=False)
         t = Trader(gui, events, dry, cap)
         if slots:                              # \bzauto run 40m slots 21: what the Manage Orders menu allows
             t.slots_max = max(1, slots)
@@ -2317,16 +2352,21 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
         try:
             while True:
                 try:
-                    if _trade_step(t, n := n + 1, dry, sniper, fmt):
-                        break
-                except SnipeNow:
-                    log("AH snipe: leaving the Bazaar cycle")
-                    sniper.handling = True                   # (no second interrupt while it closes the menu)
                     try:
-                        t.close()
-                    finally:
+                        if _trade_step(t, n := n + 1, dry, sniper, fmt):
+                            break
+                    except SnipeNow:
+                        log("AH snipe: leaving the Bazaar cycle")
+                        sniper.handling = True                   # (no second interrupt while it closes the menu)
+                        try:
+                            t.close()
+                        finally:
+                            sniper.handling = False
+                        sniper.snipe_now()
+                except ServerMoved:
+                    if sniper is not None:
                         sniper.handling = False
-                    sniper.snipe_now()
+                    rejoin_skyblock(t, sniper)
         except Interrupt as e:
             interrupted = e.reason
         except Stop:
@@ -2370,6 +2410,11 @@ def _trade_step(t, n, dry, sniper, fmt):
         raise
     except Exception as e:
         log(traceback.format_exc())
+        try:
+            t.pump()                           # (a server move breaks whatever the cycle was doing: raises ServerMoved)
+        except UserActive:
+            pass                               # (you're at the keyboard: the pause comes with the next wait)
+        check_moved()
         say(f"§cCycle error: {e} §7(see trader.log; retrying next cycle)")
         t.close()
     say(f"§7cycle {n} done; realised §f{fmt.fmt(t.ledger.realised)}§7. Next in ~{CYCLE_SECONDS}s.", VERBOSE)
@@ -2398,6 +2443,100 @@ def _trade_step(t, n, dry, sniper, fmt):
     except UserActive:
         t.wait_until_quiet()
     return False
+
+
+def in_world() -> bool:
+    try:
+        return m.player_position() is not None
+    except Exception:
+        return False
+
+
+def in_skyblock() -> bool:
+    """SkyBlock's sidebar is titled SKYBLOCK (or SKYBLOCK CO-OP) and shows your purse; lobbies and limbo don't."""
+    try:
+        sb = m.get_scoreboard()
+    except Exception:
+        return False
+    if not sb:
+        return False
+    if "SKYBLOCK" in bzgui.clean(f"{sb.display_name or ''} {sb.objective_name or ''}").upper():
+        return True
+    return any(k in line.lower() for line in scoreboard_lines() for k in ("purse:", "piggy:"))
+
+
+def _quiet_wait(t, secs, until=None) -> bool:
+    """Wait without the watchdog (worlds change under us while rejoining). END still stops. True once until() holds."""
+    end = time.time() + secs
+    while True:
+        try:
+            while True:
+                ev = t.events.get(block=False)
+                if ev.type == EventType.KEY and ev.key == STOP_KEY and ev.action == 1:
+                    raise Stop()
+                if ev.type == EventType.WORLD:
+                    log(f"world event while rejoining: connected={ev.connected}")
+        except queue.Empty:
+            pass
+        if t.gui.key_down(STOP_KEY):
+            raise Stop()
+        if until is not None and until():
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
+
+
+def rejoin_skyblock(t, sniper=None):
+    """Hypixel moved us (seen 2026-12-16 17:24: 'Transferred to another server' into the main lobby, mid-claim).
+    Wait for the new world, /skyblock if we're not in SkyBlock, then let the watchdog start fresh and carry on.
+    The ledger is untouched: the next cycle re-reads Manage Orders like after any restart."""
+    _SERVER["rejoining"] = True
+    try:
+        m.player_press_use(False)
+        m.player_press_sneak(False)
+        log("server moved: rejoining SkyBlock")
+        say("§eHypixel moved us to another server; going back to SkyBlock.")
+        back = False
+        for attempt in range(1, REJOIN_TRIES + 1):
+            _quiet_wait(t, 60, in_world)
+            _quiet_wait(t, human(3, 6))                      # sidebar and chunks arrive a moment after the world
+            if in_skyblock():                                # (a SkyBlock -> SkyBlock move, e.g. a server restart)
+                back = True
+                break
+            try:
+                t.gui.revive()                               # its in-game helper may have died with the old world
+            except Exception as e:
+                log(f"gui revive failed: {e!r}")
+            log(f"not in SkyBlock (sidebar {scoreboard_lines()[:3]}); /skyblock, try {attempt}")
+            m.execute("/skyblock")
+            if _quiet_wait(t, REJOIN_WAIT, lambda: in_world() and in_skyblock()):
+                back = True
+                break
+            _quiet_wait(t, human(5, 12) * attempt)           # limbo / "sending commands too fast": back off
+        if not back:
+            raise Interrupt("Hypixel moved us off SkyBlock and /skyblock didn't get us back")
+        _quiet_wait(t, human(4, 9))                          # loading in, like a person would
+        try:
+            t.gui.screen()
+        except Exception:
+            t.gui.revive()
+        _SERVER["moved"] = 0.0
+        for tr in (t, getattr(sniper, "fl", None)):
+            if tr is None:
+                continue
+            if hasattr(tr, "forget_place"):
+                try:
+                    tr.forget_place()
+                except UserActive:
+                    pass                                     # (anchors are cleared already; the next wait pauses)
+            if hasattr(tr, "home_look"):
+                tr.home_look = None                          # new spot: anti-AFK glances centre on the new view
+        t.log_pos = None             # next log read: only [Bazaar] lines from the gap (fills still count; lobby chat ignored)
+        log("back in SkyBlock")
+        say("§aBack in SkyBlock; carrying on.")
+    finally:
+        _SERVER["rejoining"] = False
 
 
 def alarm(gui, reason):

@@ -132,6 +132,9 @@ class Shop:
                 msg = re.sub(r"§.", "", getattr(ev, "message", "") or "")
                 if not msg.startswith("[ahshop]"):
                     self.chat.append(msg)
+            if ev.type == EventType.WORLD:
+                bzauto.server_moved(ev)          # (the queue is shared with \bzauto: it rejoins SkyBlock)
+        bzauto.check_moved()
         self.read_log()
         if self.gui.key_down(STOP_KEY):
             raise Stop()

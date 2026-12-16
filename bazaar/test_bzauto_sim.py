@@ -17,7 +17,7 @@ SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 
 # ---- fake minescript / java modules (must exist before bzgui/bzauto import)
 fake_m = types.ModuleType("minescript")
-fake_m.EventType = types.SimpleNamespace(KEY="key", CHAT="chat")
+fake_m.EventType = types.SimpleNamespace(KEY="key", CHAT="chat", MOUSE="mouse", WORLD="world")
 fake_m.echo = lambda *a: None
 fake_m.get_scoreboard = lambda: types.SimpleNamespace(entries=[types.SimpleNamespace(display_name="Purse: 1,000,000", name="")])
 fake_m.player_press_use = lambda on: None
@@ -44,6 +44,9 @@ class FakeEQ:
         pass
 
     def register_mouse_listener(self):
+        pass
+
+    def register_world_listener(self):
         pass
 
     def get(self, block=True):
@@ -1199,6 +1202,71 @@ class SimTest(unittest.TestCase):
             t.last_watch = 0
             t.watch()                                          # no alarm: you just used the mouse
             t.route_chat("[VIP] me: brb afk")                  # your own chat line: no alarm
+
+
+class RejoinTest(unittest.TestCase):
+    """Hypixel moving us to another server (2026-12-16: mid-claim into the main lobby) must not end the run."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
+        bzauto._SERVER.update(moved=0.0, rejoining=False)
+        self.state = {"sb": False, "cmds": []}
+
+        def execute(cmd):
+            self.state["cmds"].append(cmd)
+            if cmd == "/skyblock":
+                self.state["sb"] = True
+        self.patches = [
+            mock.patch.object(bzauto.m, "execute", create=True, new=execute),
+            mock.patch.object(bzauto.m, "player_position", create=True, new=lambda: (0.0, 70.0, 0.0)),
+            mock.patch.object(bzauto.m, "player_press_sneak", create=True, new=lambda on: None),
+            mock.patch.object(bzauto, "in_skyblock", new=lambda: self.state["sb"]),
+            mock.patch.object(bzauto, "human", new=lambda lo, hi: 0.0),
+            mock.patch.object(bzauto, "_quiet_wait", new=self.fast_wait),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        bzauto._SERVER.update(moved=0.0, rejoining=False)
+
+    @staticmethod
+    def fast_wait(t, secs, until=None):
+        return bool(until()) if until is not None else False
+
+    def test_world_event_raises_server_moved_and_rejoin_runs_skyblock(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        t.gui.revive = lambda: None
+        t.events.q.put(types.SimpleNamespace(type="world", connected=False))
+        with self.assertRaises(bzauto.ServerMoved):
+            t.pump()
+        with self.assertRaises(bzauto.ServerMoved):     # still pending until the rejoin clears it
+            t.pump()
+        bzauto.rejoin_skyblock(t)
+        self.assertEqual(self.state["cmds"], ["/skyblock"])
+        self.assertEqual(bzauto._SERVER["moved"], 0.0)
+        self.assertIsNone(t.log_pos)
+        t.pump()                                         # carries on normally
+
+    def test_already_back_in_skyblock_sends_nothing(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        self.state["sb"] = True
+        bzauto._SERVER["moved"] = time.time()
+        bzauto.rejoin_skyblock(t)
+        self.assertEqual(self.state["cmds"], [])
+
+    def test_gives_up_with_an_alarm(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        t.gui.revive = lambda: None
+        self.state["cmds"] = []
+        with mock.patch.object(bzauto.m, "execute", create=True, new=lambda c: self.state["cmds"].append(c)):
+            with self.assertRaises(bzauto.Interrupt):
+                bzauto.rejoin_skyblock(t)
+        self.assertEqual(len(self.state["cmds"]), bzauto.REJOIN_TRIES)
+        self.assertFalse(bzauto._SERVER["rejoining"])
 
 
 if __name__ == "__main__":

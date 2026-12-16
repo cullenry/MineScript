@@ -33,6 +33,15 @@ FS = "~f~"
 RS = "~r~"
 LS = "~l~"
 
+def _on_world(event):
+  pass
+
+# A "world" listener keeps this helper job alive when the server moves us (Minescript kills jobs without one).
+try:
+  add_event_listener("world", _on_world)
+except Exception as e:
+  pass
+
 def item_desc(stack):
   name = stack.getHoverName().getString()
   lines = []
@@ -235,6 +244,10 @@ def _parse_items(records) -> list:
 
 class Gui:
     def __init__(self):
+        self.revive()
+
+    def revive(self):
+        """(Re)create the in-game helper script, e.g. if it died with the old world on a server move."""
         self._script = java.eval_pyjinn_script(_PYJ)
         self._screen_info = self._script.get("screen_info")
         self._inventory_info = self._script.get("inventory_info")

@@ -27,6 +27,28 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 19:10: bzauto survives server moves (rejoins SkyBlock)
+
+**Why it went AFK (17:24):** Hypixel sent the player from SkyBlock to the main lobby mid-claim (`Client disconnected with
+reason: Transferred to another server`, with no warning in chat). Minescript kills any job without a "world" listener on a
+world change, so bzauto (and its bzgui Pyjinn helper, job 2) died at once. AFK mode never ran, and the player stood
+in the lobby until about 18:59 (Hypixel showed "You are AFK" at 17:29).
+
+**Fix (user picked "rejoin and keep trading"):**
+- `bzauto._trade` registers a world listener; the bzgui Pyjinn helper registers one too (inside a try), plus `Gui.revive()`.
+- A world event sets `_SERVER["moved"]`; the next `pump()` (Trader or ahshop.Shop, since the queue is shared) raises
+  `ServerMoved` (a BaseException, so `except Exception` in a cycle can't swallow it). It is checked before `watch()`, so the
+  move isn't a "teleport" alarm. A cycle error caused by the move is turned into ServerMoved quietly.
+- `rejoin_skyblock()`: waits for the new world. If the sidebar isn't SKYBLOCK or has no Purse line, it runs `/skyblock`
+  (up to REJOIN_TRIES=4 attempts, REJOIN_WAIT=30 s each, with backoff). After that the watchdog starts fresh (forget_place,
+  home_look), and the game log resumes in backlog mode, so fills from the gap count and lobby chat is ignored.
+  If every attempt fails it raises Interrupt (alarm, and leaves the server in afk mode). Set `REJOIN = False` to alarm instead.
+- Tests: 3 new RejoinTest cases in `bazaar/test_bzauto_sim.py`; all 54 pass.
+- **Untested in-game:** that `add_event_listener` works inside `eval_pyjinn_script`, and that `/skyblock` from the main lobby
+  lands somewhere `/bz` works (it needs the Booster Cookie, which this account has).
+
+**Next (user request):** research https://www.skyblock.bz/ for profit ideas, then anvil flips via `/av` (enchant combining, XP cost).
+
 ## 2026-12-16 13:20: log review + profit dashboard
 - 11:33-13:18 run (`run 40m ah 40m afk`): no alerts, no errors. Bazaar realised 49.73m (09:42) -> 62.94m (13:18) =
   +13.21m today. AH: 9 sales today, +8.30m realised; 6 listed (37.86m tied up, +17.25m expected at list prices).
