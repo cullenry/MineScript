@@ -1682,13 +1682,13 @@ class Trader:
         qty = next((int(m_.group(1).replace(",", "")) for l in btn.lore
                     for m_ in [re.search(r"for ([\d,]+)x products", l)] if m_), o.amount)
         self.click(btn, wait=False)
-        if not self.wait(lambda x: x is not None and x.kind == "sign", 8):
+        if not self.wait(lambda x: x is not None and x.kind == "sign", 3.5):
             # 5 of 30 flips on 2026-12-16 got no sign. Click once more only if the menu is still there unchanged (a
             # second click once the sign is on its way opened a stray sign, closed blank: "Couldn't parse that price")
             cur = self.gui.screen()
             again = find(cur, "flip_order") if cur is not None and title_has(cur, "order_options") else None
             if again is not None:
-                log(f"flip {name}: no price sign after 8 s; clicking Flip Order again")
+                log(f"flip {name}: no price sign after 3.5 s; clicking Flip Order again")
                 self.click(again, wait=False)
             if not self.wait(lambda x: x is not None and x.kind == "sign", 6):
                 self.fail(f"flip {name}: the price sign didn't open", self.gui.screen())

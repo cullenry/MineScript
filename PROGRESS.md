@@ -27,6 +27,18 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 13:20: log review + profit dashboard
+- 11:33-13:18 run (`run 40m ah 40m afk`): no alerts, no errors. Bazaar realised 49.73m (09:42) -> 62.94m (13:18) =
+  +13.21m today. AH: 9 sales today, +8.30m realised; 6 listed (37.86m tied up, +17.25m expected at list prices).
+  Snipes 11:26-13:14: Skeleton, Fish Affinity, T-Rex 19m -> 26m, Sheep, Grappleshot, Goldor's Boots, Gold Claws,
+  Cropie Boots; 4 missed (already sold).
+- New fixes seen working: Flip Order retry (Enchanted Copper Block, Golden Tooth flipped 1 s after the 2nd click),
+  WRITE-OFF of Whale Bait / Power Dragon Shard / Moondew at 12:19, White Gifts back from the stash.
+- Tweaks: Flip Order retry after 3.5 s (not 8: the first click is just ignored); the missing "Claim Your Listings
+  Only" button (shown only sometimes) is now a log line, the per-auction collect fallback works.
+- Profit dashboard (claude.ai artifact "Flipping profit, 16 Dec"): data from trader.log + ah_flips.json made by a
+  script kept with the data files (profit_data.py in meta).
+
 ## 2026-12-16 11:25: Flip Order retry fix
 - "Couldn't parse that price": the Plasma flip's first click waited SCREEN_TIMEOUT (6 s, click's nav wait) + 4 s,
   then the retry click went in as the slow sign arrived; the trader paused (a key press) and leave() closed the

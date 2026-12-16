@@ -426,8 +426,8 @@ class Flipper(ahshop.Shop):
                 settle += claimable
                 log(f"CLAIMED {[it['name'] for it in claimable]}")
             else:
-                self.dump(s, "no claim button")
-                say("§eno 'Claim Your Listings Only' button; claiming each auction instead")
+                # (the claim buttons only show sometimes: 3 times on 2026-12-16 they were missing with one sold item)
+                log("no 'Claim Your Listings Only' button; collecting each auction instead")
         if self.gui.screen():
             self.gui.close()
         if claimable and not any(it in settle for it in claimable):
