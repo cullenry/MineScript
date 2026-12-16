@@ -544,22 +544,66 @@ class CarrotPlotTest(unittest.TestCase):
                "slot": 0, "dir": plan["dir"], "step": "rows", "span": plan["span"], "along": plan["along"]}
         self.assertEqual(plan["cols"][:5], [-45, -44, -43, -42, -40])
         cfg["cols"] = plan["cols"]
-        cfg["yaw"] = plan["yaw"] + 0.4             # the mouse is never perfect: 0.4 deg off drifts 0.65 blocks a lane
+        cfg["yaw"] = plan["yaw"] + 0.05            # held exact in game (lane 1: 0.01 drift); a hair off here
         f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
         why = f.segment(40.0)
         self.assertEqual(why, "time")
         self.assertTrue(set(w.COLS) <= w.cols_done, f"missed columns: {sorted(set(w.COLS) - w.cols_done)}")
         lap1 = w.lane_cols[:80]
         self.assertEqual(lap1, plan["cols"], "each column once, in order, no strip farmed twice")
-        self.assertLess(w.max_off, 0.3, "kept in the column's middle (W/S nudges)")
+        self.assertLess(w.max_off, 0.3, "stays on the column's x (no W/S mid-lane: x is fixed at each lane end)")
         self.assertEqual(w.post_hits, 0, "never tried to jump a post")
         self.assertEqual(w.beam_hits, 0, "jumped every beam")
         self.assertTrue(w.crossings and all(z in (w.Z0, w.Z1) for z in w.crossings),
                         f"beams crossed only on the end rows: {sorted(set(w.crossings))}")
         self.assertLess(w.on_beam_col, 0.5)
-        self.assertGreaterEqual(f.rewarps, 2, "a full lap, then back to the start")
+        self.assertEqual(w.warps, 1, "starts where you stand (no warp); one /warp garden after the lap")
+        self.assertGreaterEqual(len(w.lane_cols), 81, "then the next lap")
         self.assertEqual(f.lost_in_row, 0)
         self.assertFalse(any(w.keys.values()))
+
+
+class CarrotResumeTest(unittest.TestCase):
+    """You interfere mid-lane (nudge the player, turn the camera): it carries on from that column, no warp."""
+    def tearDown(self):
+        restore()
+
+    def test_pause_mid_lane_resumes_in_place(self):
+        w = CarrotPlotWorld()
+        install(w)
+        M.getblock = w.getblock
+        cells = {(x, z) for x in w.COLS for z in range(w.Z0, w.Z1 + 1)}
+        plan = farm.plan_field(cells, (-44.0, -142.0))
+        cfg = {"crop": "carrot", "start": [plan["start"][0], w.FEET, plan["start"][1]],
+               "end": [plan["end"][0], w.FEET, plan["end"][1]], "yaw": plan["yaw"], "pitch": farm.AUTO_PITCH,
+               "slot": 0, "dir": plan["dir"], "step": "rows", "span": plan["span"], "along": plan["along"],
+               "cols": plan["cols"]}
+        f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
+        f.segment(1.2)                                     # a few lanes in
+        col_before = f.col_i
+        self.assertGreaterEqual(col_before, 2)
+        w.pos[0] += 0.4                                    # you bump the player sideways...
+        w.rot[0] += 35.0                                   # ...and turn the camera
+        f.expect = None                                    # (what wait_until_quiet leaves)
+        f.segment(40.0)
+        self.assertEqual(w.warps, 1, "no warp on resuming; only the one after the lap")
+        self.assertEqual(w.lane_cols[:80], plan["cols"], "carried on in the same column, then in order")
+        self.assertEqual(w.post_hits + w.beam_hits, 0)
+
+    def test_camera_moved_right_after_your_input_is_a_pause(self):
+        w = CarrotPlotWorld()
+        install(w)
+        f = farm.Farmer(FakeGui(), FakeEQ(), {"crop": "carrot", "start": list(w.start), "end": list(w.end),
+                                              "yaw": -90.0, "pitch": 81.0, "slot": 0, "dir": "right"}, None,
+                        probe=FakeProbe(w))
+        f.expect = (-90.0, 81.0)
+        w.rot[:] = [-60.0, 70.0]
+        f.user_at = w.t - 1.0
+        with self.assertRaises(bzauto.UserActive):
+            f.verify_rot()
+        f.user_at = w.t - 60.0
+        with self.assertRaises(bzauto.Interrupt):
+            f.verify_rot()
 
 
 class GoToStartTest(unittest.TestCase):

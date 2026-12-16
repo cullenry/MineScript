@@ -27,6 +27,20 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 02:30: \farm rows: no W/S mid-lane, resume in place, own camera moves = pause
+- In game (22:59): lane 1 drift 0.01 (the exact yaw works); lane 2 drift 0.95: the W/S re-centring held W through
+  one of the loop's slow moments (the inventory check) and pushed it a column over. The user: "the w,s thing breaks
+  every 2nd row", "don't tp when [I] interfere", "use my thing with x column, 1 row = 1 x column".
+- keep_in_column removed (track_drift only logs). The x is fixed at each lane end (row_step to the next column's x).
+- resume_in_place: after a pause or a trade cycle (expect None), if you're on the field (lane span +-1.5, height
+  -0.5..+1.3, within 1.2 of a column): turn to the farm angle, line_up onto the nearest column's x, lane i's
+  direction = first_dir for even i, and carry on: no /warp garden. Off the field: warp as before. The first segment
+  also starts in place.
+- verify_rot / check: the camera moving within USER_RECENT (3 s) of your own input raises UserActive (a pause), not
+  the "camera moved by someone else" alarm (the 23:00:41 stop).
+- Tests: CarrotPlotTest (yaw +0.05) + CarrotResumeTest (nudge 0.4 + turn 35 deg mid-lane: same column, no warp, lap
+  order intact; own camera move = pause). 42 OK (x4). Deployed.
+
 ## 2026-12-17 02:00: \farm rows: track columns by position; fix the beam jump (it re-farmed the first strip)
 - In game (22:53): "struggles to go row by row", "skips rows", "just breaking the same 4xn, not jumping over".
   Causes: (1) it strafed with up to 0.5 deg of random yaw, and carrots don't hold you in a column: 0.8 blocks of

@@ -98,6 +98,7 @@ LEAVE_MARGIN = 25.0            # blocks beyond the farm's size = pushed/teleport
 GARDEN_GRACE = 10.0            # seconds without "Garden"/"Plot" on the scoreboard = not in the Garden any more
 MOUSE_MIN_MOVE = 4.0           # GUI pixels: the cursor moved = your hand on the mouse (pause, not alarm)
 USER_QUIET = 5.0               # seconds of no input from you before it carries on
+USER_RECENT = 3.0              # the camera moving this soon after your own input was you: pause, not an alarm
 
 # Inventory / selling
 SELL = True                    # pull compacted crops from sacks and let bzauto sell them (False = leave them in sacks)
@@ -241,7 +242,6 @@ def next_row(getblock, pos, f, crops):
 
 AUTO_PITCH = 81.0              # \farm auto: look this far down (crosshair well inside the crop you stand in: at 78
                                # a little drift put it on the next column's crop)
-COL_SLACK = 0.12               # rows: drifted this far off the column's centre -> tap W/S to re-centre
 COL_STEP_TOL = 0.15            # rows: a step to the next column ends this close to its centre
 LOG_LANES = True               # rows: one farm.log line per lane (column, where it ended, worst drift)
 AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
@@ -450,7 +450,6 @@ class Farmer:
         self.col_axis = 0 if self.lane_axis == 2 else 2       # rows: the axis you step along, column to column
         self.cols = [int(c) for c in cfg.get("cols") or []] if self.rows else []   # column coords, walking order
         self.col_i = 0                                          # which of them you're on
-        self.centring = None                                    # "forward"/"backward" while re-centring
         self.lane_drift = 0.0
         reach = xz_dist(self.start, self.end)
         if self.span:                                      # rows: the lanes reach the span's far end too
@@ -567,6 +566,8 @@ class Farmer:
         except Exception:
             return
         if self.expect is not None and max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1])) > WATCH_LOOK:
+            if time.time() - self.user_at < USER_RECENT:
+                raise UserActive()                     # you were just using the game: that was you, pause
             raise Interrupt(f"camera moved {max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1])):.0f} "
                             f"degrees by someone else")
         if not self.warping and self.last_pos is not None:
@@ -623,10 +624,10 @@ class Farmer:
             if self.gui.screen() is not None:
                 self.user_at = time.time()
             time.sleep(0.2)
-        self.expect = None                             # restart from the farm start
+        self.expect = None                             # re-place: from where you are (rows) or the farm start
         self.last_pos = None
         self.mouse = None
-        say("§7Carrying on from the farm start.")
+        say("§7Carrying on.")
 
     # ---------------- camera, movement
     def verify_rot(self):
@@ -636,6 +637,8 @@ class Farmer:
         rot = m.player_orientation()
         off = max(ang_diff(rot[0], self.expect[0]), abs(rot[1] - self.expect[1]))
         if off > WATCH_LOOK:
+            if time.time() - self.user_at < USER_RECENT:
+                raise UserActive()                     # you were just using the game: that was you, pause
             raise Interrupt(f"camera moved {off:.0f} degrees by someone else")
 
     def set_rotation(self, yaw, pitch, smooth=True):
@@ -723,7 +726,6 @@ class Farmer:
         self.left_end = False
         self.dir = self.first_dir
         self.col_i = 0
-        self.centring = None
         self.lane_drift = 0.0
         self.set_rotation(*self.farm_rotation())
         if self.slot is not None and selected_slot() != self.slot:
@@ -736,7 +738,8 @@ class Farmer:
         end = t0 + minutes * 60
         pos = tuple(m.player().position)
         if self.expect is None or xz_dist(pos, self.start) > self.radius:
-            self.rewarp("start")
+            if not self.resume_in_place():
+                self.rewarp("start")
         else:
             self.set_rotation(*self.expect, smooth=False)
         m.player_press_attack(True)
@@ -810,8 +813,8 @@ class Farmer:
                         stuck = left <= ROW_STOP_EARLY + speed * ROW_STOP_REACT
                     else:
                         stuck = row_ended(m.getblock, p, strafe_axis(self.base_rot[0], self.dir), self.crop_blocks)
-                if self.cols and not stuck:
-                    self.keep_in_column(p)
+                if self.cols:
+                    self.track_drift(p)
                 if stuck and not falling and self.cols and self.col_i >= len(self.cols) - 1:
                     self.end_lane_log()
                     self.lost_in_row = 0
@@ -842,27 +845,44 @@ class Farmer:
         target = self.span[1] if sign > 0 else self.span[0]
         return (target - p[self.lane_axis]) * sign
 
+    def resume_in_place(self):
+        """Rows with a column list: after a pause (or a trade cycle), carry on from where you stand instead of
+        warping back to the start. Lane i = column i at a fixed x: take the column nearest your x, line up on it with
+        WASD and finish that lane in its own direction. False when you're not on the field (then it warps)."""
+        if not self.cols or not self.span:
+            return False
+        p = tuple(m.player().position)
+        lo, hi = sorted(self.span)
+        lane_pos = p[self.lane_axis]
+        if not (lo - 1.5 <= lane_pos <= hi + 1.5) or not (-0.5 <= p[1] - self.start[1] <= 1.3):
+            return False
+        i = min(range(len(self.cols)), key=lambda k: abs(self.col_centre(k) - p[self.col_axis]))
+        if abs(self.col_centre(i) - p[self.col_axis]) > 1.2:
+            return False
+        lane_pos = min(hi, max(lo, lane_pos))
+        tx, tz = (self.col_centre(i), lane_pos) if self.col_axis == 0 else (lane_pos, self.col_centre(i))
+        release_all()
+        self.set_rotation(*self.farm_rotation())             # face the farm first, so WASD line up the right way
+        if not line_up(tx, tz, tol=0.12):
+            return False
+        self.col_i = i
+        self.dir = self.first_dir if i % 2 == 0 else ("left" if self.first_dir == "right" else "right")
+        self.left_end = True
+        self.lane_drift = 0.0
+        self.last_pos = tuple(m.player().position)
+        self.last_lane_t = time.time()
+        log(f"resuming in place: lane {i + 1}/{len(self.cols)} (column {self.cols[i]}), going {self.dir}")
+        say(f"§7Carrying on from lane {i + 1}/{len(self.cols)}.")
+        return True
+
     def col_centre(self, i=None):
         return self.cols[self.col_i if i is None else i] + 0.5
 
-    def keep_in_column(self, p):
-        """Rows: tap W/S while strafing when you drift off the column's centre (nothing physical keeps you in a
-        crop column), like a player nudging back. Uses the x/z position, not the blocks."""
-        f = facing_axis(self.base_rot[0])
-        fs = f[0] if self.col_axis == 0 else f[1]
-        off = (p[self.col_axis] - self.col_centre()) * fs       # > 0: drifted toward the next column
-        self.lane_drift = max(self.lane_drift, abs(off))
-        want = self.centring
-        if self.centring is None and abs(off) > COL_SLACK:
-            want = "backward" if off > 0 else "forward"
-        elif self.centring is not None and (abs(off) < COL_SLACK / 3 or (off > 0) != (self.centring == "backward")):
-            want = None
-        if want != self.centring:
-            if self.centring:
-                getattr(m, f"player_press_{self.centring}")(False)
-            if want:
-                getattr(m, f"player_press_{want}")(True)
-            self.centring = want
+    def track_drift(self, p):
+        """Rows: note how far off the column's x you are (for the lane log). No W/S corrections mid-lane: with the
+        yaw held exactly you don't drift (lane 1 in game: 0.01), and W held through one of the loop's slow moments
+        pushed you a whole column over. The x is fixed at each lane end instead (row_step)."""
+        self.lane_drift = max(self.lane_drift, abs(p[self.col_axis] - self.col_centre()))
 
     def end_lane_log(self):
         if LOG_LANES and self.cols:
@@ -898,9 +918,6 @@ class Farmer:
 
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
-        if self.centring:
-            getattr(m, f"player_press_{self.centring}")(False)
-            self.centring = None
         self.end_lane_log()
         self.lanes += 1
         self.last_lane_t = time.time()
