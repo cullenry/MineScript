@@ -72,6 +72,17 @@ Each entry records the date, what changed, decisions made, and what's next.
     faster clicks (0.12-0.28 s), then lists them. `step()` every 150-240 s: sync, claim, sell. Errors turn sniping off
     for the run. bzauto `_trade` loop split into `_trade_step`.
   - Tests: test_ahflip 23 (judging, feed with a fake API, sniper, safe point).
+- First live snipes (23:00-23:02) found 4 deals within ~3 s of the API (Molten Necklace, Final Destination Leggings,
+  InfiniPot, ...) but bought none. Bugs fixed:
+  - A sold auction's view shows a Collect button; Shop.buy took that as "already yours", and the snipe was booked
+    (phantom Molten Necklace and InfiniPot in the ledger: removed by hand). Snipes now pass
+    ours_if_collectable=False, which raises "already sold to someone else".
+  - open_view accepted the previous auction's still-open view (the FD Leggings check read the Molten Necklace view).
+    It now closes the open screen first.
+  - list_item: every container index was already in `before` (empty slots are listed too), so "item placed" never
+    matched; and an interrupted listing leaves the item in the Create Auction slot ("You already have an item in
+    the auction slot!"). Now it checks for the item in the menu, and lists from the slot if it's already there.
+  - The co-op AH menu: "Co-op Auction House" with an "Auctions Management" button (lore "Loading..." at first).
 
 ## 2026-12-15 23:00: AH flipping (first version): bz/ahflip.py + \ahflip
 - **Data:** auctions_ended has ~150 sales/min (nearly all BIN) with price and item_bytes, about 200k a day.

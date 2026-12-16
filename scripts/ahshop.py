@@ -174,6 +174,11 @@ class Shop:
 
     # ---- one purchase
     def open_view(self, uuid):
+        if self.gui.screen() is not None:        # never mistake the last auction's view for this one
+            self.gui.close()
+            end = time.time() + 1.5
+            while time.time() < end and self.gui.screen() is not None:
+                self.sleep(0.05)
         self.chat.clear()
         m.execute(f"/viewauction {uuid}")
         s = self.wait_screen(lambda s: s and s.kind == "container" and any(t in s.title for t in VIEW_TITLES), OPEN_TIMEOUT)
@@ -183,8 +188,9 @@ class Shop:
             raise RuntimeError(f"/viewauction didn't open an auction view (see {os.path.basename(LOG_FILE)})")
         return s
 
-    def buy(self, pick, max_over, collect=True):
-        """Buy one listing. collect=False: leave it to collect later (\\ahshop buy collects all at the end)."""
+    def buy(self, pick, max_over, collect=True, ours_if_collectable=True):
+        """Buy one listing. collect=False: leave it to collect later (\\ahshop buy collects all at the end).
+        ours_if_collectable=False (snipes): a view with a Collect button means someone else bought it first."""
         uuid, want_id, price = pick["uuid"], pick["item_id"], float(pick["price"])
         say(f"buying §f{pick['label']}§r for §e{fmt(price)}§r ...")
         s = self.open_view(uuid)
@@ -195,6 +201,8 @@ class Shop:
         btn = s.find(*BUY_BUTTON)
         if not btn:
             col = s.find(*COLLECT_BUTTON)
+            if col and not ours_if_collectable:
+                raise RuntimeError("already sold to someone else")
             if col:
                 say("this one is already yours: collecting it")
                 self.click(col)

@@ -142,7 +142,7 @@ class Flipper(ahshop.Shop):
 
     # ---- buying
     def buy_flip(self, pick):
-        if self.buy(pick, 1.0):
+        if self.buy(pick, 1.0, ours_if_collectable=False):
             self.led.items.append({"item_uuid": pick.get("item_uuid", ""), "item_id": pick["item_id"],
                                    "key": pick["key"], "name": pick["name"], "cost": float(pick["price"]),
                                    "target": float(pick["target"]), "bought_at": time.time(), "status": "bought",
@@ -217,19 +217,24 @@ class Flipper(ahshop.Shop):
                 raise RuntimeError("couldn't switch to a BIN auction")
         return s
 
+    def in_auction_slot(self, s, it):
+        """The create menu already holds this item (a listing that stopped half way leaves it there)."""
+        return any(sl.index < s.size and (it.get("item_uuid") and sl.uuid == it["item_uuid"] or sl.sb_id == it["item_id"])
+                   for sl in s.slots)
+
     def list_item(self, it, price, hours=LIST_HOURS):
         held = self.find_held(it)
-        if not held:
-            raise RuntimeError("not in your inventory")
         s = self.open_create()
-        before = {x.index for x in s.slots}
-        self.sleep(human(*ahshop.CLICK_WAIT))
-        self.gui.click(s.inv_slot(held.index))
-        s = self.wait_screen(lambda x: x is not None and any(sl.index not in before and sl.index < x.size and
-                             (sl.uuid == it.get("item_uuid") or sl.sb_id == it["item_id"]) for sl in x.slots), 3)
-        if not s or isinstance(s, str):
-            self.dump(self.gui.screen(), "item not placed")
-            raise RuntimeError("the item didn't go into the auction slot")
+        if not self.in_auction_slot(s, it):
+            if not held:
+                self.gui.close()
+                raise RuntimeError("not in your inventory")
+            self.sleep(human(*ahshop.CLICK_WAIT))
+            self.gui.click(s.inv_slot(held.index))
+            s = self.wait_screen(lambda x: x is not None and x.kind == "container" and self.in_auction_slot(x, it), 3)
+            if not s or isinstance(s, str):
+                self.dump(self.gui.screen(), "item not placed")
+                raise RuntimeError("the item didn't go into the auction slot")
         pb = s.find(*BTN_PRICE)
         if not pb:
             self.dump(s, "no price button")

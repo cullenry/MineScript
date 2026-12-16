@@ -251,6 +251,33 @@ class SellTest(unittest.TestCase):
         self.assertEqual(it2["expired"], 1)
 
 
+class StuckAndSoldTest(SellTest):
+    """Seen in game 2026-12-15: a listing that stopped half way left the item in the auction slot; and a sold
+    auction's view has a Collect button that must not be taken as ours."""
+
+    def test_item_left_in_the_auction_slot_is_listed_from_there(self):
+        self.fake.placed = self.fake.inv.pop(5)                 # in the Create Auction slot, not the inventory
+        self.fake.close = lambda: setattr(self.fake, "state", None)   # (the server keeps it there)
+        self.assertTrue(self.fl.list_item(self.it, 1.8e6))
+        self.assertEqual(len(self.fake.listed), 1)
+        self.assertEqual(self.it["status"], "listed")
+
+    def test_not_held_anywhere(self):
+        self.fake.inv.clear()
+        with self.assertRaises(RuntimeError):
+            self.fl.list_item(self.it, 1.8e6)
+
+    def test_a_snipe_someone_else_got_is_not_booked(self):
+        n = len(self.fl.led.items)
+        pick = {"uuid": "gone", "item_id": "PET", "key": "K", "name": "x", "price": 1e6, "target": 2e6,
+                "label": "x", "item_uuid": ""}
+        with self.assertRaises(RuntimeError) as cm:
+            self.fl.buy_flip(pick)
+        self.assertIn("someone else", str(cm.exception))
+        self.assertEqual(len(self.fl.led.items), n)
+        self.assertEqual(self.fake.collected, [], "never clicks Collect on someone else's auction")
+
+
 class JudgeSnipeTest(unittest.TestCase):
     """What counts as a snipe: under its worth by enough for how slowly it sells."""
 
