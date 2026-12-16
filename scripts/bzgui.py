@@ -59,6 +59,19 @@ def item_desc(stack):
       uid = tag.getStringOr("uuid", "")
     except Exception as e:
       sid = ""
+    if sid == "ENCHANTED_BOOK":
+      # a one-enchant book is its Bazaar product: ENCHANTMENT_<NAME>_<LEVEL> (e.g. ENCHANTMENT_REJUVENATE_2)
+      try:
+        en = cd.copyTag().getCompoundOrEmpty("enchantments")
+        n = 0
+        book = ""
+        for k in en.keySet():
+          n = n + 1
+          book = "ENCHANTMENT_" + str(k).upper() + "_" + str(en.getIntOr(k, 0))
+        if n == 1:
+          sid = book
+      except Exception as e:
+        sid = "ENCHANTED_BOOK"
   return name + FS + str(stack.getCount()) + FS + sid + FS + LS.join(lines) + FS + str(stack.getMaxStackSize()) + FS + uid
 
 def mouse_pos():
@@ -228,6 +241,19 @@ class Screen:
         return self.title + "|" + "|".join(f"{s.index}:{s.name}:{'/'.join(s.lore)}" for s in self.slots)
 
 
+# A few enchantments are called differently in item data and on the Bazaar (NEU constants/enchants.json
+# enchant_mapping_id / enchant_mapping_item); books are named for the Bazaar product.
+BOOK_ALIASES = {"DRAGON_TRACER": "AIMING", "TURBO_COCOA": "TURBO_COCO", "TURBO_CACTI": "TURBO_CACTUS"}
+_BOOK_ID = re.compile(r"^ENCHANTMENT_(.+)_(\d+)$")
+
+
+def book_alias(sid: str) -> str:
+    m = _BOOK_ID.match(sid or "")
+    if m and m.group(1) in BOOK_ALIASES:
+        return f"ENCHANTMENT_{BOOK_ALIASES[m.group(1)]}_{m.group(2)}"
+    return sid
+
+
 def _parse_items(records) -> list:
     out = []
     for r in records:
@@ -238,7 +264,7 @@ def _parse_items(records) -> list:
         lore = [clean(x) for x in f[4].split(LS)] if len(f) > 4 and f[4] else []
         max_stack = int(f[5]) if len(f) > 5 and f[5].isdigit() else 0
         uid = f[6] if len(f) > 6 else ""
-        out.append(Slot(idx, name, count, sid, lore, max_stack, uid))
+        out.append(Slot(idx, name, count, book_alias(sid), lore, max_stack, uid))
     return out
 
 

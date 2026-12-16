@@ -42,6 +42,7 @@ class Settings:
                                           # item units at once (the auto-trader holds a whole set in one inventory)
     auto_crafted: frozenset = frozenset()  # items your Personal Compactor makes by itself: those steps need no clicks
     secs_per_click: float = 0.75     # one Quick Craft click = one craft (with the trader's human-like delays)
+    secs_per_anvil: float = 3.0      # one anvil book combine: two books in, Combine, take the result
     chain_max_loads: float = 12.0    # multi-step crafts: raw items compressed on arrival may need this many loads
     upside_cap: float = 0.05         # never count on more than +5% price drift
     spike_z: float = 2.0             # live price this many std-devs above its 7d mean = spike
@@ -52,6 +53,9 @@ class Settings:
     max_craft_roi: float = 1.00      # crafts above this are almost always bad recipe data or dead markets
     max_chain_roi: float = 5.00      # ...but raw-item compaction chains really do return 100-400%: raw items are dumped
                                      # in bulk (Ender Pearl 176M/week at 6.4). Inventory loads are what limit them.
+    max_anvil_roi: float = 5.00      # anvil book combines (2x level N -> N+1, chains of them): bz/anvil.py already
+                                     # screens out drop-only levels (table max, ROI_CAP, probe limit, refusals), and a
+                                     # real combine can return 100-400% because few people bother (volume limits it)
     allow_suspicious: bool = False
     use_trends: bool = True
 
@@ -339,15 +343,20 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
         if rate <= 0:
             return None
         sell_h_per = opp.count / rate
+    anvil = is_anvil(opp)
+    unit = 1 / 64 if anvil else 1                  # books don't stack: an inventory load holds 1/64 as many
+    inv_units = s.inventory_units * unit
+    click_secs = s.secs_per_anvil if anvil else s.secs_per_click
+
     def hands_on_for(n_: int) -> float:
         if opp.kind != "craft":
             return s.flip_hours
-        loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / s.inventory_units)
+        loads = math.ceil(n_ * sum(q for _, q in opp.inputs) / inv_units)
         return (s.craft_hours * (1 + len(opp.steps)) + loads * s.secs_per_load / 3600
-                + n_ * clicks * s.secs_per_click / 3600)
+                + n_ * clicks * click_secs / 3600)
     clicks = 1 + sum(st[1] for st in opp.steps if st[0] not in s.auto_crafted)   # Quick Craft: a click per craft
-    per_craft_hands = ((sum(q for _, q in opp.inputs) / s.inventory_units * s.secs_per_load
-                        + clicks * s.secs_per_click) / 3600 if opp.kind == "craft" else 0.0)
+    per_craft_hands = ((sum(q for _, q in opp.inputs) / inv_units * s.secs_per_load
+                        + clicks * click_secs) / 3600 if opp.kind == "craft" else 0.0)
     hands_on = hands_on_for(1)
 
     caps = [capital_cap / est]
@@ -360,15 +369,16 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
             caps.append(0.5 * depth(p.asks) / q)
     out_flow = out.bought_week if opp.sell == "offer" else out.sold_week
     caps.append(s.max_week_frac * out_flow / opp.count)
-    if s.multi_craft_units and opp.kind == "craft" and opp.steps:
+    multi = s.multi_craft_units * unit if s.multi_craft_units else None
+    if multi and opp.kind == "craft" and opp.steps:
         resting, compressed = chain_footprint(opp.inputs, opp.steps, opp.final)
         if resting:                                      # what must sit in the inventory together
-            caps.append(s.multi_craft_units / sum(resting.values()))
+            caps.append(multi / sum(resting.values()))
         for i, q in opp.inputs:                          # raw items compressed on arrival: a few loads at most
             if i in compressed:
-                caps.append(s.chain_max_loads * s.multi_craft_units / q)
-    elif s.multi_craft_units and opp.kind == "craft" and len(opp.inputs) > 1:
-        caps.append(s.multi_craft_units / sum(q for _, q in opp.inputs))
+                caps.append(s.chain_max_loads * multi / q)
+    elif multi and opp.kind == "craft" and len(opp.inputs) > 1:
+        caps.append(multi / sum(q for _, q in opp.inputs))
     if s.max_sell_hours and sell_h_per > 0:            # adaptive size: as big as the buyers' volume can absorb quickly
         caps.append(s.max_sell_hours / sell_h_per)
     if opp.sell == "instant":
@@ -461,10 +471,23 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
                     exp_profit, risk, score, buy_hours, sell_hours, hours, slots, offer_value, flags)
 
 
+def is_anvil(opp) -> bool:
+    """A book combine (or a chain of them): enchanted books in, an enchanted book out."""
+    def book(i):
+        return i.startswith("ENCHANTMENT_") and i[-1].isdigit()
+    return opp.kind == "craft" and book(opp.output) and all(book(i) for i, _ in opp.inputs) and \
+        all(book(st[0]) for st in getattr(opp, "steps", ()) or ())
+
+
 def viable(pos: Position | None, s: Settings) -> bool:
     if pos is None or pos.score <= 0 or pos.roi < s.min_roi or "FALLING" in pos.flags:
         return False
-    cap = s.max_flip_roi if pos.opp.kind == "flip" else (s.max_chain_roi if pos.opp.steps else s.max_craft_roi)
+    if pos.opp.kind == "flip":
+        cap = s.max_flip_roi
+    elif is_anvil(pos.opp):
+        cap = s.max_anvil_roi
+    else:
+        cap = s.max_chain_roi if pos.opp.steps else s.max_craft_roi
     if pos.profit / pos.cost > cap:
         if not s.allow_suspicious:
             return False

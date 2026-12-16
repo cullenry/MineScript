@@ -14,6 +14,7 @@ Usage (in-game chat):
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
   \\bzauto screen          -> dump the open menu to the same file
   \\bzauto inv             -> how the trader reads each inventory slot (and ledger stock it can't find) -> trader.log
+  \\bzauto combine [book] -> test the anvil: combine one pair of identical books from your inventory with /av
 Stop: press END (or \\killjob <id>). Don't click in menus while it runs; it owns the GUI.
 
 Each cycle (every CYCLE_SECONDS):
@@ -24,6 +25,10 @@ Each cycle (every CYCLE_SECONDS):
   4. fills free order slots with the planner's best flips and crafts (Create Buy Order -> amount -> Top Order +0.1).
      A craft buys every ingredient by buy order (k ingredients = k orders + 1 sell offer); the orders are one group:
      if one is given up, the craft is dropped. Complete sets are Quick Crafted (/craft), then the product is listed.
+     Book combines (2x level N -> N+1, and chains like 8x III -> V) are planned like crafts and made in the anvil
+     (/av, 0 XP). Which levels it trusts: bazaar/bz/anvil.py; what the anvil refused/allowed: anvil_learned.json.
+Between cycles (with `ah <cap>`) it snipes really good Auction House deals, then lists them (see ahflip.py).
+Hypixel moving you to another server (lobby, limbo, restart) is handled: it runs /skyblock and carries on.
 Every confirm screen is checked against the API price before clicking. Log: bazaar/trader.log
 Buy orders are paid from your PURSE (not the bank), so withdraw what you want it to trade with.
 Without a Booster Cookie /bz doesn't work: stand next to the Bazaar NPC in the Hub.
@@ -80,6 +85,14 @@ COMPACTOR = ()              # what a compactor makes on its own from claimed raw
                             # Personal Compactor 4000 is a LEGACY item that "no longer compacts materials" (/reclaim it
                             # for 6 Personal Skill Compactors). The new skill compactors only compact items in your SACKS,
                             # and Bazaar claims land in the inventory, so nothing compacts the trader's stock.
+ANVIL = True                # also plan anvil book combines: 2x a level-N book -> one N+1 (and multi-level chains, e.g.
+                            # 8x III -> V) with /av (needs the Booster Cookie). Combining books costs 0 XP levels (seen
+                            # 2026-12-16). Which levels it trusts: bazaar/bz/anvil.py (refused pairs are remembered).
+ANVIL_MAX_PER_PASS = 36     # combines per visit to the anvil (~3 s each); the rest wait for the next cycle
+ANVIL_PREVIEW_WAIT = 4.0    # seconds for the result to show once both books are in (no result after this = refused,
+                            # unless it might be lag: then it's a suspect, and a second miss blocks the pair)
+ANVIL_NO_WORDS = ("cannot", "can't", "not combin", "incompatib", "invalid", "maximum", "max level")
+ANVIL_LEFT, ANVIL_RIGHT, ANVIL_OUT, ANVIL_GO = 29, 33, 13, 22   # /av menu slots (gui_record.txt, 2026-12-16)
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
@@ -333,7 +346,8 @@ class Trader:
         self.base_cap = v
 
     def __init__(self, gui: bzgui.Gui, events: EventQueue, dry: bool, cap: float | None):
-        from bz import data, engine, planner, trader, unlocks
+        from bz import anvil, data, engine, planner, trader, unlocks
+        self.A = anvil
         self.gui, self.events, self.dry, self.cap = gui, events, dry, cap
         self.finish = False                # finish mode: no buying at all, only sell what it holds
         self.wake = False                  # an order of ours filled: start the next cycle early
@@ -378,6 +392,8 @@ class Trader:
                 self.recipes = [r for r in allowed if r["ingredients"]]   # non-Bazaar ingredients: dropped by the planner
             except Exception as e:             # no recipe data: just flip
                 log(f"recipes unavailable ({e}); flipping only")
+        self.anvil_on = ANVIL and CRAFTING and self.use_cmd   # /av needs the Booster Cookie
+        self.anvil_tmax = anvil.load_table_max() if self.anvil_on else {}
         self.miss = {}                     # (side, pid) -> cycles in a row a tracked order was not listed
         self.craft_fails = {}              # craft output -> Quick Craft attempts in a row that made nothing
         self.stacks = self.load_stacks()   # item id -> stack size, read from the game (not every item stacks to 64)
@@ -1336,7 +1352,7 @@ class Trader:
     def craft_pays(self, out, members):
         """For a group that was given up: is a complete set worth more crafted than sold as ingredients?"""
         o = self.products.get(out)
-        if not o or not o.ask:
+        if not o or not o.ask or self.anvil_refused(out):
             return False
         cnt = max(1, next(iter(members.values())).craft_count)
         as_ingredients = sum(it.craft_q * max(0.0, (getattr(self.products.get(pid), "ask", 0) or 0) - 0.1)
@@ -1394,7 +1410,8 @@ class Trader:
         caps = [CHAIN_MAX_LOADS * free * self.stack(i) // q for i, q in opp.inputs if i in compressed]
 
         def slots(n):
-            return sum(math.ceil(n * u / self.stack(i)) for i, u in resting.items()) + math.ceil(n * opp.count / 64)
+            return sum(math.ceil(n * u / self.stack(i)) for i, u in resting.items()) + \
+                math.ceil(n * opp.count / self.stack(opp.output))
         n = min(caps + [free * 64])
         while n > 0 and slots(n) > free:
             n = n - 1 if slots(n) <= free + 2 else n * free // max(1, slots(n))
@@ -1514,7 +1531,10 @@ class Trader:
         return made_total
 
     def quick_craft(self, out, k):
-        """Open /craft and click Quick Craft for `out` k times (one craft per click). False if it's not offered."""
+        """Open /craft and click Quick Craft for `out` k times (one craft per click). False if it's not offered.
+        A book above level I is made in the anvil instead (anvil_combine)."""
+        if self.A.source_of(out):
+            return self.anvil_combine(out, k)
         oname = self.names.get(out, out)
         self.close()
         m.execute("/craft")
@@ -1548,6 +1568,150 @@ class Trader:
             self.sleep(menu_wait(CRAFT_CLICK))
         self.sleep(menu_wait((0.35, 0.6)))
         self.close()                          # anything left on the cursor drops back into the inventory
+        self.sleep(menu_wait((0.2, 0.4)))
+        return True
+
+    # ---------------- anvil (book combines)
+    def anvil_recipes(self):
+        if not self.anvil_on:
+            return []
+        return self.A.recipes(self.products, self.anvil_tmax, self.A.load_learned())
+
+    def anvil_refused(self, out):
+        """Does the group for `out` need a combine the anvil has refused (the product or any chain step)?"""
+        blocked = set(self.A.load_learned()["blocked"])
+        return bool(blocked) and any(x in blocked for x in [out] + [st[0] for st in self.chain_steps(out)])
+
+    @staticmethod
+    def anvil_slot(s, idx):
+        return next((sl for sl in s.slots if sl.index == idx), None) if s is not None else None
+
+    def anvil_ids(self, s, idx):
+        sl = self.anvil_slot(s, idx)
+        return sl.sb_id if sl is not None else ""
+
+    @staticmethod
+    def is_anvil(s):
+        return s is not None and s.kind == "container" and "anvil" in s.title.lower() and \
+            any(sl.index == ANVIL_GO for sl in s.slots)
+
+    def anvil_claimable(self, s):
+        go = self.anvil_slot(s, ANVIL_GO)
+        return go is not None and "claim" in go.text().lower()
+
+    def anvil_empty(self, s):
+        return self.is_anvil(s) and not self.anvil_ids(s, ANVIL_LEFT) and not self.anvil_ids(s, ANVIL_RIGHT) \
+            and not self.anvil_claimable(s)
+
+    def anvil_open(self):
+        """/av, then wait for an empty anvil. A result left unclaimed is taken; books left in it are returned."""
+        self.close()
+        m.execute("/av")
+        s = self.wait(self.is_anvil)
+        if s is None:
+            return None
+        if self.anvil_claimable(s):
+            log(f"anvil: taking a result left in it ({self.anvil_ids(s, ANVIL_OUT)})")
+            s = self.anvil_take(s) or self.gui.screen()
+        if not self.anvil_empty(s):                   # closing the menu gives the books back
+            log("anvil: books left in it; closing and opening again")
+            self.close()
+            self.sleep(menu_wait((0.3, 0.6)))
+            m.execute("/av")
+            s = self.wait(self.anvil_empty)
+        return s if self.anvil_empty(s) else None
+
+    def anvil_take(self, s):
+        """Click the result (slot 13) after Combine; wait until the anvil is empty again."""
+        out = self.anvil_slot(s, ANVIL_OUT)
+        if out is None:
+            return None
+        self.click(out, nav=False)
+        return self.wait(self.anvil_empty, 4)
+
+    def anvil_put(self, src):
+        """Put one `src` book from the inventory into the anvil's first free book slot. True once it's there.
+        Hypixel's menus move an inventory item on a plain click (how the AH takes items); if this one picks it up
+        onto the cursor instead, the book is dropped into the free slot; shift-click is the last resort."""
+        def placed(x):
+            return sum(1 for i in (ANVIL_LEFT, ANVIL_RIGHT) if self.anvil_ids(x, i) == src)
+
+        def in_slot(index):
+            return any(sl.index == index and sl.sb_id == src for sl in self.gui.inventory())
+
+        s = self.gui.screen()
+        before = placed(s)
+        book = next((sl for sl in self.gui.inventory() if sl.sb_id == src), None)
+        if book is None or not self.is_anvil(s):
+            return False
+        self.sleep(menu_wait(CLICK_DELAY))
+        self.gui.click(s.inv_slot(book.index))
+        if self.wait(lambda x: placed(x) > before, 2.5) is not None:
+            return True
+        free = next((i for i in (ANVIL_LEFT, ANVIL_RIGHT) if not self.anvil_ids(self.gui.screen(), i)), None)
+        if not in_slot(book.index) and free is not None:      # it's on the cursor: drop it into the free slot
+            log(f"anvil: the click picked up {src}; dropping it into slot {free}")
+            self.sleep(menu_wait(CLICK_DELAY))
+            self.gui.click(free)
+        else:
+            log(f"anvil: click on inventory slot {book.index} didn't place {src}; trying shift-click")
+            self.sleep(menu_wait(CLICK_DELAY))
+            self.gui.click(s.inv_slot(book.index), 0, True)
+        return self.wait(lambda x: placed(x) > before, 2.5) is not None
+
+    def anvil_combine(self, out, k):
+        """Combine up to k pairs of source_of(out) into `out` in /av. False if the anvil couldn't be used or refused
+        the pair (then remembered as blocked). The callers book the result from the inventory change."""
+        src = self.A.source_of(out)
+        oname, sname = self.names.get(out, out), self.names.get(src, src)
+        k = min(k, ANVIL_MAX_PER_PASS)
+        if sum(sl.count for sl in self.gui.inventory() if sl.sb_id == src) < 2:
+            log(f"anvil: fewer than 2 {sname} in the inventory")
+            return False
+        s = self.anvil_open()
+        if s is None:
+            return self.craft_failed("the anvil (/av) didn't open empty")
+        made = 0
+        for _ in range(k):
+            if sum(sl.count for sl in self.gui.inventory() if sl.sb_id == src) < 2:
+                break
+            if not (self.anvil_put(src) and self.anvil_put(src)):
+                self.craft_failed(f"couldn't put two {sname} in the anvil")
+                return made > 0
+            s = self.wait(lambda x: self.anvil_ids(x, ANVIL_OUT) == out, ANVIL_PREVIEW_WAIT)
+            if s is None:
+                s = self.gui.screen()
+                shown = self.anvil_ids(s, ANVIL_OUT)
+                if shown and shown != out:            # some other result: a misread, not a refusal
+                    self.craft_failed(f"the anvil offers {shown} for two {sname}, not {oname}")
+                    return made > 0
+                res = self.anvil_slot(s, ANVIL_OUT)
+                sure = res is not None and any(w in res.text().lower() for w in ANVIL_NO_WORDS)
+                state = self.A.remember(out, ok=False, sure=sure)
+                log(f"anvil: no {out} from two {src} ({state})\n{describe(s)}")
+                if state == "blocked":
+                    say(f"§eThe anvil won't combine two {sname} into {oname}; remembered (bazaar/anvil_learned.json).")
+                else:
+                    say(f"§eNo {oname} showed in the anvil (lag?); trying again next cycle.")
+                self.close()                           # the books go back to the inventory
+                return made > 0
+            go = self.anvil_slot(s, ANVIL_GO)
+            self.click(go, nav=False)
+            s = self.wait(self.anvil_claimable, 4)
+            if s is None:
+                self.craft_failed(f"Combine Items didn't combine the {sname}")
+                return made > 0
+            if self.anvil_take(s) is None:
+                self.craft_failed(f"couldn't take the {oname} out of the anvil")
+                return made > 0
+            if made == 0 and out not in self.A.load_learned()["ok"]:
+                self.A.remember(out, ok=True)
+                log(f"anvil: {src} x2 -> {out} verified")
+            made += 1
+            self.sleep(menu_wait(CRAFT_CLICK))
+        log(f"anvil: combined {made}x 2 {sname} -> {oname}")
+        self.sleep(menu_wait((0.2, 0.4)))
+        self.close()
         self.sleep(menu_wait((0.2, 0.4)))
         return True
 
@@ -1879,7 +2043,7 @@ class Trader:
                 pass
 
     def stack(self, pid):
-        return self.stacks.get(pid, 64)
+        return self.stacks.get(pid, 1 if pid.startswith("ENCHANTMENT_") else 64)     # books never stack
 
     def inventory_counts(self):
         counts = {}
@@ -2029,7 +2193,10 @@ class Trader:
                     self.craft_fails.pop(out, None)
                 else:
                     self.craft_fails[out] = self.craft_fails.get(out, 0) + 1
-                    if self.craft_fails[out] >= 2:
+                    if self.anvil_refused(out):
+                        self.drop_group(out, "the anvil won't combine those books")
+                        dropped = True
+                    elif self.craft_fails[out] >= 2:
                         self.drop_group(out, "Quick Craft made nothing twice in a row")
                         dropped = True
             members = self.craft_members(out)
@@ -2225,9 +2392,10 @@ class Trader:
                               chain_max_loads=CHAIN_MAX_LOADS,
                               auto_crafted=frozenset(t for t, _ in self.compact.values()))
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
-        opps = e.enumerate_opportunities(self.products, self.recipes)
-        if CHAINS and self.recipes and not any(self.chain_steps(g) for g in self.craft_groups()):
-            opps += e.enumerate_chains(self.products, self.recipes)     # one chain at a time: they share the inventory
+        recipes = self.recipes + self.anvil_recipes()
+        opps = e.enumerate_opportunities(self.products, recipes)
+        if CHAINS and recipes and not any(self.chain_steps(g) for g in self.craft_groups()):
+            opps += e.enumerate_chains(self.products, recipes)          # one chain at a time: they share the inventory
         opps = [o for o in opps
                 if o.buy == "order" and o.sell == "offer" and o.output not in busy
                 and not any(i in busy for i, _ in o.inputs) and not any(st[0] in busy for st in o.steps)
@@ -2627,6 +2795,44 @@ def cmd_record(gui):
                 m.echo(f"{TAG} stopped; {n} screens saved.")
 
 
+def cmd_combine(gui, rest):
+    """Test the anvil: combine ONE pair of identical one-enchant books from your inventory with /av, exactly as the
+    trader would (no Bazaar orders, no ledger). \\bzauto combine [part of the book's id or name]."""
+    from bz import anvil
+    want = " ".join(rest).upper().replace(" ", "_")
+    with EventQueue() as events:
+        events.register_key_listener()
+        events.register_chat_listener()
+        t = Trader(gui, events, dry=False, cap=None)
+        counts = {}
+        for sl in gui.inventory():
+            if anvil.book_parts(sl.sb_id):
+                counts[sl.sb_id] = counts.get(sl.sb_id, 0) + sl.count
+        say("§7Books in your inventory: " + (", ".join(f"§f{c}x {t.names.get(p, p)}§7 ({p})" for p, c in counts.items())
+                                             or "none (or not read as books; see \\bzauto inv)"))
+        pairs = [p for p, c in counts.items() if c >= 2 and (not want or want in p or want in t.names.get(p, "").upper())]
+        if not pairs:
+            say("§cNo two identical books" + (f" matching {want}" if want else "") + " to combine.")
+            return
+        src = pairs[0]
+        e, n = anvil.book_parts(src)
+        out = anvil.book_id(e, n + 1)
+        say(f"§7Combining two {t.names.get(src, src)} -> {t.names.get(out, out)} (END stops)")
+        try:
+            ok = t.anvil_combine(out, 1)
+        except Stop:
+            say("stopped.")
+            return
+        finally:
+            t.close()
+        have = sum(sl.count for sl in gui.inventory() if sl.sb_id == out)
+        learned = anvil.load_learned()
+        verdict = ("verified" if out in learned["ok"] else "REFUSED (blocked)" if out in learned["blocked"]
+                   else "no result shown (suspect; run it again to confirm)" if out in learned["suspect"] else "no verdict")
+        say(f"{'§a' if ok and have else '§e'}anvil: {verdict}; you now hold {have}x {t.names.get(out, out)} "
+            f"§7(details in trader.log)")
+
+
 def cmd_inv(gui):
     """Every inventory slot as the trader reads it (SkyBlock id, the product it maps to, what the ledger says), and
     ledger stock it can't find. Written to trader.log and gui_record.txt."""
@@ -2680,9 +2886,11 @@ def main(args):
         cmd_trade(gui, rest, dry=(cmd == "dry"))
     elif cmd == "finish":
         cmd_trade(gui, rest, dry=False, finish=True)
+    elif cmd == "combine":
+        cmd_combine(gui, rest)
     else:
         m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, "
-               f"§e\\bzauto record§7, §e\\bzauto screen§7, §e\\bzauto inv")
+               f"§e\\bzauto record§7, §e\\bzauto screen§7, §e\\bzauto inv§7, §e\\bzauto combine")
 
 
 if __name__ == "__main__":

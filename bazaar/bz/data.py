@@ -104,10 +104,21 @@ def load_bazaar(refresh: bool = False) -> tuple[dict[str, Product], float]:
 _COLOR = re.compile("§.")
 
 
+_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
+_BOOK_ID = re.compile(r"^ENCHANTMENT_(.+)_(\d+)$")
+
+
 class NameMap(dict):
-    """Item names; IDs missing from the API become title case (SHARD_POWER_DRAGON -> Shard Power Dragon)."""
+    """Item names; IDs missing from the API become title case (SHARD_POWER_DRAGON -> Shard Power Dragon), and books
+    get their in-game name (ENCHANTMENT_ULTIMATE_WISE_3 -> Ultimate Wise III)."""
     def get(self, key, default=None):
-        return super().get(key) or key.replace("_", " ").title()
+        name = super().get(key)
+        if name:
+            return name
+        b = _BOOK_ID.match(key)
+        if b and int(b.group(2)) in _ROMAN:
+            return b.group(1).replace("_", " ").title() + " " + _ROMAN[int(b.group(2))]
+        return key.replace("_", " ").title()
 
 
 def load_items(refresh: bool = False) -> tuple[NameMap, dict[str, float]]:

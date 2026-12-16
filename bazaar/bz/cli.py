@@ -55,13 +55,19 @@ def settings_from(a) -> Settings:
 
 
 def usable_recipes(a, quiet: bool = False) -> list[dict]:
-    """Recipes your account can craft (per unlocks.json); prints how many were skipped."""
+    """Recipes your account can craft (per unlocks.json), plus anvil book combines (unless --no-anvil)."""
     unl = load_unlocks(a.unlocks, a.all_unlocked)
     allowed, locked = split_recipes(load_recipes(a.refresh), unl)
+    books = []
+    if not getattr(a, "no_anvil", False):
+        from . import anvil
+        products, _ = load_bazaar(a.refresh)
+        books = anvil.recipes(products, anvil.load_table_max(a.refresh), anvil.load_learned())
     if not quiet:
-        print(f"(unlocks: {unl.source}; {len(allowed)} craftable recipes, {len(locked)} locked. "
+        print(f"(unlocks: {unl.source}; {len(allowed)} craftable recipes, {len(locked)} locked"
+              f"{f', + {len(books)} anvil book combines' if books else ''}. "
               f"See: python bazaar_analyser.py unlocks)", file=sys.stderr)
-    return allowed
+    return allowed + books
 
 
 def load_context(a, capitals: list[float]):
@@ -339,6 +345,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="each leg must trade at least this many coins/day at our price (default 5m)")
     g.add_argument("--chains", action="store_true",
                    help="also consider multi-step crafts (craft an ingredient yourself when that's cheaper than buying it)")
+    g.add_argument("--no-anvil", action="store_true",
+                   help="leave out anvil book combines (2x level N -> N+1 with /av; needs the Booster Cookie)")
     g.add_argument("--show-suspicious", action="store_true",
                    help="allow flips >30%%/cycle and crafts >100%%/cycle (usually fake/dead markets)")
 

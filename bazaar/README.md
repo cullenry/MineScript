@@ -37,9 +37,29 @@ Planning options (plan/grow):
 - `--min-daily-coins 5m`: real-flow floor per leg.
 - `--show-suspicious`
 - `--chains`: also consider multi-step crafts (an ingredient crafted from its own cheapest parts, up to 3 levels).
+- `--no-anvil`: leave out anvil book combines (see below). They're included by default in plan/grow/crafts.
 - `--no-trends`
 - `--alternatives 5`
 - `--csv`
+
+## Anvil book combines (`bz/anvil.py`, `anvil_learned.json`)
+
+Two books of level N make one of level N+1 in the anvil (`/av`, needs the Booster Cookie). Combining two books costs
+**0 XP levels**; the "Apply Cost" on a book is only paid when you put it on gear. These combines become recipes
+(`2x ENCHANTMENT_X_N -> ENCHANTMENT_X_N+1`), so the engine ranks them alongside normal crafts. With `--chains`, it also
+plans several levels at once, e.g. 72x Rejuvenate II -> 36 III -> 18 IV -> 9 V.
+
+No data source lists how high each enchant can be combined (the official wiki closed in July 2026), so a pair is
+planned only when all of these hold:
+- the enchant isn't above its enchanting-table max from NEU, e.g. Sharpness stops at V because VI and VII only drop;
+- ultimates go up to V at most;
+- the output isn't priced at more than 6x its two inputs (that price gap means a drop-only level);
+- an unverified pair's inputs cost 5m or less in total.
+
+Whatever the anvil itself does overrides these rules. A combine that works is saved as verified ("ok") and a refused
+one as blocked, in `anvil_learned.json`. To unlock an expensive pair you know works, add its output id to "ok".
+Book combines may return up to 500% (`Settings.max_anvil_roi`; normal crafts are capped at 100%). Books count as one
+item per inventory slot.
 
 ## Craft requirements (`unlocks.json`)
 
@@ -115,6 +135,7 @@ Re-run `plan` every session.
 | `planner.py` | variants, resource-aware allocation, shortlist → trends two-pass, growth simulation |
 | `scan.py` | quick top-of-book `flips`/`crafts` scans |
 | `unlocks.py` | `unlocks.json` loading, which recipes you can craft, ranking missing unlocks by value |
+| `anvil.py` | anvil book combines as recipes, which levels are trusted, `anvil_learned.json` |
 | `cli.py` | argparse + output |
 
 Cache: `.cache/` (git-ignored). Bazaar data is cached for 20 s, items 24 h, recipes 7 days, history 30 min, mayor 1 h.

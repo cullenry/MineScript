@@ -27,6 +27,50 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 20:00: anvil book combines in bzauto (planned like crafts, multi-level chains)
+
+User's goal (restated 2026-12-16): one `\bzauto` that does Bazaar flips, crafts, and **multi-level anvil recipes**,
+plus AH snipes for really good deals. They said "take your time, make it super optimal".
+
+**Recording findings** (`gui_record.txt` 19:15, Rejuvenate I + I by hand):
+- `/av` menu: left book in slot 29, right in 33, result preview in 13, Combine Items in 22.
+  After Combine, slot 22 becomes 'Anvil' / 'Claim the result item above!', and clicking 13 takes the book.
+- **Combining books costs 0 Exp Levels.** "Apply Cost" is only for putting a book on gear, so XP is not a factor.
+- "Combinable in Anvil" in lore only means "goes in an anvil" (Power scrolls and Thunder bottles have it too).
+- No source lists anvil max levels: wiki.hypixel.net closed in July 2026, fandom returns 402, and the AH has no books.
+
+**What was built:**
+- `bazaar/bz/anvil.py`: combines as recipes (`2x ENCHANTMENT_X_N -> X_N+1`, `via: anvil`). A pair is trusted when:
+  - it's at or below NEU's enchanting-table max (`constants/enchants.json`);
+  - ultimates go up to V;
+  - the output isn't more than 6x two inputs (drop-only levels trade at 10-1000x);
+  - an unverified pair's inputs cost 5m or less (PROBE_MAX).
+  The anvil's result overrides all of that: `anvil_learned.json` keeps ok / suspect / blocked. A missing preview is
+  "suspect" (it could be lag) and a second miss blocks the pair. Slot-13 text such as "cannot" blocks at once.
+  Rejuvenate II is seeded as ok (the user's hand test).
+- `bzgui`: a one-enchant book's sb_id is now its Bazaar product (`ENCHANTMENT_REJUVENATE_2`, from the `enchantments`
+  item data). Before this, held books were plain `ENCHANTED_BOOK`, which the trader couldn't match to its ledger.
+  NEU's name aliases are mapped (dragon_tracer -> AIMING, turbo_cocoa -> TURBO_COCO, turbo_cacti -> TURBO_CACTUS).
+- `bzauto`:
+  - anvil recipes join the planner each cycle (`ANVIL = True`; needs the cookie).
+  - `quick_craft` sends book outputs to `anvil_combine`. Chains work through the existing chain code.
+  - `stack()` = 1 for books, and `chain_fit` uses the product's real stack size.
+  - A blocked pair drops the craft group, so its books are sold.
+  - New command `\bzauto combine [book]` combines one pair from the inventory as a live test, with no ledger changes.
+- `engine`: `max_anvil_roi` = 5.0 (normal crafts are capped at 100%, which would have hidden real combines such as
+  Rejuvenate III->IV at ~170%). Books count 1/64 of an inventory load, and `secs_per_anvil` is 3 s.
+- `cli`: plan/grow/crafts include combines (`--no-anvil` leaves them out). Books are shown as "Rejuvenate III".
+  `bazaar/anvil_scan.py` was removed; use `crafts --search enchantment`.
+- Live plan at 62m with `--chains` picked **72x Rejuvenate II -> 36 III -> 18 IV -> 9 V** (~100% ROI, ~6.35m/day) as #3.
+- Tests: 9 new (AnvilRulesTest, AnvilTest with a fake /av matching the recording), 64 in the sim; all suites pass.
+  A mutation check confirmed the anvil tests catch a broken preview wait.
+- Fixed in passing: ahshop's world-event check broke 5 AH tests (their fake EventType has no WORLD).
+
+**Untested in-game (first run):**
+1. Whether the Pyjinn book-id code works: `\bzauto combine` lists the books it sees.
+2. Whether a plain click on an inventory book moves it into the anvil. There is a fallback for a cursor pickup, then shift-click.
+3. What slot 13 shows for a refused pair.
+
 ## 2026-12-16 19:30: skyblock.bz research + first anvil-flip scan (no trading code yet)
 
 **skyblock.bz ("Bazaar Meta", run by Coflnet):** a free site with tables for Flips, Crafts, NPC Flips, Reverse NPC,

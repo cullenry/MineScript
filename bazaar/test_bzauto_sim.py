@@ -10,6 +10,7 @@ import tempfile
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +86,9 @@ class FakeBazaar:
         self.compactor = {}           # raw pid -> (compacted pid, raw per item): a Personal Compactor in the bag
         self.crafted = []             # pid of every Quick Craft click
         self.screen_ = None
+        self.anv = {"L": None, "R": None, "done": False}   # /av: the two book slots, combined and waiting to be taken
+        self.anvil_refuse = set()     # outputs the anvil won't make (drop-only levels)
+        self.combined = []            # output pid of every combine
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
         self.inv = []                 # list of (name, count)
         self.chat = []
@@ -175,6 +179,54 @@ class FakeBazaar:
             slots.append(S(idx, self.prods[out]["name"], 1, out, ["Click to craft!"]))
         return bzgui.Screen("container", "x", "Craft Item", 10, slots)
 
+    def anvil_result(self):
+        from bz import anvil as A
+        l, r = self.anv["L"], self.anv["R"]
+        if not l or l != r:
+            return None
+        e, n = A.book_parts(l)
+        out = A.book_id(e, n + 1)
+        return out if out in self.prods and out not in self.anvil_refuse else None
+
+    def anvil_menu(self):
+        """/av as recorded 2026-12-16: books in 29/33, preview in 13, Combine Items in 22 (then 'Claim the result')."""
+        res = self.anvil_result()
+        slots = [S(11, "Item to Upgrade", 1, ""), S(15, "Item to Sacrifice", 1, ""), S(49, "Close", 1, "")]
+        if res:
+            slots.append(S(13, "Enchanted Book", 1, res, ["This is the item you will get.",
+                                                           "Click the ANVIL BELOW to combine."]))
+        elif self.anv["L"] and self.anv["R"] and getattr(self, "refuse_text", ""):
+            slots.append(S(13, "Anvil", 1, "", [self.refuse_text]))
+        else:
+            slots.append(S(13, "Anvil", 1, "", ["Place a target item in the left slot"]))
+        if self.anv["done"]:
+            slots.append(S(22, "Anvil", 1, "", ["Claim the result item above!"]))
+        else:
+            slots.append(S(22, "Combine Items", 1, "", ["Combine the items in the slots to the"]))
+        for idx, side in ((29, "L"), (33, "R")):
+            if self.anv[side] and not self.anv["done"]:
+                slots.append(S(idx, "Enchanted Book", 1, self.anv[side], ["Combinable in Anvil"]))
+        return bzgui.Screen("container", "x", "Anvil", 12, slots, 54)
+
+    def anvil_click(self, idx):
+        if idx >= 54:                                   # a player inventory slot (Screen.inv_slot mapping)
+            k = idx - 54
+            inv_i = k + 9 if k < 27 else k - 27
+            name, c = self.inv[inv_i]
+            side = "L" if not self.anv["L"] else "R" if not self.anv["R"] else None
+            if side:
+                self.anv[side] = self.pid(name)
+                self.inv[inv_i] = (name, c - 1)
+                self.inv = [(n, c) for n, c in self.inv if c > 0]
+        elif idx == 22 and not self.anv["done"] and self.anvil_result():
+            self.anv["done"] = True
+        elif idx == 13 and self.anv["done"]:
+            out = self.anvil_result()
+            self.inv.append((self.prods[out]["name"], 1))
+            self.combined.append(out)
+            self.anv = {"L": None, "R": None, "done": False}
+        self.screen_ = self.anvil_menu()
+
     # --- gui API used by bzauto
     def screen(self):
         return self.screen_
@@ -186,6 +238,10 @@ class FakeBazaar:
         return False
 
     def close(self):
+        for side in ("L", "R"):                         # closing the anvil gives the books back
+            if self.anv[side] and not self.anv["done"]:
+                self.inv.append((self.prods[self.anv[side]]["name"], 1))
+                self.anv[side] = None
         self.screen_ = None
 
     def wait_for(self, pred, timeout=5.0, poll=0.1):
@@ -226,7 +282,9 @@ class FakeBazaar:
                 S(16, "Custom Price", 1, "", ["Click to specify!"])])
 
     def execute(self, cmd):
-        if cmd == "/craft":
+        if cmd == "/av":
+            self.screen_ = self.anvil_menu()
+        elif cmd == "/craft":
             if self.slow_craft:      # like Hypixel: the title first, the slots a moment later
                 self.screen_ = bzgui.Screen("container", "x", "Craft Item", 10, [S(23, "Recipe Required", 1, "")])
                 self.pending["loading"] = True
@@ -240,6 +298,8 @@ class FakeBazaar:
 
     def click(self, idx, button=0, shift=False):
         s = self.screen_
+        if s is not None and s.title == "Anvil":
+            return self.anvil_click(idx)
         sl = next(sl for sl in s.slots if sl.index == idx)
         name, cur = sl.name, self.prods[self.cur]
         if s.title == "Craft Item":
@@ -1202,6 +1262,179 @@ class SimTest(unittest.TestCase):
             t.last_watch = 0
             t.watch()                                          # no alarm: you just used the mouse
             t.route_chat("[VIP] me: brb afk")                  # your own chat line: no alarm
+
+
+class AnvilRulesTest(unittest.TestCase):
+    def test_rules(self):
+        from bz import anvil as A
+        P = lambda bid, ask: types.SimpleNamespace(bid=bid, ask=ask)
+        prods = {"ENCHANTMENT_SHARPNESS_5": P(1e5, 1.2e5), "ENCHANTMENT_SHARPNESS_6": P(2e6, 2.5e6),
+                 "ENCHANTMENT_SHARPNESS_7": P(7e7, 7.3e7), "ENCHANTMENT_REJUVENATE_1": P(4e4, 4.5e4),
+                 "ENCHANTMENT_REJUVENATE_2": P(9e4, 1e5), "ENCHANTMENT_DEDICATION_3": P(1e6, 1.1e6),
+                 "ENCHANTMENT_DEDICATION_4": P(1.5e7, 1.8e7), "ENCHANTMENT_ULTIMATE_WISE_5": P(1e6, 1.1e6),
+                 "ENCHANTMENT_ULTIMATE_WISE_6": P(2e6, 2.1e6), "ENCHANTMENT_ULTIMATE_CHIMERA_1": P(2.2e7, 2.3e7),
+                 "ENCHANTMENT_ULTIMATE_CHIMERA_2": P(5e7, 5.1e7)}
+        tmax = {"sharpness": 5}
+        none = {"ok": [], "blocked": []}
+        ok = lambda pid, learned=none: A.allowed(pid, prods, tmax, learned)[0]
+        self.assertFalse(ok("ENCHANTMENT_SHARPNESS_6"))            # above the table max
+        self.assertFalse(ok("ENCHANTMENT_SHARPNESS_7"))
+        self.assertTrue(ok("ENCHANTMENT_REJUVENATE_2"))            # not a table enchant: allowed by default
+        self.assertFalse(ok("ENCHANTMENT_DEDICATION_4"))           # 7.5x two inputs: a drop-only level
+        self.assertFalse(ok("ENCHANTMENT_ULTIMATE_WISE_6"))        # ultimates stop at V
+        self.assertFalse(ok("ENCHANTMENT_ULTIMATE_CHIMERA_2"))     # unverified and 44m of inputs
+        self.assertTrue(ok("ENCHANTMENT_ULTIMATE_CHIMERA_2", {"ok": ["ENCHANTMENT_ULTIMATE_CHIMERA_2"], "blocked": []}))
+        self.assertFalse(ok("ENCHANTMENT_REJUVENATE_2", {"ok": [], "blocked": ["ENCHANTMENT_REJUVENATE_2"]}))
+        self.assertFalse(ok("ENCHANTMENT_REJUVENATE_1"))           # level I is never made
+        rs = A.recipes(prods, tmax, none)
+        self.assertEqual([r["output"] for r in rs], ["ENCHANTMENT_REJUVENATE_2"])
+        self.assertEqual(rs[0]["ingredients"], {"ENCHANTMENT_REJUVENATE_1": 2})
+        self.assertIsNone(A.source_of("ENCHANTMENT_TABLE"))
+
+    def test_learned_file(self):
+        from bz import anvil as A
+        with tempfile.TemporaryDirectory() as tmp:
+            f = os.path.join(tmp, "learned.json")
+            A.remember("ENCHANTMENT_X_2", True, f)
+            A.remember("ENCHANTMENT_Y_3", False, f)
+            self.assertEqual(A.load_learned(f), {"ok": ["ENCHANTMENT_X_2"], "blocked": ["ENCHANTMENT_Y_3"], "suspect": []})
+            self.assertEqual(A.remember("ENCHANTMENT_X_2", False, f), "blocked")   # the anvil has the last word
+            self.assertEqual(A.load_learned(f)["ok"], [])
+            self.assertEqual(A.remember("ENCHANTMENT_Z_2", False, f, sure=False), "suspect")   # maybe lag
+            self.assertTrue(A.allowed("ENCHANTMENT_Z_2", {}, {}, A.load_learned(f))[0])        # still planned
+            self.assertEqual(A.remember("ENCHANTMENT_Z_2", False, f, sure=False), "blocked")   # twice: refused
+            self.assertEqual(A.remember("ENCHANTMENT_W_2", False, f, sure=False), "suspect")
+            self.assertEqual(A.remember("ENCHANTMENT_W_2", True, f), "ok")                     # it was lag
+            self.assertNotIn("ENCHANTMENT_W_2", A.load_learned(f)["suspect"])
+
+
+class AnvilTest(unittest.TestCase):
+    """Book combines through /av: 2x Rejuvenate I -> II, and the chain 4x I -> 2x II -> III."""
+    R1, R2, R3 = "ENCHANTMENT_REJUVENATE_1", "ENCHANTMENT_REJUVENATE_2", "ENCHANTMENT_REJUVENATE_3"
+
+    def setUp(self):
+        from bz import anvil as A
+        self.A = A
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
+        p = mock.patch.object(A, "LEARNED_FILE", Path(self.tmp) / "anvil_learned.json")
+        p.start()
+        self.addCleanup(p.stop)
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        self.addCleanup(self.m.stop)
+        bz = self.bz = FakeBazaar(bid=100.0, ask=110.0)
+        bz.add(self.R1, "Rejuvenate I", 40_000.0, 45_000.0)
+        bz.add(self.R2, "Rejuvenate II", 95_000.0, 100_000.0)     # 2 x 40,000.1 -> 99,999.9 (~23%)
+        bz.add(self.R3, "Rejuvenate III", 200_000.0, 220_000.0)   # 4 x 40,000.1 -> 219,999.9 (~36%)
+        self.exec.side_effect = bz.execute
+        self.t = make_trader(bz, self.tmp)
+        self.t.purse = lambda: 20_000_000
+
+    ONE = types.SimpleNamespace(opp=types.SimpleNamespace(
+        kind="craft", output="ENCHANTMENT_REJUVENATE_2", count=1, inputs=(("ENCHANTMENT_REJUVENATE_1", 2),)), n=3)
+    CHAIN = types.SimpleNamespace(opp=types.SimpleNamespace(
+        kind="craft", output="ENCHANTMENT_REJUVENATE_3", count=1, inputs=(("ENCHANTMENT_REJUVENATE_1", 4),),
+        steps=(("ENCHANTMENT_REJUVENATE_2", 2, 1, (("ENCHANTMENT_REJUVENATE_1", 2),)),),
+        final=(("ENCHANTMENT_REJUVENATE_2", 2),)), n=2)
+
+    def order(self, side, name):
+        return next((o for o in self.bz.orders if o["side"] == side and o["name"] == name), None)
+
+    def start(self, plan):
+        t = self.t
+        t.pick_flips = lambda cap, free: [plan]
+        t.cycle()
+        flush(t, self.bz)
+        t.pick_flips = lambda cap, free: []
+        for it in t.craft_leaves(plan.opp.output).values():
+            it.buy_started -= 60
+
+    def run_cycles(self, n):
+        for _ in range(n):
+            self.t.cycle()
+            flush(self.t, self.bz)
+
+    def test_books_do_not_stack(self):
+        self.assertEqual(self.t.stack(self.R1), 1)
+        self.assertEqual(self.t.stack("ENCHANTED_COAL"), 64)
+
+    def test_combine_end_to_end(self):
+        t, bz = self.t, self.bz
+        self.start(self.ONE)
+        buy = self.order("BUY", "Rejuvenate I")
+        self.assertEqual(buy["amount"], 6)
+        buy["filled"] = 6
+        self.run_cycles(1)
+        self.assertEqual(bz.combined, [self.R2] * 3)
+        out = t.ledger.get(self.R2)
+        self.assertEqual(out.lot.qty, 3)
+        self.assertAlmostEqual(out.lot.cost, 2 * 40_000.1)
+        self.assertEqual(t.ledger.get(self.R1).lot.qty, 0)
+        self.assertEqual(self.order("SELL", "Rejuvenate II")["amount"], 3)
+        self.assertIn(self.R2, self.A.load_learned()["ok"])          # verified for next time
+        self.assertIsNone(bz.screen_)                                # the anvil was closed
+
+    def test_refused_combine_is_remembered_and_the_books_sold(self):
+        t, bz = self.t, self.bz
+        bz.anvil_refuse = {self.R2}
+        self.start(self.ONE)
+        self.order("BUY", "Rejuvenate I")["filled"] = 6
+        self.run_cycles(1)
+        self.assertIn(self.R2, self.A.load_learned()["suspect"])     # one miss could be lag: retried next cycle
+        self.assertEqual(t.craft_groups(), [self.R2])
+        self.run_cycles(2)
+        self.assertEqual(bz.combined, [])
+        self.assertIn(self.R2, self.A.load_learned()["blocked"])
+        self.assertEqual(t.craft_groups(), [])                       # the plan is over
+        self.assertEqual(self.order("SELL", "Rejuvenate I")["amount"], 6)   # the books are sold as normal stock
+        self.assertNotIn(self.R2, [r["output"] for r in t.anvil_recipes()])   # and never planned again
+
+    def test_multi_level_chain(self):
+        t, bz = self.t, self.bz
+        self.start(self.CHAIN)
+        buy = self.order("BUY", "Rejuvenate I")
+        self.assertEqual(buy["amount"], 8)
+        buy["filled"] = 8
+        self.run_cycles(1)
+        self.assertEqual(bz.combined, [self.R2] * 4 + [self.R3] * 2)
+        out = t.ledger.get(self.R3)
+        self.assertEqual(out.lot.qty, 2)
+        self.assertAlmostEqual(out.lot.cost, 4 * 40_000.1)
+        self.assertEqual((t.ledger.get(self.R1).lot.qty, t.ledger.get(self.R2).lot.qty), (0, 0))
+        self.assertEqual(self.order("SELL", "Rejuvenate III")["amount"], 2)
+        self.assertIsNone(self.order("SELL", "Rejuvenate II"))      # the middle step is never sold
+
+    def test_a_definite_refusal_blocks_at_once(self):
+        t, bz = self.t, self.bz
+        bz.anvil_refuse = {self.R2}
+        bz.refuse_text = "These items cannot be combined!"
+        self.start(self.ONE)
+        self.order("BUY", "Rejuvenate I")["filled"] = 6
+        self.run_cycles(1)
+        self.assertIn(self.R2, self.A.load_learned()["blocked"])
+
+    def test_combine_command(self):
+        bz = self.bz
+        bz.inv = [("Rejuvenate I", 1), ("Enchanted Coal", 5), ("Rejuvenate I", 1)]
+        with mock.patch.object(bzauto, "Trader", lambda *a, **k: self.t):
+            bzauto.cmd_combine(bz, [])
+        self.assertEqual(bz.combined, [self.R2])
+        self.assertEqual([n for n, c in bz.inv if n.startswith("Rejuvenate")], ["Rejuvenate II"])
+        self.assertIn(self.R2, self.A.load_learned()["ok"])
+        self.assertEqual(self.t.ledger.items.get(self.R2), None)       # a test: nothing booked
+
+    def test_anvil_recipes_reach_the_planner(self):
+        from bz import engine as e
+        t = self.t
+        t.anvil_on, t.anvil_tmax = True, {}
+        rs = t.anvil_recipes()
+        self.assertEqual(sorted(r["output"] for r in rs), [self.R2, self.R3])
+        chains = e.enumerate_chains(t.products, rs)
+        self.assertIn(self.R3, [o.output for o in chains])            # III from four I via II
+        t.anvil_on = False
+        self.assertEqual(t.anvil_recipes(), [])
 
 
 class RejoinTest(unittest.TestCase):
