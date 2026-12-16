@@ -449,10 +449,12 @@ class Trader:
         self.last_watch = time.time()
         mp = self.gui.mouse_pos() if hasattr(self.gui, "mouse_pos") else None
         now = time.time()
+        hand = False                                      # the mouse moved since the last check
         if mp == "away":                    # tabbed out: whatever the cursor does now isn't in the game
             self.mouse, self.mouse_moves, self.focus_at = None, 0, now
         elif mp is not None:
             moved = self.mouse is not None and math.dist(mp, self.mouse) > MOUSE_MIN_MOVE
+            hand = moved
             settling = now - self.focus_at < 2.0          # just tabbed back in: the cursor jumps once
             self.mouse_moves = self.mouse_moves + 1 if moved and not settling else 0
             self.mouse = mp
@@ -487,8 +489,12 @@ class Trader:
                 raise Interrupt(f"held hotbar slot changed {self.hotbar} -> {sel}")
             if sel is not None:
                 self.hotbar = sel
+        if getattr(self, "turning", False):
+            return                                        # the trader is turning the camera itself
         dyaw = abs((rot[0] - self.expect_rot[0] + 180) % 360 - 180)
         dpitch = abs(rot[1] - self.expect_rot[1])
+        if max(dyaw, dpitch) > WATCH_LOOK and hand:
+            self.user_seen("camera turned with the mouse")   # your hand on the mouse, not someone else
         if max(dyaw, dpitch) > WATCH_LOOK:
             raise Interrupt(f"camera moved {max(dyaw, dpitch):.0f} degrees by someone else")
 
@@ -682,7 +688,11 @@ class Trader:
     def turn_to(self, yaw1, pitch1, correcting=False):
         """The smooth curved turn (see curve_turn), with the watchdog told about it."""
         self.watch()                                           # was the camera moved before we turn it?
-        curve_turn(yaw1, pitch1, self.sleep)
+        self.turning = True                # (mid-turn, e.g. the pause after an overshoot, the camera is ours)
+        try:
+            curve_turn(yaw1, pitch1, self.sleep)
+        finally:
+            self.turning = False
         self.expect_rot = tuple(m.player_orientation())
         self.pump()
 

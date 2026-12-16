@@ -28,6 +28,7 @@ DataComponents = JavaClass("net.minecraft.core.component.DataComponents")
 ContainerInput = JavaClass("net.minecraft.world.inventory.ContainerInput")
 InputConstants = JavaClass("com.mojang.blaze3d.platform.InputConstants")
 ClientLevel = JavaClass("net.minecraft.client.multiplayer.ClientLevel")
+Runnable = JavaClass("java.lang.Runnable")
 FS = "~f~"
 RS = "~r~"
 LS = "~l~"
@@ -115,13 +116,13 @@ def fill_sign(text):
 def key_down(code):
   return InputConstants.isKeyDown(code)
 
-def disconnect(direct):
-  # what the pause menu's Disconnect button does (PauseScreen, MC 26.4 jar): run it on the game thread
+def disconnect():
+  # what the pause menu's Disconnect button does (PauseScreen, MC 26.4 jar). It must run between frames: this code
+  # already runs on the render thread, mid-frame, so calling it here (or via execute(), which runs it at once on the
+  # same thread) crashed the game twice on 2026-12-16 (NPE in renderItemInHand). schedule() always queues it for the
+  # start of the next tick.
   mc = Minecraft.getInstance()
-  if direct:
-    mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE)
-  else:
-    mc.execute(lambda: mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE))
+  mc.schedule(Runnable(lambda: mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE)))
   return True
 
 def close():
@@ -294,19 +295,15 @@ class Gui:
     def disconnect(self) -> bool:
         """Leave the server, like Disconnect in the pause menu. True once the game is back on its menus."""
         import minescript as m
-        for direct in (False, True):
+        self._disconnect()
+        end = time.time() + 8
+        while time.time() < end:
+            time.sleep(0.5)
             try:
-                self._disconnect(direct)
+                if m.player() is None:
+                    return True
             except Exception:
-                continue
-            end = time.time() + 6
-            while time.time() < end:
-                time.sleep(0.5)
-                try:
-                    if m.player() is None:
-                        return True
-                except Exception:
-                    return True                 # no player = not in a world any more
+                return True                     # no player = not in a world any more
         return False
 
     # ---- waiting

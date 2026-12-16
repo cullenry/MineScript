@@ -113,6 +113,8 @@ class FakeAH:
         self.dur = "6 Hours"
         self.listed = []
         self.collected = []
+        self.auctions = []          # Manage Auctions: [sb, uuid, name, status] with status "active"/"sold"/"expired"
+        self.claimed = []
 
     def execute(self, cmd):
         if cmd == "/ah":
@@ -126,9 +128,12 @@ class FakeAH:
             return bzgui.Screen("container", "x", "Co-op Auction House", 1,
                                 [S(11, "Auctions Browser"), S(13, "Manage Bids"), S(15, "Manage Auctions")], 54)
         if st == "manage":
+            lore = {"active": ["Buy it now: 1,800,000 coins", "Ends in: 1d"], "sold": ["Status: Sold!"],
+                    "expired": ["Status: Expired!"]}
+            mine = [S(11 + i, n, sb, ["Seller: [VIP] me"] + lore[st], u) for i, (sb, u, n, st) in enumerate(self.auctions)]
             return bzgui.Screen("container", "x", "Manage Auctions", 6,
-                                [S(10, "Fabled Atomsplit Katana", "ATOMSPLIT_KATANA", ["Status: Sold!"]),
-                                 S(20, "Claim Your Listings Only"), S(21, "Claim All"), S(22, "Go Back"),
+                                [S(10, "Fabled Atomsplit Katana", "ATOMSPLIT_KATANA", ["Status: Sold!"])] + mine +
+                                [S(20, "Claim Your Listings Only"), S(21, "Claim All"), S(22, "Go Back"),
                                  S(23, "Sort"), S(24, "Create Auction")], 54)
         if st == "create":
             slots = [S(31, f"Item price: {self.price:,} coins", "", ["Click to edit!"]),
@@ -159,6 +164,12 @@ class FakeAH:
             self.state = "manage"
         elif st == "manage" and idx == 24:
             self.state = "create"
+        elif st == "manage" and idx == 20:              # Claim Your Listings Only
+            for a in [a for a in self.auctions if a[3] != "active"]:
+                self.auctions.remove(a)
+                self.claimed.append(a[1])
+                if a[3] == "expired":
+                    self.inv[5] = (a[0], a[1], a[2])
         elif st == "create":
             if idx >= self.SIZE:
                 inv_i = idx - self.SIZE + 9 if idx - self.SIZE < 27 else idx - self.SIZE - 27
@@ -260,26 +271,25 @@ class SellTest(unittest.TestCase):
         self.assertGreaterEqual(ahflip.net(price), 1.9e6 * 1.02 - 1)
 
     def test_claim_sold_and_expired(self):
+        self.fake.inv.clear()                                   # everything is on the AH
         self.it.update(status="listed", listed_auction="A1", listed_price=1.8e6)
-        self.fake.inv.clear()                                   # it's on the AH, not in the inventory
-        self.assertEqual(self.fl.claim_all(), 1)                # A1 isn't live any more and the item didn't come back
-        self.assertEqual(self.it["status"], "sold")
-        self.assertAlmostEqual(self.fl.led.realised, ahflip.net(1.8e6) - 1.35e6)
-        # an expired one: collecting brings the item back
-        it2 = {"item_uuid": "u-pet", "item_id": "PET", "key": "K", "name": "Megalodon", "cost": 1e6,
+        it2 = {"item_uuid": "u-2", "item_id": "PET", "key": "K", "name": "Megalodon", "cost": 1e6,
                "status": "listed", "listed_auction": "A2", "listed_price": 2e6}
-        self.fl.led.items.append(it2)
-        orig = self.fake.click
-
-        def click(idx, button=0, shift=False):
-            if isinstance(self.fake.state, tuple) and self.fake.state[1] == "A2" and idx == 31:
-                self.fake.inv[5] = ("PET", "u-pet", "[Lvl 64] Megalodon")
-            orig(idx, button, shift)
-        self.fake.click = click
-        self.fl.claim_all()
-        self.assertEqual(it2["status"], "bought")
-        self.assertEqual(it2["expired"], 1)
-
+        it3 = {"item_uuid": "u-3", "item_id": "PET", "key": "K", "name": "Megalodon", "cost": 1e6,
+               "status": "listed", "listed_auction": "A3", "listed_price": 2e6}
+        it4 = {"item_uuid": "u-4", "item_id": "PET", "key": "K", "name": "Megalodon", "cost": 1e6,
+               "status": "listed", "listed_auction": "A4", "listed_price": 2e6}
+        self.fl.led.items += [it2, it3, it4]
+        self.fake.auctions = [["PET", "u-pet", "[Lvl 64] Megalodon", "sold"], ["PET", "u-2", "[Lvl 64] Megalodon", "expired"],
+                              ["PET", "u-3", "[Lvl 64] Megalodon", "active"]]    # (u-4: claimed by hand already)
+        self.assertEqual(self.fl.claim_all(), 2)                # none of A1-A4 is live in the API
+        self.assertEqual(sorted(self.fake.claimed), ["u-2", "u-pet"])
+        self.assertEqual(self.it["status"], "sold")
+        self.assertAlmostEqual(self.fl.led.realised, ahflip.net(1.8e6) - 1.35e6 + ahflip.net(2e6) - 1e6)
+        self.assertEqual((it2["status"], it2["expired"]), ("bought", 1))   # came back: relist it
+        self.assertEqual(it3["status"], "listed")               # still running (the API is behind)
+        self.assertEqual(it4["status"], "sold")                 # gone from the menu: claimed elsewhere
+        self.assertEqual(self.fake.collected, [], "one claim click, no per-auction views")
 
 class StuckAndSoldTest(SellTest):
     """Seen in game 2026-12-15: a listing that stopped half way left the item in the auction slot; and a sold

@@ -340,28 +340,109 @@ class Flipper(ahshop.Shop):
         return n
 
     # ---- claiming
+    def open_manage(self):
+        """/ah -> Manage Auctions. None when nothing is listed (the button is Create Auction then)."""
+        self.chat.clear()
+        m.execute("/ah")
+        s = self.wait_title(TITLE_AH)
+        if not s or isinstance(s, str):
+            raise RuntimeError(f"/ah didn't open ({s})")
+        b = s.find(*BTN_MANAGE) or s.find(*BTN_CREATE)
+        end = time.time() + 3                        # its lore says "Loading..." for a moment after the menu opens
+        while b and time.time() < end and "loading" in b.text().lower():
+            self.sleep(0.25)
+            cur = self.gui.screen()
+            b = (cur.find(*BTN_MANAGE) or cur.find(*BTN_CREATE) or b) if cur else b
+        if not b:
+            self.dump(s, "no manage button")
+            raise RuntimeError("no Manage Auctions button")
+        if not any(n.lower() in b.name.lower() for n in BTN_MANAGE):
+            self.gui.close()
+            return None                              # nothing listed
+        ah_title = s.title
+        self.click(b)
+        s = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.title != ah_title,
+                             ahshop.OPEN_TIMEOUT)
+        if not s or isinstance(s, str) or not any(t in s.title for t in TITLE_MANAGE):
+            self.dump(self.gui.screen(), "manage didn't open")
+            raise RuntimeError("Manage Auctions didn't open")
+        return s
+
+    @staticmethod
+    def manage_slot(s, it):
+        """The ledger item's auction in the Manage Auctions menu: by uuid, else by SkyBlock id + name."""
+        if s is None:
+            return None
+        for sl in s.slots:
+            if it.get("item_uuid") and sl.uuid == it["item_uuid"]:
+                return sl
+        name = re.sub(r"[^a-z0-9 ]", "", it.get("name", "").lower()).strip()
+        for sl in s.slots:
+            if sl.sb_id == it.get("item_id") and name and name in re.sub(r"[^a-z0-9 ]", "", sl.name.lower()):
+                return sl
+        return None
+
+    @staticmethod
+    def auction_done(sl):
+        t = sl.text().lower()
+        return any(w in t for w in ("status: sold", "status: expired", "sold!", "expired!", "status: ended"))
+
     def claim_all(self):
-        """Ledger items listed but no longer live on the AH: open their auction and collect (coins or the item)."""
+        """Listed ledger items that are no longer live on the AH: claim them all at once with Manage Auctions ->
+        "Claim Your Listings Only" (only your own listings, not a co-op partner's), which also frees the AH slots.
+        After it: an item back in the inventory expired (relist it); otherwise it sold. One that's gone from the
+        menu without us claiming it (claimed elsewhere, e.g. by hand) counts as sold too."""
         live = {li.uuid for li in self.market.cache.values() if li.seller == self.me}
-        n = 0
+        todo = []
         for it in self.led.items:
             if it.get("status") != "listed":
                 continue
-            au = it.get("listed_auction")
             sold = self.hist.mine.get(it.get("item_uuid") or "-")
-            if sold and not au:
-                au = it["listed_auction"] = sold[0]          # sold before the API ever showed the listing
-            if not au:
-                continue                      # not seen in the API yet (just listed)
-            if au in live:
-                continue
-            ok = self.collect(au)
-            self.sleep(human(0.8, 1.5))
-            if self.find_held(it):            # it came back: expired
+            if sold and not it.get("listed_auction"):
+                it["listed_auction"] = sold[0]           # sold before the API ever showed the listing
+            au = it.get("listed_auction")
+            if au and au not in live:
+                todo.append(it)
+        if not todo:
+            return 0
+        try:
+            s = self.open_manage()
+        except RuntimeError as e:
+            say(f"§ecouldn't open Manage Auctions to claim: {e}")
+            return 0
+        settle, claimable = [], []
+        for it in todo:
+            sl = self.manage_slot(s, it)
+            if sl is None:
+                settle.append(it)                    # not in the menu: already claimed
+            elif self.auction_done(sl):
+                claimable.append(it)
+            # else: still running (the API is a minute behind): next time
+        if claimable:
+            b = s.find("Claim Your Listings Only")
+            if b:
+                self.click(b)
+                self.sleep(human(0.8, 1.4))
+                settle += claimable
+                log(f"CLAIMED {[it['name'] for it in claimable]}")
+            else:
+                self.dump(s, "no claim button")
+                say("§eno 'Claim Your Listings Only' button; claiming each auction instead")
+        if self.gui.screen():
+            self.gui.close()
+        if claimable and not any(it in settle for it in claimable):
+            for it in claimable:                     # fallback: open each auction and collect
+                if self.collect(it["listed_auction"]):
+                    settle.append(it)
+                self.sleep(human(0.8, 1.5))
+        n = 0
+        for it in settle:
+            sold = self.hist.mine.get(it.get("item_uuid") or "-")
+            if self.find_held(it):                   # it came back: expired
                 it["status"] = "bought"
                 it["expired"] = it.get("expired", 0) + 1
                 say(f"§e{it['name']} didn't sell; it will be relisted")
-            elif ok:
+            else:
                 it["status"] = "sold"
                 it["sold_price"] = float(sold[1]) if sold else it.get("listed_price", 0)
                 it["sold_at"] = time.time()
@@ -369,7 +450,7 @@ class Flipper(ahshop.Shop):
                 self.led.realised += gain
                 say(f"§asold {it['name']} for {fmt(it['sold_price'])} ({'+' if gain >= 0 else ''}{fmt(gain)})")
                 n += 1
-            self.led.save()
+        self.led.save()
         return n
 
 

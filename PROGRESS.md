@@ -27,6 +27,24 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 11:15: AFK-mode crash, camera false alarms, AH claiming
+- Both AFK-mode stops (10:36, 11:04) were false alarms AND crashed the game (crash-reports 10.36.46 / 11.04.55: NPE
+  GameRenderer.renderItemInHand, gameMode null). Pyjinn calls from Python run on the render thread mid-frame, so
+  disconnectFromWorld ran inside a frame (execute() runs at once on the same thread). Now
+  mc.schedule(Runnable(...)) queues it for the next tick; no direct fallback.
+- "camera moved 22/50 degrees by someone else": curve_turn's overshoot pause calls Trader.sleep -> pump -> watch
+  while expect_rot is still the pre-turn rotation. Never hit before because anti-AFK turns were < 20 deg (the
+  overshoot only happens over 20). Now turn_to sets self.turning and watch skips the camera check meanwhile; a camera
+  change while the mouse is moving counts as you (pause), not an alarm.
+- AH collecting: per-auction /viewauction failed with "This auction wasn't found!" (Heroic Piglin Sword: not live,
+  never in auctions_ended while we polled) and retried forever, holding the ledger slot. claim_all now opens
+  /ah -> Manage Auctions, matches each ledger listing by uuid (else id + name), clicks "Claim Your Listings Only"
+  (slot 20; not "Claim All", which takes co-op partners' too) when any is Sold/Expired, then: back in the inventory =
+  expired (relist), else sold. A listing missing from the menu was claimed elsewhere = sold. Still-running ones wait.
+- Essence: the user thought it can't be flipped; it can (Undead Essence sold 3,907 for 1.76m, claimed to storage).
+- Test isolation (old): test_ahflip/test_ahshop before test_bzauto_sim in one run gives 9 errors; each suite alone
+  passes. Run suites one at a time.
+
 ## 2026-12-16 11:00: never sell the user's own items
 - Checked: ahflip only lists ledger items (ones it bought), matched by the item's uuid; bzauto only sells ledger
   lots and SELL_ONLY_TRACKED skips an item when the inventory holds more of it than the trader bought.
