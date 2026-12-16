@@ -154,7 +154,10 @@ class Flipper(ahshop.Shop):
     # ---- selling
     def target_for(self, it):
         """Live resale price for a held item, never under the floor (cost + FLOOR_ROI after fees)."""
-        tgt, n, per_day, med, st = self.F.resale(it["key"], self.market, self.hist, me=self.me, cofl=self.cofl)
+        # (the listing we bought from is still in the market until the next API update: never price against it)
+        skip = {it["bought_auction"]} if it.get("bought_auction") else set()
+        tgt, n, per_day, med, st = self.F.resale(it["key"], self.market, self.hist, exclude=skip, me=self.me,
+                                                 cofl=self.cofl)
         if tgt is None:
             tgt = it.get("target", 0)
         if it.get("expired"):
@@ -289,7 +292,24 @@ class Flipper(ahshop.Shop):
         say(f"§alisted {it['name']} at {fmt(price)}")
         return True
 
+    def collect_missing(self):
+        """Bought items that never reached the inventory (the collect after buying failed): collect them now."""
+        n = 0
+        for it in self.led.items:
+            if it.get("status") != "bought" or not it.get("bought_auction") or it.get("collect_tries", 0) >= 5:
+                continue
+            if self.find_held(it):
+                continue
+            it["collect_tries"] = it.get("collect_tries", 0) + 1
+            if self.collect(it["bought_auction"], tries=1):
+                n += 1
+            self.sleep(human(0.8, 1.5))
+        if n:
+            self.led.save()
+        return n
+
     def sell_all(self):
+        self.collect_missing()
         todo = [it for it in self.led.items if it.get("status") == "bought"]
         listed = sum(1 for it in self.led.items if it.get("status") == "listed")
         n = 0

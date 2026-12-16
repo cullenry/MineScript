@@ -234,6 +234,14 @@ class SellTest(unittest.TestCase):
         self.assertEqual((placed[1], p, dur), ("u-pet", 1_800_000, "2 Days"))
         self.assertEqual(self.it["status"], "listed")
 
+    def test_never_priced_against_the_listing_it_bought(self):
+        # seen 2026-12-16: the bought listing stays in the market until the next API update; pricing against it
+        # listed a 2.89m belt at 2.09m (the floor)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.35e6, uuid="bought-1"),
+                                listing("PET_MEGALODON;EPIC;50-79", 1.95e6))
+        self.it["bought_auction"] = "bought-1"
+        self.assertEqual(self.fl.target_for(self.it), 1.8e6)
+
     def test_floor(self):
         self.it["cost"] = 1.9e6                                 # the market fell under what we paid
         price = self.fl.target_for(self.it)

@@ -253,13 +253,20 @@ class Shop:
             self.gui.close()
         return True
 
-    def collect(self, uuid):
-        try:
-            s = self.open_view(uuid)
-        except RuntimeError as e:
-            say(f"§ecouldn't reopen the auction to collect it ({e}); collect it in /ah > View Bids")
-            return False
-        col = s.find(*COLLECT_BUTTON)
+    def collect(self, uuid, tries=3):
+        """Open the auction and click Collect. Right after a purchase the server may not offer it yet (seen: 1 s
+        after buying, the view still had no Collect button): look again a couple of times."""
+        for attempt in range(tries):
+            try:
+                s = self.open_view(uuid)
+            except RuntimeError as e:
+                say(f"§ecouldn't reopen the auction to collect it ({e}); collect it in /ah > View Bids")
+                return False
+            col = s.find(*COLLECT_BUTTON)
+            if col or attempt == tries - 1:
+                break
+            self.gui.close()
+            self.sleep(human(1.5, 2.5))
         if not col:
             self.dump(s, "no collect button")
             say("§eno Collect button: it may already be in your inventory, else /ah > View Bids")

@@ -27,6 +27,15 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 10:15: first real snipes
+- 09:39-10:10 with `ah 15m`: 5 snipes bought (Heroic Piglin Sword 5.98m, Adaptive Belt 2.0m, Diver's Shirt 1.31m,
+  Shadow Assassin Helmet 2.45m; 1 missed: "already sold to someone else"), all listed by the bot. Bazaar side: +2.18m.
+- Bug: target_for priced against the listing it had just bought (still in the market until the next API update),
+  so everything was listed at the floor (cost + 2%): the Belt (target 2.89m) sold at 2.09m for +48k; the Diver's Shirt
+  is at 1.37m (target 2.28m) and the SA Helmet at 2.56m (target 3.79m). Fixed: exclude it["bought_auction"]. Test.
+- Bug: the Piglin Sword's collect ran 1 s after buying, with no Collect button yet; never retried. Now collect()
+  looks up to 3 times, and sell_all first collects "bought" items that never reached the inventory (collect_missing).
+
 ## 2026-12-16 09:40: AH listing menus recorded
 - The user recorded a full listing (gui_record.txt 09:33-09:35): "Co-op Auction House" -> slot 15 "Manage Auctions"
   ("Auctions Management" + "Loading..." while it loads; "Create Auction" when nothing is listed) -> "Manage Auctions"
