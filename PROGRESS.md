@@ -27,6 +27,14 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 11:25: Flip Order retry fix
+- "Couldn't parse that price": the Plasma flip's first click waited SCREEN_TIMEOUT (6 s, click's nav wait) + 4 s,
+  then the retry click went in as the slow sign arrived; the trader paused (a key press) and leave() closed the
+  stray sign blank. Now Flip Order is clicked with wait=False, the sign gets 8 s, and the retry only clicks if the
+  "Order options" menu is still showing. No harm was done: no order was made, Plasma flipped on the next cycle.
+- Undead Essence itself flipped at once (6,187 at 11:18:06). Hypixel's "Order Flipped! ... -42,288 expected profit"
+  on Enchanted Copper Ingot counts the whole order's cost against only the 1,161 not yet claimed: not a loss.
+
 ## 2026-12-16 11:40: full log review
 - Ghost ledger stock (~4.5m of the cap blocked: White Gift 685, Whale Bait 240, Moondew 1, Power Dragon Shard 1, ...):
   - Cancelling a 1,389 White Gift sell offer refunded more than the inventory could hold: 685 went to the stash
