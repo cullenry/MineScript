@@ -87,6 +87,8 @@ class FakeBazaar:
         self.crafted = []             # pid of every Quick Craft click
         self.screen_ = None
         self.anv = {"L": None, "R": None, "done": False}   # /av: the two book slots, combined and waiting to be taken
+        self.cursor = None            # a book picked up in /av (a click on an inventory book picks it up, 2026-12-16)
+        self.anvil_direct = False     # True: an inventory click moves the book straight in (not how Hypixel does it)
         self.anvil_refuse = set()     # outputs the anvil won't make (drop-only levels)
         self.combined = []            # output pid of every combine
         self.orders = []              # dicts: side, name, amount, filled, price, claimed
@@ -214,10 +216,16 @@ class FakeBazaar:
             inv_i = k + 9 if k < 27 else k - 27
             name, c = self.inv[inv_i]
             side = "L" if not self.anv["L"] else "R" if not self.anv["R"] else None
-            if side:
-                self.anv[side] = self.pid(name)
-                self.inv[inv_i] = (name, c - 1)
-                self.inv = [(n, c) for n, c in self.inv if c > 0]
+            if self.cursor is None and (side or not self.anvil_direct):
+                if self.anvil_direct:
+                    self.anv[side] = self.pid(name)
+                else:
+                    self.cursor = self.pid(name)        # picked up
+                self.inv[inv_i] = (name, c - 1)         # (the slot stays where it is, empty)
+        elif idx in (29, 33) and self.cursor is not None:
+            side = "L" if idx == 29 else "R"
+            if not self.anv[side]:
+                self.anv[side], self.cursor = self.cursor, None
         elif idx == 22 and not self.anv["done"] and self.anvil_result():
             self.anv["done"] = True
         elif idx == 13 and self.anv["done"]:
@@ -232,12 +240,15 @@ class FakeBazaar:
         return self.screen_
 
     def inventory(self):
-        return [S(i, n, c, self.pid(n)) for i, (n, c) in enumerate(self.inv)]     # player slots 0-35
+        return [S(i, n, c, self.pid(n)) for i, (n, c) in enumerate(self.inv) if c > 0]     # player slots 0-35
 
     def key_down(self, code):
         return False
 
     def close(self):
+        if self.cursor is not None:                     # whatever is on the cursor drops back into the inventory
+            self.inv.append((self.prods[self.cursor]["name"], 1))
+            self.cursor = None
         for side in ("L", "R"):                         # closing the anvil gives the books back
             if self.anv[side] and not self.anv["done"]:
                 self.inv.append((self.prods[self.anv[side]]["name"], 1))
@@ -375,6 +386,8 @@ class FakeBazaar:
                 if o["side"] == "BUY":
                     if self.pid(oname).startswith("ESSENCE_"):
                         self.storage[self.pid(oname)] = self.storage.get(self.pid(oname), 0) + new
+                    elif self.pid(oname).startswith("ENCHANTMENT_"):
+                        self.inv.extend([(oname, 1)] * new)       # books don't stack: one per slot
                     else:
                         self.inv.append((oname, new))
                         self.run_compactor()
@@ -1415,13 +1428,21 @@ class AnvilTest(unittest.TestCase):
         self.run_cycles(1)
         self.assertIn(self.R2, self.A.load_learned()["blocked"])
 
+    def test_books_that_go_straight_in_are_not_dropped_twice(self):
+        bz = self.bz
+        bz.anvil_direct = True
+        bz.inv = [("Rejuvenate I", 1), ("Rejuvenate I", 1)]
+        self.assertTrue(self.t.anvil_combine(self.R2, 1))
+        self.assertEqual(bz.combined, [self.R2])
+        self.assertIsNone(bz.cursor)
+
     def test_combine_command(self):
         bz = self.bz
         bz.inv = [("Rejuvenate I", 1), ("Enchanted Coal", 5), ("Rejuvenate I", 1)]
         with mock.patch.object(bzauto, "Trader", lambda *a, **k: self.t):
             bzauto.cmd_combine(bz, [])
         self.assertEqual(bz.combined, [self.R2])
-        self.assertEqual([n for n, c in bz.inv if n.startswith("Rejuvenate")], ["Rejuvenate II"])
+        self.assertEqual([n for n, c in bz.inv if c and n.startswith("Rejuvenate")], ["Rejuvenate II"])
         self.assertIn(self.R2, self.A.load_learned()["ok"])
         self.assertEqual(self.t.ledger.items.get(self.R2), None)       # a test: nothing booked
 

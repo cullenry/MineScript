@@ -27,6 +27,17 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 19:45: first in-game anvil test, and faster book placement
+
+`\bzauto combine` worked first time:
+- it read all three books correctly (Champion I, Rejuvenate II, 2x Rejuvenate I), so the Pyjinn book-id code works;
+- it combined the pair, and Rejuvenate II was verified.
+
+It was slow, though: in /av a click on an inventory book **picks it up onto the cursor**. The code waited 2.5 s for a
+direct move before falling back to dropping the book in the slot, so each book took ~4 s. `anvil_put` now picks the book
+up, waits for the pickup (up to 1.5 s, usually a tick), and drops it in the free slot after ANVIL_DROP_DELAY (0.12-0.3 s).
+That is about 0.7 s a book. The fake /av now models the cursor, stable inventory slots, and claimed books one per slot.
+
 ## 2026-12-16 20:00: anvil book combines in bzauto (planned like crafts, multi-level chains)
 
 User's goal (restated 2026-12-16): one `\bzauto` that does Bazaar flips, crafts, and **multi-level anvil recipes**,

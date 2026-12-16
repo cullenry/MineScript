@@ -91,6 +91,7 @@ ANVIL = True                # also plan anvil book combines: 2x a level-N book -
 ANVIL_MAX_PER_PASS = 36     # combines per visit to the anvil (~3 s each); the rest wait for the next cycle
 ANVIL_PREVIEW_WAIT = 4.0    # seconds for the result to show once both books are in (no result after this = refused,
                             # unless it might be lag: then it's a suspect, and a second miss blocks the pair)
+ANVIL_DROP_DELAY = (0.12, 0.3)  # between picking a book up and dropping it in its slot (one quick motion)
 ANVIL_NO_WORDS = ("cannot", "can't", "not combin", "incompatib", "invalid", "maximum", "max level")
 ANVIL_LEFT, ANVIL_RIGHT, ANVIL_OUT, ANVIL_GO = 29, 33, 13, 22   # /av menu slots (gui_record.txt, 2026-12-16)
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
@@ -1631,32 +1632,34 @@ class Trader:
 
     def anvil_put(self, src):
         """Put one `src` book from the inventory into the anvil's first free book slot. True once it's there.
-        Hypixel's menus move an inventory item on a plain click (how the AH takes items); if this one picks it up
-        onto the cursor instead, the book is dropped into the free slot; shift-click is the last resort."""
+        In /av a click on an inventory book picks it up onto the cursor (seen 2026-12-16), so: click the book, then
+        click the free book slot. (If a click ever moves it straight in, that's noticed and the drop is skipped.)"""
         def placed(x):
             return sum(1 for i in (ANVIL_LEFT, ANVIL_RIGHT) if self.anvil_ids(x, i) == src)
 
-        def in_slot(index):
-            return any(sl.index == index and sl.sb_id == src for sl in self.gui.inventory())
+        def on_cursor(index):
+            return not any(sl.index == index and sl.sb_id == src for sl in self.gui.inventory())
 
         s = self.gui.screen()
         before = placed(s)
         book = next((sl for sl in self.gui.inventory() if sl.sb_id == src), None)
-        if book is None or not self.is_anvil(s):
+        free = next((i for i in (ANVIL_LEFT, ANVIL_RIGHT) if not self.anvil_ids(s, i)), None)
+        if book is None or free is None or not self.is_anvil(s):
             return False
         self.sleep(menu_wait(CLICK_DELAY))
         self.gui.click(s.inv_slot(book.index))
-        if self.wait(lambda x: placed(x) > before, 2.5) is not None:
-            return True
-        free = next((i for i in (ANVIL_LEFT, ANVIL_RIGHT) if not self.anvil_ids(self.gui.screen(), i)), None)
-        if not in_slot(book.index) and free is not None:      # it's on the cursor: drop it into the free slot
-            log(f"anvil: the click picked up {src}; dropping it into slot {free}")
-            self.sleep(menu_wait(CLICK_DELAY))
-            self.gui.click(free)
-        else:
-            log(f"anvil: click on inventory slot {book.index} didn't place {src}; trying shift-click")
+        end = time.time() + 1.5                              # the server confirms the pickup within a tick or two
+        while not on_cursor(book.index) and time.time() < end:
+            self.sleep(0.05)
+        if placed(self.gui.screen()) > before:
+            return True                                      # it went straight in
+        if not on_cursor(book.index):
+            log(f"anvil: click on inventory slot {book.index} didn't pick up {src}; trying shift-click")
             self.sleep(menu_wait(CLICK_DELAY))
             self.gui.click(s.inv_slot(book.index), 0, True)
+        else:
+            self.sleep(menu_wait(ANVIL_DROP_DELAY))
+            self.gui.click(free)
         return self.wait(lambda x: placed(x) > before, 2.5) is not None
 
     def anvil_combine(self, out, k):
