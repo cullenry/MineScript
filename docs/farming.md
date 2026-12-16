@@ -23,6 +23,16 @@ teleported, the held slot changes, a menu opens, you leave the Garden, or a DM o
 Pressing a key or moving the mouse just pauses it; it carries on from the farm start 5 s after you stop.
 It takes breaks: every 50-100 farming minutes, 3-10 minutes, while the trader keeps trading.
 
+### Quick start on a /desk preset (the Carrot or Potato preset, checked on Plot 1, 2026-12-16)
+The default Carrot preset: crops x -45..44, z -143..-50, with a water channel under a wooden beam every 9th
+column, so the strips are 4, 8 (x9) and 4 wide (80 columns of 94). Posts stick up from the beams on 2 rows in 3,
+but never on the end rows. A cobblestone wall runs round the edge, with some one-block grass gaps.
+`\farm auto carrot solo`, from anywhere on the plot: it walks each column, ends each lane on the last carrot (so
+the grass gaps don't matter), and jumps each beam on the wall-end row, where there are no posts. After the last
+column it flies back to the start. A lap takes ~25 min at walking speed (faster with more speed), so "lost" means
+no lane finished for 2 min, not no lap. Simulated in bazaar/test_farm_sim.py (CarrotPlotTest).
+`\farm probe map` finds the crop layer itself and adds side views (heights of beams, posts and walls).
+
 ### Setup (once)
 1. **Get an Agronomy Sack and a Personal Farming Compactor** (see the shopping list in section 3). Crops then
    go to the sack and get compacted there. **Without a sack, crops land in the inventory and it fills in about

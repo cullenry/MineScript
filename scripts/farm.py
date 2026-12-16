@@ -81,7 +81,8 @@ STUCK_MOVE = 0.12              # blocks: "no movement"
 STEP_TIMEOUT = 1.5             # extra seconds allowed for a "step N" move
 DROP_FALL = 0.9                # blocks fallen = dropped into the next lane (drop mode)
 END_RADIUS = 1.2               # this close (x/z) to the saved end point = farm done: rewarp
-LOST_MIN = 8.0                 # no rewarp for this many minutes = lost in the farm: rewarp anyway
+LOST_MIN = 2.0                 # no lane finished (and no rewarp) for this many minutes = lost: rewarp anyway.
+                               # (Per lane, not per lap: a lap of a full /desk plot takes ~25 min.)
 LOST_LIMIT = 3                 # ...this many times in a row = stop with an alarm
 WARP_CMD = "/warp garden"
 WARP_TIMEOUT = 8.0
@@ -398,7 +399,10 @@ class Farmer:
         self.crop_blocks = CROP_BLOCKS.get(cfg.get("crop"), ())
         self.span = tuple(cfg["span"]) if self.rows and cfg.get("span") else None   # (first, last) crop centre on a lane
         self.lane_axis = 2 if cfg.get("along", "z") == "z" else 0
-        self.radius = xz_dist(self.start, self.end) + LEAVE_MARGIN
+        reach = xz_dist(self.start, self.end)
+        if self.span:                                      # rows: the lanes reach the span's far end too
+            reach = math.hypot(reach, self.span[1] - self.span[0])
+        self.radius = reach + LEAVE_MARGIN
         self.chat = trader if trader is not None else _Chat()
         self.probe = probe
         if self.probe is None and PEST_KILL:
@@ -436,6 +440,7 @@ class Farmer:
         self.rewarps = 0
         self.lost_in_row = 0
         self.last_rewarp = time.time()
+        self.last_lane_t = 0.0
         self.left_end = False
         self.booked = {}                   # item id -> units handed to the trader
         self.booked_value = 0.0
@@ -711,10 +716,10 @@ class Farmer:
                     lane_t, lane_y, falling = time.time(), m.player().position[1], False
                     self.hist.clear()
                     continue
-                if now - self.last_rewarp > LOST_MIN * 60:
+                if now - max(self.last_rewarp, self.last_lane_t) > LOST_MIN * 60:
                     self.lost_in_row += 1
                     if self.lost_in_row >= LOST_LIMIT:
-                        raise Interrupt(f"no lap of the farm finished in {LOST_MIN * LOST_LIMIT:.0f} min")
+                        raise Interrupt(f"no lane of the farm finished in {LOST_MIN:.0f} min, {LOST_LIMIT} times running")
                     self.rewarp("lost")
                     m.player_press_attack(True)
                     self.press_dir(self.dir, True)
@@ -783,6 +788,8 @@ class Farmer:
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
         self.lanes += 1
+        self.last_lane_t = time.time()
+        self.lost_in_row = 0
         if self.rows and self.span:
             self.back_into_lane()
         if forward and self.rows:

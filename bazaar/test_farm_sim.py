@@ -427,6 +427,119 @@ class RowsSimTest(unittest.TestCase):
         self.assertFalse(any(w.keys.values()))
 
 
+class CarrotPlotWorld(RowsWorld):
+    """The user's Plot 1 with the default Carrot preset, from \\farm probe map (2026-12-16 22:41): crops x -45..44,
+    z -143..-50 on farmland at y 70 (feet 70.9375, crops y 71). Every 9th column (x -41, -32 ... 40) is water at y 70
+    under a beam at y 71 (top slab / stairs / planks), so the strips are 4, 8 x9, 4 wide. Posts (a bottom slab at
+    y 72 on the beam) on 2 of every 3 rows, never on the end rows: a jump clears the beam (+1.06) but not a post
+    (+1.56). The wall rows z -144 / -49 have one-block grass gaps you can walk into. Facing east (yaw -90)."""
+    DIVS = [-41 + 9 * k for k in range(10)]
+    COLS = sorted(set(range(-45, 45)) - set(DIVS))
+    Z0, Z1 = -143, -50
+    FEET = 70.9375
+    GAPS = (-43, -42, 10, 30)                 # columns where the wall row is grass, not cobble
+
+    def __init__(self):
+        super().__init__()
+        self.start = (-44.5, self.FEET, -142.5)
+        self.pos = list(self.start)
+        self.end = (44.5, self.FEET, -142.5)
+        self.ground_y = self.FEET
+        self.post_hits = 0
+        self.crossings = []                   # z where each beam was crossed
+        self.cols_done = set()
+
+    def post(self, x, z):
+        return x in self.DIVS and self.Z0 < z < self.Z1 and z % 3 != 0
+
+    def rows_step(self, d):
+        if self.keys["jump"] and self.air <= 0:
+            self.air = 0.6
+        if self.air > 0:
+            self.air -= d
+        dz = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
+        if dz:
+            self.vz = dz * self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
+        elif self.vz:
+            self.vz = self.vz * max(0.0, 1 - d / 0.3 * self.SPEED / self.SPEED)
+            if abs(self.vz) < 0.2:
+                self.vz = 0.0
+        gap = math.floor(self.pos[0]) in self.GAPS
+        lo, hi = (self.Z0 - 1 if gap else self.Z0) + 0.3, (self.Z1 + 1 if gap else self.Z1) + 0.7
+        self.pos[2] = min(hi, max(lo, self.pos[2] + self.vz * d))
+        k = (1 if self.keys["forward"] else 0) - (1 if self.keys["backward"] else 0)
+        if k:
+            yaw = math.radians(self.rot[0])
+            v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0) * k
+            mx, mz = -math.sin(yaw) * v * d, math.cos(yaw) * v * d
+            self.pos[2] = min(hi, max(lo, self.pos[2] + mz))
+            nx = self.pos[0] + mx
+            side = 0.3 if mx > 0 else -0.3
+            into = math.floor(nx + side)
+            if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
+                z = math.floor(self.pos[2])
+                if self.post(into, z):
+                    self.post_hits += 1           # a post is too high to jump
+                elif self.air <= 0:
+                    self.beam_hits += 1
+                else:
+                    self.crossings.append(z)
+                    self.pos[0] = nx
+            else:
+                self.pos[0] = min(46.7, max(-46.7, nx))
+        if self.air <= 0 and math.floor(self.pos[0]) in self.DIVS:
+            self.on_beam_col += d
+        if self.keys["attack"] and self.Z0 + 1 <= self.pos[2] <= self.Z1 - 1:
+            self.cols_done.add(math.floor(self.pos[0]))
+
+    def getblock(self, x, y, z):
+        if y == 72:
+            return "minecraft:spruce_slab[type=bottom]" if self.post(x, z) else "minecraft:air"
+        if y == 70:
+            return "minecraft:water" if x in self.DIVS else "minecraft:farmland[moisture=7]"
+        if y != 71:
+            return "minecraft:dirt" if y < 70 else "minecraft:air"
+        if z in (self.Z0 - 1, self.Z1 + 1):
+            return "minecraft:air" if x in self.GAPS else "minecraft:cobblestone"
+        if not (self.Z0 <= z <= self.Z1) or not (-45 <= x <= 44):
+            return "minecraft:air"
+        return "minecraft:spruce_slab[type=top]" if x in self.DIVS else "minecraft:carrots[age=7]"
+
+
+class CarrotPlotTest(unittest.TestCase):
+    """\\farm auto on the real Carrot preset layout: plans it, then farms a whole lap and starts the next."""
+    def tearDown(self):
+        restore()
+
+    def test_auto_plan_and_a_full_lap(self):
+        w = CarrotPlotWorld()
+        install(w)
+        M.getblock = w.getblock
+        M.player_press_backward = lambda on: w.keys.__setitem__("backward", on)
+        w.keys["backward"] = False
+        cells = {(x, z) for x in w.COLS for z in range(w.Z0, w.Z1 + 1)}
+        plan = farm.plan_field(cells, (-44.0, -142.0))
+        self.assertEqual(plan["lanes"], 80)
+        self.assertEqual(plan["start"], (-44.5, -142.5))
+        self.assertEqual(plan["end"], (44.5, -142.5), "an even number of columns: the lap ends at the start's end")
+        self.assertEqual(plan["along"], "z")
+        cfg = {"crop": "carrot", "start": [plan["start"][0], w.FEET, plan["start"][1]],
+               "end": [plan["end"][0], w.FEET, plan["end"][1]], "yaw": plan["yaw"], "pitch": farm.AUTO_PITCH,
+               "slot": 0, "dir": plan["dir"], "step": "rows", "span": plan["span"], "along": plan["along"]}
+        f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
+        why = f.segment(40.0)
+        self.assertEqual(why, "time")
+        self.assertTrue(set(w.COLS) <= w.cols_done, f"missed columns: {sorted(set(w.COLS) - w.cols_done)}")
+        self.assertEqual(w.post_hits, 0, "never tried to jump a post")
+        self.assertEqual(w.beam_hits, 0, "jumped every beam")
+        self.assertTrue(w.crossings and all(z in (w.Z0, w.Z1) for z in w.crossings),
+                        f"beams crossed only on the end rows: {sorted(set(w.crossings))}")
+        self.assertLess(w.on_beam_col, 0.5)
+        self.assertGreaterEqual(f.rewarps, 2, "a full lap, then back to the start")
+        self.assertEqual(f.lost_in_row, 0)
+        self.assertFalse(any(w.keys.values()))
+
+
 class GoToStartTest(unittest.TestCase):
     """\\farm auto: from anywhere near the farm it flies over, lands and walks onto the start (no warp)."""
     def tearDown(self):

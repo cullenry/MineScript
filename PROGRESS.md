@@ -27,6 +27,26 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 00:40: \farm fits the Carrot preset (simulated lap)
+- The third probe (22:41, crop layer found at y 71) plus the user's screenshots: Carrot preset on Plot 1 = crops
+  x -45..44, z -143..-50, farmland at y 70; water at y 70 under a beam at y 71 (top slab / stairs / planks) every 9th
+  column (x -41..40), so the strips are 4, 8 x9, 4 wide = 80 columns. Posts (a bottom slab at y 72) on 2 rows in 3,
+  never on the end rows. A 2-wide grass path then cobblestone on the east and west; the wall rows z -144 / -49 are
+  cobblestone and stairs, with one-block grass gaps (the user: "the wall is indented an extra piece in some rows").
+- Every strip is an even width, so each beam is crossed on the wall-end row z -143, where there are no posts.
+  Lanes end by the span (the last crop), so the grass gaps don't matter. The beams cover the water, so you can't
+  fall in.
+- Bug fixed: LOST_MIN was 8 min since the last rewarp, but a lap of a full plot takes ~25 min, so it would rewarp
+  "lost" every 8 min and never get past the first third. Now: no lane finished (and no rewarp) for 2 min.
+  next_lane resets lost_in_row.
+- The farm radius in rows mode now includes the lanes' length (the hypotenuse of the start-end distance and the span).
+- New sim: test_farm_sim CarrotPlotTest / CarrotPlotWorld, the real layout (posts block even a jump, a beam needs
+  a jump, gap columns let you walk a block further). plan_field gives 80 lanes, start = end row (-44.5/44.5, -142.5);
+  40 sim min: all 80 columns, 15 crossings all at z -143, 0 post/beam hits, a lap + rewarp, then the second lap.
+  farm 31 + rows 6 + visitors OK. Deployed. Not yet run in game.
+- Next: the user runs `\farm auto carrot solo` on the plot. Watch the first beam crossing and the fly back after
+  the lap; then `\farm auto carrot run 40m` (with bzauto).
+
 ## 2026-12-17 00:10: \farm probe map finds the crop layer itself
 - Two probes of the Carrot preset came out 1-2 blocks too high: the map assumed your feet were on the farmland, but
   you were standing on a beam or slab. They still showed the same divider columns as the Potato preset (x -41, -32 ...
