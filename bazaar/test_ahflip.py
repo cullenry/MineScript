@@ -292,6 +292,14 @@ class StuckAndSoldTest(SellTest):
         self.assertEqual(len(self.fake.listed), 1)
         self.assertEqual(self.it["status"], "listed")
 
+    def test_never_lists_your_own_item_of_the_same_kind(self):
+        self.it["item_uuid"] = ""                               # a ledger entry with no uuid...
+        self.fake.inv = {5: ("PET", "your-own-uuid", "[Lvl 100] Megalodon")}   # ...and your own one, with a uuid
+        self.assertIsNone(self.fl.find_held(self.it))
+        with self.assertRaises(RuntimeError):
+            self.fl.list_item(self.it, 1.8e6)
+        self.assertEqual(self.fake.listed, [])
+
     def test_not_held_anywhere(self):
         self.fake.inv.clear()
         with self.assertRaises(RuntimeError):

@@ -179,8 +179,10 @@ class Flipper(ahshop.Shop):
         for sl in self.gui.inventory():
             if it.get("item_uuid") and sl.uuid == it["item_uuid"]:
                 return sl
+        # without a uuid (only stackable things have none) match by id, but never an item that has its own uuid: that's
+        # one of yours (your Terminator always has one), never something the flipper bought
         for sl in self.gui.inventory():
-            if not it.get("item_uuid") and sl.sb_id == it["item_id"]:
+            if not it.get("item_uuid") and not sl.uuid and sl.sb_id == it["item_id"]:
                 return sl
         return None
 

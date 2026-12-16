@@ -27,6 +27,12 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 11:00: never sell the user's own items
+- Checked: ahflip only lists ledger items (ones it bought), matched by the item's uuid; bzauto only sells ledger
+  lots and SELL_ONLY_TRACKED skips an item when the inventory holds more of it than the trader bought.
+- Closed a gap: find_held's no-uuid fallback (match by SkyBlock id) now skips any inventory item that has its own
+  uuid, so a uuid-less ledger entry can never pick up e.g. the user's Terminator. Test added.
+
 ## 2026-12-16 10:55: random anti-AFK, AFK mode leaves the server
 - Logs after the pricing restart: Piglin Sword collected (the missed-collect fix) and listed at 6.90m; new snipes
   Necromancer Lord Chestplate 8.0m -> listed 9.80m and an Armadillo pet -> 3.50m. Bazaar realised 52.89m.
