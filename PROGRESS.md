@@ -27,6 +27,35 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 19:30: skyblock.bz research + first anvil-flip scan (no trading code yet)
+
+**skyblock.bz ("Bazaar Meta", run by Coflnet):** a free site with tables for Flips, Crafts, NPC Flips, Reverse NPC,
+Manipulation and Crash. The tables are rendered by JavaScript, so the formulas below were fitted from the home page cards:
+- hourly volume = 7-day volume / 168
+- flip coins/h = margin x min(instabuys/h, instasells/h), with no capital cap
+- craft coins/h = (sell offer x (1 - tax) - craft cost) x min(instabuys/h, max production/h)
+- NPC flips use a ~500M/day NPC-sell limit
+- tax is 2.25%, which is Aura's rate. The mayor is currently **Cole**, and our claims show exactly 1.25% (6,608,514 / 6,692,166),
+  so our tax is right.
+
+Our planner already does more than the free site: it ranks by turnover under the capital cap, handles crafts, uses the NPC
+floor and detects manipulation. **Possibly worth adding later:**
+- Reverse NPC: buy from an NPC shop, sell on the Bazaar. This needs walking to NPCs.
+- NPC-sell exits that respect the daily limit.
+- Handling Aura's tax if Aura is ever elected (data.mayor_from_election only knows Derpy).
+
+**Anvil flips (user wants these next, via `/av` with the Booster Cookie):** `bazaar/anvil_scan.py` lists 2x level N -> N+1 book
+combines from live prices. 250 show a "profit", but the top ones are combines the anvil can't make (Sharpness/Looting/Power
+6->7, Life Steal 4->5 and so on, at ROI of 1,000% or more). Those prices only exist because those levels come from drops.
+Plausible combines have an ROI of about 10-400%: Ultimate Reiterate 4->5, Rejuvenate 2->3 (~17/h), Ultimate Wisdom 2->3,
+Mana Vampire 5->6, Strong Mana 3->4, Ultimate Chimera 1->2.
+**Still needed:**
+1. Record the /av menu: slot layout, combine button and XP cost lore. The user does one combine by hand during `\bzauto record`.
+2. The max combinable level for each enchant. Learn it from the anvil preview (no result = blacklist), plus an ROI sanity cap.
+3. An XP model: read the player's level through the bzgui Pyjinn helper (`player.experienceLevel`), and price levels via
+   Bazaar Experience Bottles (Grand/Titanic), which can be bought and thrown.
+4. Multi-step chains (4x N -> N+2) using the craft-chain machinery.
+
 ## 2026-12-16 19:10: bzauto survives server moves (rejoins SkyBlock)
 
 **Why it went AFK (17:24):** Hypixel sent the player from SkyBlock to the main lobby mid-claim (`Client disconnected with
