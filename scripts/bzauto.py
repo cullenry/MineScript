@@ -104,6 +104,8 @@ COOLDOWN_S = 60             # "Placing orders is on cooldown!": no new orders fo
 FLIP_ORDERS = True          # a fully filled flip buy -> right-click -> "Flip Order" -> sign with the price: the items
                             # go straight into a sell offer, never into the inventory (recorded 2026-12-15 15:07)
 ANTI_AFK = True
+MISSING_WRITE_OFF_H = 0.75  # ledger stock missing this long (after a stash pickup) is dropped from the ledger
+STASH_MIN_FREE = 6          # free inventory slots needed before /pickupstash (stash items the trader bought)
 AFK_NAP = (6, 40)           # seconds between anti-AFK moves (a random amount each time)
 LEAVE_ON_ALARM = False      # `\bzauto run <cap> afk`: when the watchdog stops the trader, also leave the server
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
@@ -363,6 +365,10 @@ class Trader:
         self.cooldown_until = 0.0          # Hypixel's order-placing cooldown
         self.pending_flip = None           # (pid, qty, cost) between typing a flip price and "Order Flipped!"
         self.no_trade = set()              # item ids never flipped or crafted (\\farm puts its crops here)
+        self.cancel_result = None          # "ok" / "error" from the Bazaar's chat after Cancel Order
+        self.stash_at = None               # when Hypixel last said items are stashed away
+        self.stash_tried = 0.0
+        self.missing_since = {}            # pid -> when its ledger stock was first seen missing (this run)
         self.home_look = None              # anti-AFK looks wander around this (yaw, pitch), set on the first move
         self.snipe_check = None            # () -> True when an AH snipe is waiting (\\bzauto run ... ah <cap>)
 
@@ -420,6 +426,8 @@ class Trader:
         say("§7Carrying on.")
 
     def route_chat(self, text):
+        if "stashed away" in text.lower():
+            self.stash_at = time.time()          # Hypixel put items in your stash (no room when they came)
         if text.startswith("[Bazaar]"):
             self.on_chat(text)
         elif WATCHDOG and "[bzauto]" not in text:
@@ -546,6 +554,11 @@ class Trader:
             time.sleep(min(0.1, left))
 
     def on_chat(self, msg: str):
+        low = msg.lower()
+        if "error cancelling your order" in low:
+            self.cancel_result = "error"
+        elif "cancelled! refunded" in low:
+            self.cancel_result = "ok"
         if "placing orders is on cooldown" in msg.lower():
             self.cooldown_until = time.time() + COOLDOWN_S
         fm = re.search(r"Order Flipped! ([\d,]+)x (.+?) for ", msg)
@@ -630,6 +643,8 @@ class Trader:
     def leave(self):
         """Back to the Bazaar home screen via 'Go Back' buttons, waiting out Hypixel's loading moments.
         It closes the menu only when truly stuck, because reopening means turning to the NPC again."""
+        if self.gui.wait_for(lambda x: x is not None, 0.4) is None:
+            return None                       # no menu open (168 three-second "stuck on no screen" waits, 2026-12-16)
         for _ in range(10):
             s = self.gui.wait_for(lambda x: x is not None and (self.is_home(x) or self._back_btn(x) is not None), 3.0)
             if s is None:
@@ -1597,10 +1612,44 @@ class Trader:
                 self.leave()
                 return None
             return self.fail("no Cancel button in the order menu", s)
+        self.cancel_result = None
         self.click(btn)
         self.sleep(menu_wait(AFTER_CANCEL))
+        end = time.time() + 8                      # "Cancelling order..." then "Cancelled! Refunded ..." or an error
+        while self.cancel_result is None and time.time() < end:
+            self.sleep(0.25)
+        if self.cancel_result == "error":
+            # seen 2026-12-15 22:42: "There was an error cancelling your order! Please try again later!" was taken as
+            # cancelled, and the ledger lost track of 240 Whale Bait. The order is still up: leave it as it is.
+            log(f"cancel {o.side} {o.name}: the server said there was an error; the order stays")
+            self.leave()
+            return False
+        if self.cancel_result is None:
+            log(f"cancel {o.side} {o.name}: no chat confirmation (assuming it worked)")
         say(f"§eCancelled§7 {o.side} {o.name} @ {o.price:,.1f}", VERBOSE)
         return True
+
+    def write_off_missing(self, missing, inv, offered):
+        """Ledger stock that's been nowhere for MISSING_WRITE_OFF_H (not in the inventory, not on an offer, the stash
+        already picked up): sold or moved by hand (seen: 'Sold 1x Moondew' by the player). Drop it from the ledger,
+        or it blocks that much of the cap for ever."""
+        now = time.time()
+        for pid in list(self.missing_since):
+            if pid not in missing:
+                del self.missing_since[pid]
+        for pid in missing:
+            if inv.get(pid, 0) > 0 or pid in offered:
+                continue
+            since = self.missing_since.setdefault(pid, now)
+            if now - since >= MISSING_WRITE_OFF_H * 3600 and (self.stash_tried > since or not self.stash_at):
+                it = self.ledger.items[pid]
+                log(f"WRITE-OFF {pid}: {it.lot.qty:,} @ {it.lot.cost:,.1f} missing for "
+                    f"{(now - since) / 3600:.1f} h (sold or moved by hand?)")
+                say(f"§e{self.names.get(pid, pid)}: {it.lot.qty:,} the ledger held aren't anywhere; dropped from "
+                    f"the ledger (frees {it.lot.qty * it.lot.cost / 1e6:.2f}m of the cap)")
+                it.lot.qty = 0
+                self.ledger.save()
+                del self.missing_since[pid]
 
     def flippable(self, o):
         """A fully filled buy order of a plain flip (craft ingredients must be claimed to be crafted)."""
@@ -1632,9 +1681,14 @@ class Trader:
         qty = next((int(m_.group(1).replace(",", "")) for l in btn.lore
                     for m_ in [re.search(r"for ([\d,]+)x products", l)] if m_), o.amount)
         self.click(btn)
-        if not self.wait(lambda x: x is not None and x.kind == "sign"):
-            self.fail(f"flip {name}: the price sign didn't open", self.gui.screen())
-            return None
+        if not self.wait(lambda x: x is not None and x.kind == "sign", 4):
+            again = find(self.gui.screen(), "flip_order")     # 5 of 30 flips on 2026-12-16 got no sign: once more
+            if again is not None:
+                log(f"flip {name}: no price sign yet; clicking Flip Order again")
+                self.click(again)
+            if not self.wait(lambda x: x is not None and x.kind == "sign", 6):
+                self.fail(f"flip {name}: the price sign didn't open", self.gui.screen())
+                return None
         self.pending_flip = (pid, qty, o.price)
         self.sleep(menu_wait(CLICK_DELAY))
         self.gui.fill_sign(f"{max(target, floor):.1f}")
@@ -1893,7 +1947,18 @@ class Trader:
             it = self.ledger.items.get(pid)
             if o.side == "BUY" and d.action != "cancel" and not o.done and it and it.craft_to and it.craft_stop:
                 decisions[i] = (o, pid, self.T.Decision("cancel", f"the {self.names.get(it.craft_to)} craft was dropped"))
+        room = None
         for o, pid, d in decisions:
+            if d.action in ("cancel", "relist") and o.side == "SELL" and o.remaining and not self.in_storage(pid):
+                # cancelling a sell offer refunds the unsold items; what doesn't fit goes to the stash (685 White
+                # Gifts, 2026-12-16 09:57), where the trader can't see or sell them
+                if room is None:
+                    room = self.free_inventory_slots()
+                need = -(-o.remaining // max(1, self.stack(pid))) + 1
+                if need > room:
+                    d = self.T.Decision("keep", f"no room for the refund ({need} slots needed, {room} free)")
+                else:
+                    room -= need - 1
             log(f"DECIDE {o.side} {o.name} @{o.price}: {d.action} ({d.reason})")
             if d.action in ("cancel", "relist"):
                 if self.cancel(o):
@@ -1942,6 +2007,18 @@ class Trader:
         # lists everything together, instead of using another order slot (3 Absolute Ender Pearl offers, 2026-12-15)
         offered = {self.pid_of(o.name) for o in orders
                    if o.side == "SELL" and o.slot not in cancelled and not o.done and self.is_ours(o)}
+        missing = [pid for pid, it in self.ledger.items.items() if it.lot.qty > 0 and not it.craft_to
+                   and pid not in offered and not self.in_storage(pid) and inv.get(pid, 0) < it.lot.qty]
+        if missing and getattr(self, "stash_at", None) and not self.dry and time.time() - self.stash_tried > 300 \
+                and self.free_inventory_slots() >= STASH_MIN_FREE:
+            self.stash_tried = time.time()
+            log(f"ledger stock missing from the inventory ({', '.join(missing)}) and items are stashed: /pickupstash")
+            self.close()
+            m.execute("/pickupstash")
+            self.sleep(human(1.5, 3.0))
+            self.stash_at = None
+            inv = self.inventory_counts()
+        self.write_off_missing(missing, inv, offered)
         for pid, it in list(self.ledger.items.items()):
             if it.craft_to:
                 continue                       # an ingredient of a running craft: it gets crafted, not sold

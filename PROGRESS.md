@@ -27,6 +27,22 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 11:40: full log review
+- Ghost ledger stock (~4.5m of the cap blocked: White Gift 685, Whale Bait 240, Moondew 1, Power Dragon Shard 1, ...):
+  - Cancelling a 1,389 White Gift sell offer refunded more than the inventory could hold: 685 went to the stash
+    ("You have 744 materials stashed away"). Now a SELL cancel/relist is kept unless the inventory has room for
+    the refund, and when ledger stock is missing and Hypixel has said items are stashed, the trader runs
+    /pickupstash (>= 6 free slots, at most every 5 min).
+  - "There was an error cancelling your order! Please try again later!" (22:42 and 22:47 on 12-15) was booked as
+    cancelled (Whale Bait). cancel() now waits for "Cancelled! Refunded" or the error in chat; on the error the order
+    stays. Sim test.
+  - Moondew: the player instasold it ("Sold 1x Moondew", 21:46 12-15). Stock missing for 45 min (after a stash
+    pickup, or with no stash notice) is written off the ledger (WRITE-OFF in trader.log).
+- Flip Order: 5 of 30 got no price sign (fallback claimed + listed normally). Now clicks Flip Order once more.
+- leave() waited 3 s on "no screen" 168 times (~8 min today): returns at once when no menu is open.
+- ahshop.collect waits while the auction view's button says "Loading..." (the 'no Collect button' cases).
+- Holding under the floor (fine, by design): Enchanted Glass 6 @ 366.8k (market 356k, 14 h), Enchanted Sponge 127.
+
 ## 2026-12-16 11:15: AFK-mode crash, camera false alarms, AH claiming
 - Both AFK-mode stops (10:36, 11:04) were false alarms AND crashed the game (crash-reports 10.36.46 / 11.04.55: NPE
   GameRenderer.renderItemInHand, gameMode null). Pyjinn calls from Python run on the render thread mid-frame, so

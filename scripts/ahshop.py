@@ -262,6 +262,10 @@ class Shop:
             except RuntimeError as e:
                 say(f"§ecouldn't reopen the auction to collect it ({e}); collect it in /ah > View Bids")
                 return False
+            end = time.time() + 3                  # the button reads "Loading..." for a moment (seen 2026-12-16)
+            while time.time() < end and not s.find(*COLLECT_BUTTON) and s.find("Loading..."):
+                self.sleep(0.25)
+                s = self.gui.screen() or s
             col = s.find(*COLLECT_BUTTON)
             if col or attempt == tries - 1:
                 break

@@ -330,6 +330,10 @@ class FakeBazaar:
             if any("pick new price" in l for sl in s.slots if sl.name == "Flip Order" for l in sl.lore):
                 self.pending["sign"] = "flip"
                 self.screen_ = bzgui.Screen("sign", "x", "")
+        elif name == "Cancel Order" and getattr(self, "cancel_fails", False):
+            self.pending.pop("opt")
+            self.chat.append("[Bazaar] There was an error cancelling your order!")
+            self.screen_ = self.manage()
         elif name == "Cancel Order":
             o = self.pending.pop("opt")
             self.orders.remove(o)
@@ -996,6 +1000,19 @@ class SimTest(unittest.TestCase):
         flush(t, bz)
         self.assertEqual(len(bz.orders), 1)
         self.assertEqual(bz.orders[0]["price"], 101.1)
+
+    def test_a_failed_cancel_keeps_the_order(self):
+        # 2026-12-15 22:42: "There was an error cancelling your order!" was booked as cancelled (240 Whale Bait lost)
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        set_price(t, bz, "ENCHANTED_COAL", bid=101.0)
+        t.pick_flips = lambda cap, free: []
+        bz.cancel_fails = True
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual([(o["price"]) for o in bz.orders], [100.1], "the old order stays, no second one")
 
     def test_dry_run_places_nothing(self):
         bz = FakeBazaar(bid=100.0, ask=110.0)
