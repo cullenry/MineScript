@@ -1518,9 +1518,58 @@ def map_char(top, floor):
     return "P" if t.endswith(("_planks", "_log", "_wood")) else "#"
 
 
+def side_char(b):
+    """One cell of a side view: crops, farmland, water, beams and solid ground."""
+    t = (b or "?").replace("minecraft:", "").split("[")[0]
+    if t == "farmland":
+        return ","
+    if t in ("dirt", "grass_block", "coarse_dirt", "stone", "cobblestone", "podzol", "mycelium"):
+        return "_"
+    return map_char(b or "?", "air")
+
+
+def probe_crop_y(x0, y, z0, r):
+    """The height (y-5..y+3) with the most crop blocks on a sparse grid around you; None if there are none."""
+    crops = {c for v in CROP_BLOCKS.values() for c in v}
+    best, best_y = 0, None
+    for yy in range(y - 5, y + 4):
+        pos = [[x, yy, z] for z in range(z0 - r, z0 + r + 1, 3) for x in range(x0 - r, x0 + r + 1, 3)]
+        got = []
+        for i in range(0, len(pos), 4096):
+            got += m.getblocklist(pos[i:i + 4096])
+        n = sum(1 for b in got if block_id(b) in crops)
+        if n > best:
+            best, best_y = n, yy
+    return best_y
+
+
+def side_views(x0, z0, cy, r):
+    """Two side views through (x0, z0): along x (looking north) and along z (looking west), cy-3..cy+4."""
+    out = []
+    for label, cells in (("along x at z=%d (west left, east right); first column x=%d" % (z0, x0 - r),
+                          [(x, z0) for x in range(x0 - r, x0 + r + 1)]),
+                         ("along z at x=%d (north left, south right); first column z=%d" % (x0, z0 - r),
+                          [(x0, z) for z in range(z0 - r, z0 + r + 1)])):
+        ys = range(cy + 4, cy - 4, -1)
+        pos = [[a, yy, b] for yy in ys for a, b in cells]
+        got = []
+        for i in range(0, len(pos), 4096):
+            got += m.getblocklist(pos[i:i + 4096])
+        out.append(f"side view {label}")
+        for j, yy in enumerate(ys):
+            row = got[j * len(cells):(j + 1) * len(cells)]
+            mark = " <- crops" if yy == cy else ""
+            out.append(f"{yy:5d} " + "".join(side_char(b) for b in row) + mark)
+    return out
+
+
 def cmd_probe_map(r=96):
-    """A top-down character map of (2r+1)^2 blocks around you, at crop height, to farming/probe_map.txt."""
-    x0, y, z0 = (math.floor(v) for v in m.player().position)
+    """A top-down character map of (2r+1)^2 blocks around you, at crop height, to farming/probe_map.txt.
+    Crop height is found by itself (the height with the most crops), so it works wherever you stand. Side views
+    through where you stand (along x and along z) follow the map, from 3 blocks below the crops to 4 above."""
+    x0, feet, z0 = (math.floor(v) for v in m.player().position)
+    cy = probe_crop_y(x0, feet, z0, r)
+    y = (cy - 1) if cy is not None else feet                # y = the layer under the crops; the map is at y + 1
     xs, zs = range(x0 - r, x0 + r + 1), range(z0 - r, z0 + r + 1)
     pos = [[x, yy, z] for z in zs for x in xs for yy in (y + 1, y)]
     got = []
@@ -1541,13 +1590,18 @@ def cmd_probe_map(r=96):
         rows.append(f"{z:5d} " + "".join(row))
     yaw = m.player().yaw % 360
     with open(MAP_FILE, "w", encoding="utf-8") as fh:
-        fh.write(f"map at crop height y={y + 1} around {x0},{y},{z0} (yaw {yaw:.0f}); north (-z) is up, east (+x) right; "
-                 f"x from {x0 - r} to {x0 + r}\n")
+        found = "found by scan" if cy is not None else "NO CROPS FOUND within 5 below / 3 above your feet, so your feet"
+        fh.write(f"map at crop height y={y + 1} ({found}) around {x0},{feet},{z0} (yaw {yaw:.0f}); north (-z) is up, "
+                 f"east (+x) right; x from {x0 - r} to {x0 + r}\n")
         fh.write("legend: . potato  c other crop  , empty farmland  ~ open water  w water  _ bare ground  o hole  "
                  "P plank/log  s slab  S top slab  t stairs  F fence/wall  L leaves  - thin  B barrier  # other  @ you\n")
         fh.write("other blocks: " + ", ".join(f"{b} x{n}" for b, n in sorted(odd.items(), key=lambda kv: -kv[1])[:30]) + "\n")
         fh.write("\n".join(rows) + "\n")
-    m.echo(f"{TAG} §7mapped {len(xs)}x{len(zs)} blocks -> farming/probe_map.txt")
+        fh.write("\nside views: . potato  c other crop  , farmland  _ dirt/grass/stone  w water  o air  "
+                 "s/S slab  t stairs  P plank/log  F fence  # other\n")
+        fh.write("\n".join(side_views(x0, z0, y + 1, 48)) + "\n")
+    m.echo(f"{TAG} §7mapped {len(xs)}x{len(zs)} blocks at crop height y={y + 1}"
+           f"{'' if cy is not None else ' (no crops found: used your feet)'} -> farming/probe_map.txt")
 
 
 def cmd_status():

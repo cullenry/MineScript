@@ -27,6 +27,38 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 00:10: \farm probe map finds the crop layer itself
+- Two probes of the Carrot preset came out 1-2 blocks too high: the map assumed your feet were on the farmland, but
+  you were standing on a beam or slab. They still showed the same divider columns as the Potato preset (x -41, -32 ...
+  40, every 9th) plus posts one block above them on alternating rows. So the Carrot preset looks like the Potato
+  preset's 8-column strips, with posts that make jumping the beams harder.
+- `cmd_probe_map` now scans y-5..y+3 (a 3-block grid) for the layer with the most crops and maps that, wherever you stand
+  (if it finds no crops it falls back to your feet and says so). It also writes two side views through where you stand
+  (along x and along z, 3 below to 4 above the crops). Tested offline with a fake beamed farm; farm suites OK (30). Deployed.
+- Next: the user reruns `\farm probe map`; then make `\farm auto` fit the Carrot preset (a 1-plot loop or 3 plots in a row).
+
+## 2026-12-16 23:50: farming revisited: what the farm setup needs (research, no code changes)
+- Why the 15 Dec runs failed (farming/farm.log): no Agronomy Sack (the inventory filled in 15 s), and the Garden spawn
+  wasn't on the farm (/warp garden landed 165 blocks away). The /desk Potato preset also needs 80 short lanes with a
+  beam to jump every 9 columns (rows mode), which is fragile.
+- Sources: the Hypixel wiki has been shut since July 2026. FarmHelper was archived on 2026-02-25; its S-shape crop macro
+  strafes A/D with attack held and walks forward (or back) into the next lane at a wall, or drops down a level and
+  turns 180 degrees. Elite guide "A Beginner's Guide to Pest Farming" (eliteskyblock.com/guides/eAb9M5): before
+  Farming 20, build "a 3 plot wheat farm by combining 3 default carrot farm plots", with 3 plots in a row, best along
+  the bottom edge of /desk. Carrot meta farm: 5 plots, 1 layer, loops (no rewarp), yaw -135, pitch 1, speed 377 with
+  Depth Strider 3, keys A/W plus S/D on the cross lane. The guide has litematics of a 5-plot and a 1-plot loop
+  (/tptoplot), and you can see it with /visit AllDayErDay. A Sundial sets your Garden speed without Rancher's Boots.
+- Proposed to the user: a sack + compactor first; 3 plots in a row with the default Carrot preset, joined into long
+  lanes; \farm step mode; /setspawn at the start.
+- Profile check (the Hypixel dev key in hypixel_key.txt has expired: 403 "Invalid API key"; the Elite API works with
+  no key: api.eliteskyblock.com/account/<name>, /profile/<uuid>/<profileId>, .../inventories/<inventory id>,
+  /garden/<profileId>). Kiwi: Garden 4 (510 XP, 96% to 5), plots beginner_1-4 only (the cross round the barn, so no
+  3 in a row yet), Farming XP 182k. The Small Agronomy Sack is in the inventory but FULL (POTATO_ITEM 2,239 of
+  2,240), so the potatoes went to the inventory. The Personal Farming Compactor 4000 is in the ENDER CHEST, so nothing
+  was compacted. Tool: a Diamond Hoe (Harvesting V, Replenish I, Turbo-Potato I) in inventory slot 25, not the
+  hotbar. SkyMart Vacuum in slot 26. Mooshroom Cow L81 + Green Bandana; Sprout boots + chest; Peony necklace/belt/bracelet
+  worn; Peony Cloak in the inventory, not worn. Depth Strider III on the SA / Maxor's / Necron's boots.
+
 ## 2026-12-16 23:30: capital back to work: Bazaar loss-cutting floor, inventory-sized flips, AH relist rules
 
 Research (SkyTools, Fyba; web search was down): Fyba's flip coins/hour assume 100% of a market's instant trades
