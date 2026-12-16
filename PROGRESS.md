@@ -27,6 +27,24 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 02:00: \farm rows: track columns by position; fix the beam jump (it re-farmed the first strip)
+- In game (22:53): "struggles to go row by row", "skips rows", "just breaking the same 4xn, not jumping over".
+  Causes: (1) it strafed with up to 0.5 deg of random yaw, and carrots don't hold you in a column: 0.8 blocks of
+  drift a lane, into the next column; (2) next_row picked the next column from the block under you, so after a
+  drift it skipped one; (3) you're 0.6 wide, and back_into_lane allowed +-0.4 off the end row, so your body
+  overlapped the next row, where the beam has a post: the jump failed and it carried on in the same strip.
+  The sim missed all three (its strafe ignored yaw, and its post check used only your centre).
+- Now: plan_field returns `cols` (column coords in walking order) and \farm auto saves them (old farm.json: rerun
+  \farm auto). Farmer.col_i counts columns; row_step steps to the next column's centre by position, checks
+  floor(pos) == that column, retries (backs into the end row first), and raises an alarm after 3 failed tries.
+  Before a beam jump back_into_lane lines up within 0.12 of the end row's centre. keep_in_column taps W/S when
+  you're > COL_SLACK (0.12) off the column's centre. In rows mode the yaw is held exactly (no yaw DRIFT).
+  AUTO_PITCH 78 -> 81. The lap ends by column index (the END_RADIUS check fired at the start of column 79 of 80).
+  LOG_LANES: one farm.log line per lane (column, end position, worst drift) plus each beam crossing.
+- Sim: CarrotPlotWorld strafes along the real yaw and checks posts against the whole hitbox; the test runs with
+  yaw +0.4 deg. New logic: lap 1 = the 80 columns in order, worst drift < 0.3. Old logic in the same world: wobbled
+  -45/-46/-45/-44..., 803 post hits. Suites 40 OK (x4). Deployed.
+
 ## 2026-12-17 01:20: \farm movement made human (the user: "the flying thing did not work... too robotic and obvious")
 - First in-game run (22:46): `\farm auto carrot solo` from the middle of the plot flew to the south-west corner; the
   user stopped it after 9 s. Cause: aim_step glued the camera to a point 5 blocks above the start (35 % of the

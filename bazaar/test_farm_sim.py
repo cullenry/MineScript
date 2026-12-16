@@ -414,8 +414,8 @@ class RowsSimTest(unittest.TestCase):
         zs = []
         orig = f.back_into_lane
 
-        def spy():
-            orig()
+        def spy(**kw):
+            orig(**kw)
             zs.append((math.floor(w.pos[0]), w.pos[2]))
         f.back_into_lane = spy
         f.segment(2.5)
@@ -451,49 +451,62 @@ class CarrotPlotWorld(RowsWorld):
         self.post_hits = 0
         self.crossings = []                   # z where each beam was crossed
         self.cols_done = set()
+        self.max_off = 0.0                    # worst distance from a column's centre while strafing
+        self.lane_cols = []                   # the columns walked, in order (a repeat = re-farming)
 
     def post(self, x, z):
         return x in self.DIVS and self.Z0 < z < self.Z1 and z % 3 != 0
 
     def rows_step(self, d):
+        """Strafing follows the real yaw (a yaw off by 0.4 deg drifts you sideways, as in the game: carrots don't
+        hold you in a column). A beam needs a jump; a post blocks you if ANY part of your 0.6-wide body overlaps
+        a post row, even mid-jump."""
         if self.keys["jump"] and self.air <= 0:
             self.air = 0.6
         if self.air > 0:
             self.air -= d
-        dz = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
-        if dz:
-            self.vz = dz * self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
+        s = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
+        if s:
+            self.vz = s * self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
         elif self.vz:
-            self.vz = self.vz * max(0.0, 1 - d / 0.3 * self.SPEED / self.SPEED)
+            self.vz = self.vz * max(0.0, 1 - d / 0.3)
             if abs(self.vz) < 0.2:
                 self.vz = 0.0
+        yaw = math.radians(self.rot[0])
+        fx, fz = -math.sin(yaw), math.cos(yaw)
+        rx, rz = -math.cos(yaw), -math.sin(yaw)
+        k = (1 if self.keys["forward"] else 0) - (1 if self.keys["backward"] else 0)
+        v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0) * k
+        mx = rx * self.vz * d + fx * v * d
+        mz = rz * self.vz * d + fz * v * d
         gap = math.floor(self.pos[0]) in self.GAPS
         lo, hi = (self.Z0 - 1 if gap else self.Z0) + 0.3, (self.Z1 + 1 if gap else self.Z1) + 0.7
-        self.pos[2] = min(hi, max(lo, self.pos[2] + self.vz * d))
-        k = (1 if self.keys["forward"] else 0) - (1 if self.keys["backward"] else 0)
-        if k:
-            yaw = math.radians(self.rot[0])
-            v = self.SPEED * (0.3 if self.keys["sneak"] else 1.0) * k
-            mx, mz = -math.sin(yaw) * v * d, math.cos(yaw) * v * d
-            self.pos[2] = min(hi, max(lo, self.pos[2] + mz))
-            nx = self.pos[0] + mx
-            side = 0.3 if mx > 0 else -0.3
-            into = math.floor(nx + side)
-            if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
-                z = math.floor(self.pos[2])
-                if self.post(into, z):
-                    self.post_hits += 1           # a post is too high to jump
-                elif self.air <= 0:
-                    self.beam_hits += 1
-                else:
-                    self.crossings.append(z)
-                    self.pos[0] = nx
+        self.pos[2] = min(hi, max(lo, self.pos[2] + mz))
+        nx = self.pos[0] + mx
+        side = 0.3 if mx > 0 else -0.3
+        into = math.floor(nx + side)
+        if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
+            rows = {math.floor(self.pos[2] - 0.3), math.floor(self.pos[2] + 0.29)}
+            if any(self.post(into, z) for z in rows):
+                self.post_hits += 1               # a post is too high to jump
+            elif self.air <= 0:
+                self.beam_hits += 1
             else:
-                self.pos[0] = min(46.7, max(-46.7, nx))
+                self.crossings.append(math.floor(self.pos[2]))
+                self.pos[0] = nx
+        else:
+            self.pos[0] = min(46.7, max(-46.7, nx))
         if self.air <= 0 and math.floor(self.pos[0]) in self.DIVS:
             self.on_beam_col += d
-        if self.keys["attack"] and self.Z0 + 1 <= self.pos[2] <= self.Z1 - 1:
-            self.cols_done.add(math.floor(self.pos[0]))
+        if self.keys["attack"] and self.air <= 0 and self.Z0 + 1 <= self.pos[2] <= self.Z1 - 1:
+            col = math.floor(self.pos[0])
+            self.cols_done.add(col)
+            if abs(self.vz) > 1.0:
+                self.max_off = max(self.max_off, abs(self.pos[0] - (col + 0.5)))
+                if self.lane_cols and self.lane_cols[-1] != col:
+                    self.lane_cols.append(col)
+                elif not self.lane_cols:
+                    self.lane_cols.append(col)
 
     def getblock(self, x, y, z):
         if y == 72:
@@ -529,10 +542,16 @@ class CarrotPlotTest(unittest.TestCase):
         cfg = {"crop": "carrot", "start": [plan["start"][0], w.FEET, plan["start"][1]],
                "end": [plan["end"][0], w.FEET, plan["end"][1]], "yaw": plan["yaw"], "pitch": farm.AUTO_PITCH,
                "slot": 0, "dir": plan["dir"], "step": "rows", "span": plan["span"], "along": plan["along"]}
+        self.assertEqual(plan["cols"][:5], [-45, -44, -43, -42, -40])
+        cfg["cols"] = plan["cols"]
+        cfg["yaw"] = plan["yaw"] + 0.4             # the mouse is never perfect: 0.4 deg off drifts 0.65 blocks a lane
         f = farm.Farmer(FakeGui(), FakeEQ(), cfg, None, probe=FakeProbe(w))
         why = f.segment(40.0)
         self.assertEqual(why, "time")
         self.assertTrue(set(w.COLS) <= w.cols_done, f"missed columns: {sorted(set(w.COLS) - w.cols_done)}")
+        lap1 = w.lane_cols[:80]
+        self.assertEqual(lap1, plan["cols"], "each column once, in order, no strip farmed twice")
+        self.assertLess(w.max_off, 0.3, "kept in the column's middle (W/S nudges)")
         self.assertEqual(w.post_hits, 0, "never tried to jump a post")
         self.assertEqual(w.beam_hits, 0, "jumped every beam")
         self.assertTrue(w.crossings and all(z in (w.Z0, w.Z1) for z in w.crossings),

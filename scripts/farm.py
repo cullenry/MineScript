@@ -239,7 +239,11 @@ def next_row(getblock, pos, f, crops):
     return None
 
 
-AUTO_PITCH = 78.0              # \farm auto: look this far down (crosshair on the crop you stand in, not the next)
+AUTO_PITCH = 81.0              # \farm auto: look this far down (crosshair well inside the crop you stand in: at 78
+                               # a little drift put it on the next column's crop)
+COL_SLACK = 0.12               # rows: drifted this far off the column's centre -> tap W/S to re-centre
+COL_STEP_TOL = 0.15            # rows: a step to the next column ends this close to its centre
+LOG_LANES = True               # rows: one farm.log line per lane (column, where it ended, worst drift)
 AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
 
 
@@ -272,6 +276,7 @@ def plan_field(cells, near):
     d = "right" if strafe_axis(yaw, "right") == lane_vec else "left"
     xy = (lambda cc, rr: (cc + 0.5, rr + 0.5)) if along_z else (lambda cc, rr: (rr + 0.5, cc + 0.5))
     return {"start": xy(c0, r0), "end": xy(c1, r1), "yaw": yaw, "dir": d, "lanes": len(cols),
+            "cols": cols if step == 1 else cols[::-1],
             "along": "z" if along_z else "x", "length": hi - lo + 1, "span": (lo + 0.5, hi + 0.5)}
 
 
@@ -442,6 +447,11 @@ class Farmer:
         self.crop_blocks = CROP_BLOCKS.get(cfg.get("crop"), ())
         self.span = tuple(cfg["span"]) if self.rows and cfg.get("span") else None   # (first, last) crop centre on a lane
         self.lane_axis = 2 if cfg.get("along", "z") == "z" else 0
+        self.col_axis = 0 if self.lane_axis == 2 else 2       # rows: the axis you step along, column to column
+        self.cols = [int(c) for c in cfg.get("cols") or []] if self.rows else []   # column coords, walking order
+        self.col_i = 0                                          # which of them you're on
+        self.centring = None                                    # "forward"/"backward" while re-centring
+        self.lane_drift = 0.0
         reach = xz_dist(self.start, self.end)
         if self.span:                                      # rows: the lanes reach the span's far end too
             reach = math.hypot(reach, self.span[1] - self.span[0])
@@ -647,7 +657,8 @@ class Farmer:
             time.sleep(0.02)
 
     def farm_rotation(self):
-        return (self.base_rot[0] + random.uniform(-DRIFT[0], DRIFT[0]),
+        dy = 0.0 if self.rows else DRIFT[0]                # rows: you strafe 94 blocks; 0.5 deg off = 0.8 blocks off
+        return (self.base_rot[0] + random.uniform(-dy, dy),
                 max(-90.0, min(90.0, self.base_rot[1] + random.uniform(-DRIFT[1], DRIFT[1]))))
 
     def press_dir(self, d, on):
@@ -711,6 +722,9 @@ class Farmer:
         self.last_rewarp = time.time()
         self.left_end = False
         self.dir = self.first_dir
+        self.col_i = 0
+        self.centring = None
+        self.lane_drift = 0.0
         self.set_rotation(*self.farm_rotation())
         if self.slot is not None and selected_slot() != self.slot:
             m.player_inventory_select_slot(self.slot)
@@ -759,7 +773,8 @@ class Farmer:
                     self.hist.popleft()
                 if xz_dist(p, self.end) > END_RADIUS + 2 or abs(p[1] - self.end[1]) > 3:
                     self.left_end = True               # (a farm can start next to where it ends)
-                if self.left_end and xz_dist(p, self.end) < END_RADIUS and abs(p[1] - self.end[1]) < 1.5:
+                if not self.cols and self.left_end and xz_dist(p, self.end) < END_RADIUS \
+                        and abs(p[1] - self.end[1]) < 1.5:
                     self.lost_in_row = 0
                     self.lanes += 1
                     self.rewarp("farm done")
@@ -795,6 +810,18 @@ class Farmer:
                         stuck = left <= ROW_STOP_EARLY + speed * ROW_STOP_REACT
                     else:
                         stuck = row_ended(m.getblock, p, strafe_axis(self.base_rot[0], self.dir), self.crop_blocks)
+                if self.cols and not stuck:
+                    self.keep_in_column(p)
+                if stuck and not falling and self.cols and self.col_i >= len(self.cols) - 1:
+                    self.end_lane_log()
+                    self.lost_in_row = 0
+                    self.lanes += 1
+                    self.rewarp("farm done")
+                    m.player_press_attack(True)
+                    self.press_dir(self.dir, True)
+                    lane_t, lane_y, falling = time.time(), m.player().position[1], False
+                    self.hist.clear()
+                    continue
                 if stuck and not falling:
                     self.next_lane(forward=self.step > 0)
                     lane_t, lane_y = time.time(), m.player().position[1]
@@ -815,35 +842,73 @@ class Farmer:
         target = self.span[1] if sign > 0 else self.span[0]
         return (target - p[self.lane_axis]) * sign
 
-    def back_into_lane(self):
+    def col_centre(self, i=None):
+        return self.cols[self.col_i if i is None else i] + 0.5
+
+    def keep_in_column(self, p):
+        """Rows: tap W/S while strafing when you drift off the column's centre (nothing physical keeps you in a
+        crop column), like a player nudging back. Uses the x/z position, not the blocks."""
+        f = facing_axis(self.base_rot[0])
+        fs = f[0] if self.col_axis == 0 else f[1]
+        off = (p[self.col_axis] - self.col_centre()) * fs       # > 0: drifted toward the next column
+        self.lane_drift = max(self.lane_drift, abs(off))
+        want = self.centring
+        if self.centring is None and abs(off) > COL_SLACK:
+            want = "backward" if off > 0 else "forward"
+        elif self.centring is not None and (abs(off) < COL_SLACK / 3 or (off > 0) != (self.centring == "backward")):
+            want = None
+        if want != self.centring:
+            if self.centring:
+                getattr(m, f"player_press_{self.centring}")(False)
+            if want:
+                getattr(m, f"player_press_{want}")(True)
+            self.centring = want
+
+    def end_lane_log(self):
+        if LOG_LANES and self.cols:
+            p = m.player().position
+            log(f"lane {self.col_i + 1}/{len(self.cols)} (column {self.cols[self.col_i]}) ended at "
+                f"{p[0]:.2f} {p[2]:.2f}, worst drift {self.lane_drift:.2f}")
+        self.lane_drift = 0.0
+
+    def back_into_lane(self, tol=0.4):
         """At a lane's end, get onto the last crop: strafe on if it stopped short (sneaking, so it can't slide off
-        the rows), back if it slid past."""
+        the rows), back if it slid past. Before a beam jump tol is tight: you're 0.6 wide, and if you overlap the
+        next row, the post on the beam there blocks the jump (the end rows have no posts)."""
         time.sleep(0.15)                                    # let the slide finish
-        left = self.lane_left(m.player().position)
-        if -0.4 <= left <= 0.4:
-            return
-        d = self.dir if left > 0 else ("left" if self.dir == "right" else "right")
-        m.player_press_sneak(True)
-        self.press_dir(d, True)
-        end = time.time() + 2.5
-        try:
-            while time.time() < end:
-                left = self.lane_left(m.player().position)
-                if (left <= 0.15) if d == self.dir else (left >= -0.15):
-                    break
-                time.sleep(0.02)
-        finally:
-            self.press_dir(d, False)
-            m.player_press_sneak(False)
-        time.sleep(0.1)
+        for _ in range(3):
+            left = self.lane_left(m.player().position)
+            if -tol <= left <= tol:
+                return
+            d = self.dir if left > 0 else ("left" if self.dir == "right" else "right")
+            stop = min(0.15, tol * 0.5)
+            m.player_press_sneak(True)
+            self.press_dir(d, True)
+            end = time.time() + 2.5
+            try:
+                while time.time() < end:
+                    left = self.lane_left(m.player().position)
+                    if (left <= stop) if d == self.dir else (left >= -stop):
+                        break
+                    time.sleep(0.02)
+            finally:
+                self.press_dir(d, False)
+                m.player_press_sneak(False)
+            time.sleep(0.12)
 
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
+        if self.centring:
+            getattr(m, f"player_press_{self.centring}")(False)
+            self.centring = None
+        self.end_lane_log()
         self.lanes += 1
         self.last_lane_t = time.time()
         self.lost_in_row = 0
         if self.rows and self.span:
-            self.back_into_lane()
+            jump_next = bool(self.cols) and self.col_i + 1 < len(self.cols) and \
+                abs(self.cols[self.col_i + 1] - self.cols[self.col_i]) > 1
+            self.back_into_lane(tol=0.12 if jump_next else 0.4)
         if forward and self.rows:
             self.row_step()
         elif forward:
@@ -862,10 +927,36 @@ class Farmer:
         self.press_dir(self.dir, True)
 
     def row_step(self):
-        """Rows mode: walk forward into the next crop column, jumping a beam on the way, and stop on its centre."""
+        """Rows mode: walk forward into the next crop column, jumping a beam on the way, and stop on its centre.
+        With the column list (\\farm auto) it checks by position that you really are in the next column, and
+        retries a failed beam jump (twice) before stopping with an alarm: never re-farm the same strip."""
         f = facing_axis(self.base_rot[0])
         along = lambda q: q[0] * f[0] + q[2] * f[1]
         p = tuple(m.player().position)
+        if self.cols and self.col_i + 1 < len(self.cols):    # we know the columns: go to the next one by position
+            a, b = self.cols[self.col_i], self.cols[self.col_i + 1]
+            jump = abs(b - a) > 1
+            target = along(((b + 0.5, 0, 0) if self.col_axis == 0 else (0, 0, b + 0.5)))
+            back_to = along(((a + 0.5, 0, 0) if self.col_axis == 0 else (0, 0, a + 0.5)))
+            for attempt in range(3 if jump else 2):
+                self.step_once(target, jump, along)
+                now_col = math.floor(m.player().position[self.col_axis])
+                if now_col == b:
+                    self.col_i += 1
+                    if LOG_LANES and (jump or attempt):
+                        log(f"rows: into column {b}{' over the beam' if jump else ''}"
+                            f"{f' (try {attempt + 1})' if attempt else ''}")
+                    return
+                q = m.player().position
+                log(f"rows: step into column {b} didn't make it: at {q[0]:.2f} {q[1]:.2f} {q[2]:.2f} "
+                    f"(column {now_col}); retrying")
+                if now_col != a:                            # somewhere odd: get back to where we came from
+                    self.step_once(back_to, False, along)
+                self.back_into_lane(tol=0.12)
+                self.sleep(human(0.2, 0.5))
+            q = m.player().position
+            raise Interrupt(f"couldn't get {'over the beam ' if jump else ''}into column {b} "
+                            f"(stuck at {q[0]:.1f} {q[2]:.1f})")
         got = next_row(m.getblock, p, f, self.crop_blocks)
         if got is None:
             log(f"rows: no crop column within {ROW_STEP_MAX} blocks ahead of {p[0]:.1f} {p[2]:.1f}; stepping 1")
@@ -873,37 +964,46 @@ class Farmer:
         else:
             (tx, tz), jump = got
             target = along((tx, 0, tz))
+        self.step_once(target, jump, along)
+
+    def step_once(self, target, jump, along):
+        """One walk forward (or back) to `target` (a position along the facing axis), jumping if a beam is in
+        between, then small corrections onto it."""
+        p = tuple(m.player().position)
+        sign = 1 if target >= along(p) else -1
         if jump:
             m.player_press_attack(False)                   # don't dig at the beam on the way over
-        m.player_press_forward(True)
+        key = m.player_press_forward if sign > 0 else m.player_press_backward
+        key(True)
         if jump:
             m.player_press_jump(True)
         end = time.time() + STEP_TIMEOUT + abs(target - along(p)) / 3.0
         try:
             while time.time() < end:
-                a = along(m.player().position)
-                if jump and a > target - 1.0:              # over the beam: no more jumps
+                a = along(m.player().position) * sign
+                if jump and a > target * sign - 1.0:       # over the beam: no more jumps
                     m.player_press_jump(False)
-                if a >= target - ROW_STEP_SLACK:
+                if a >= target * sign - ROW_STEP_SLACK:
                     break
                 self.pump()
                 self.check()
                 time.sleep(0.02)
         finally:
-            m.player_press_forward(False)
+            key(False)
             m.player_press_jump(False)
         if jump:
             time.sleep(human(0.35, 0.5))                    # land
-        for _ in range(2):                                  # overshot (a jump carries you) or short: walk back to it
+        tol = COL_STEP_TOL if self.cols else ROW_STEP_SLACK
+        for _ in range(4 if self.cols else 2):              # overshot (a jump carries you) or short: walk back to it
             err = along(m.player().position) - target
-            if abs(err) <= ROW_STEP_SLACK:
+            if abs(err) <= tol:
                 break
-            key = m.player_press_backward if err > 0 else m.player_press_forward
-            key(True)
+            k2 = m.player_press_backward if err > 0 else m.player_press_forward
+            k2(True)
             t_end = time.time() + 1.0
-            while time.time() < t_end and abs(along(m.player().position) - target) > 0.15:
+            while time.time() < t_end and abs(along(m.player().position) - target) > 0.1:
                 time.sleep(0.02)
-            key(False)
+            k2(False)
             time.sleep(0.1)
         if jump:
             m.player_press_attack(True)
@@ -1541,7 +1641,7 @@ def cmd_auto(args):
     cfg.update({"crop": name, "start": (plan["start"][0], feet, plan["start"][1]),
                 "end": (plan["end"][0], feet, plan["end"][1]), "yaw": plan["yaw"], "pitch": AUTO_PITCH,
                 "slot": slot if slot is not None else selected_slot(), "dir": plan["dir"], "step": "rows",
-                "span": plan["span"], "along": plan["along"]})
+                "span": plan["span"], "along": plan["along"], "cols": plan["cols"]})
     save_config(cfg)
     log(f"auto: {name}, {len(cells)} crops, {plan['lanes']} lanes x {plan['length']} along {plan['along']}, "
         f"start {cfg['start']}, end {cfg['end']}, yaw {plan['yaw']}, first lane {plan['dir']}")
