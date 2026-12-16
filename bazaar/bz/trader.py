@@ -179,6 +179,8 @@ class ItemState:
     buy_started: float = 0.0
     listed: float = 0.0               # when we last set up a sell offer (0 = none of ours open)
     blocked_until: float = 0.0        # don't open new buys of this item before then
+    rebuy: int = 0                    # an outbid buy order was cancelled and this many are still to re-place. Saved,
+                                      # so an AH snipe between the cancel and the re-place can't lose it (2026-12-16)
     profit: float = 0.0               # realised (approx)
     craft_to: str = ""                # this item was bought to craft into craft_to (not to resell)...
     craft_q: int = 0                  # ...craft_q of it per craft...

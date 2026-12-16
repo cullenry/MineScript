@@ -1083,6 +1083,30 @@ class SimTest(unittest.TestCase):
         self.assertEqual(len(bz.orders), 1)
         self.assertEqual(bz.orders[0]["price"], 101.1)
 
+    def test_outbid_buy_cancelled_then_cut_short_by_a_snipe_is_replaced_next_cycle(self):
+        # 2026-12-16 19:48: the Rejuvenate II, Fuming Potato Book and Umber Key buys were cancelled to relist, an AH
+        # snipe took over before the re-place, and the re-buy list (a local variable) was gone: never re-placed
+        bz = FakeBazaar(bid=100.0, ask=120.0)
+        self.exec.side_effect = bz.execute
+        t = make_trader(bz, self.tmp)
+        t.place_buy("ENCHANTED_COAL", 100, 100.1)
+        set_price(t, bz, "ENCHANTED_COAL", bid=101.0)
+        t.pick_flips = lambda cap, free: []
+        t.snipe_check = lambda: not bz.orders              # a snipe is waiting once the order has been cancelled
+        with self.assertRaises(bzauto.SnipeNow):
+            t.cycle()
+        self.assertEqual(bz.orders, [])
+        self.assertEqual(t.ledger.get("ENCHANTED_COAL").rebuy, 100)
+        self.assertEqual(type(t.ledger)(t.ledger.path).get("ENCHANTED_COAL").rebuy, 100, "saved to disk")
+        t.snipe_check = None
+        t.cycle()
+        flush(t, bz)
+        self.assertEqual([(o["amount"], o["price"]) for o in bz.orders], [(100, 101.1)])
+        self.assertEqual(t.ledger.get("ENCHANTED_COAL").rebuy, 0)
+        t.cycle()                                          # and only once
+        flush(t, bz)
+        self.assertEqual(len(bz.orders), 1)
+
     def test_a_failed_cancel_keeps_the_order(self):
         # 2026-12-15 22:42: "There was an error cancelling your order!" was booked as cancelled (240 Whale Bait lost)
         bz = FakeBazaar(bid=100.0, ask=120.0)

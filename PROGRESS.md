@@ -27,6 +27,20 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-16 22:40: re-buys survive an AH snipe (fixes the half-done Rejuvenate V chain)
+
+At 19:47-19:48 the trader cancelled three outbid buys to relist them (Rejuvenate II for the Rejuvenate V anvil chain,
+Fuming Potato Book, Umber Key). An AH snipe took over (`SnipeNow` at a safe point) before step 3 re-placed them. The
+re-buy list was a local variable in `cycle()`, so it was gone and none were re-placed. For the chain, `buy_started` was
+cleared two cycles later. Then the group counted as "done" after 1 of 12 combines, leaving a stray Rejuvenate III and II.
+- `ItemState.rebuy` (bz/trader.py, saved in trader_state.json): set when a relist cancels a buy. Step 3 now re-places
+  every pending re-buy, from this cycle or an earlier one cut short. It's cleared only after the attempt, so a snipe
+  inside `place_buy` keeps it too. It's kept on Hypixel's order cooldown, and skipped if a buy order for the item is
+  already open (no doubles). Finish mode clears them.
+- A craft group with a pending re-buy no longer ends as "done", and the planner treats the item as busy.
+- Test: outbid -> cancelled -> snipe -> next cycle re-places exactly once (mutation-checked). 206/206 pass.
+- Restart `\bzauto` to load it.
+
 ## 2026-12-16 22:10: log check: "random quits" were Hypixel reboots; Bazaar no longer left open between cycles
 
 User: "stuck on the mining page for a while, sometimes randomly quits."

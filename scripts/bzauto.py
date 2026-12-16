@@ -2139,7 +2139,6 @@ class Trader:
                     best_sell[pid] = min(best_sell.get(pid, float("inf")), o.price)
 
         # 1) manage our open orders
-        rebuy = []
         cancelled = self.cancelled = set()
         n_orders = len(orders)
         decisions = []
@@ -2196,7 +2195,8 @@ class Trader:
                     cancelled.add(o.slot)
                     self.ledger.note_relist(pid)
                     if d.action == "relist" and o.side == "BUY" and o.remaining:
-                        rebuy.append((pid, o.remaining))
+                        self.ledger.get(pid).rebuy = o.remaining   # (re-placed in step 3, or next cycle if cut short)
+                        self.ledger.save()
                     if d.action == "cancel" and o.side == "BUY":
                         self.ledger.get(pid).buy_started = 0.0
                         self.ledger.get(pid).blocked_until = time.time() + 3600
@@ -2233,7 +2233,7 @@ class Trader:
                 idle = not (self.chain_sets(out, inv) >= 1 if dropped else self.chain_progress(out, inv))
             else:
                 idle = self.sets_held(members, inv) < 1
-            if not any(it.buy_started for it in members.values()) and (dropped or idle):
+            if not any(it.buy_started or it.rebuy for it in members.values()) and (dropped or idle):
                 log(f"craft group {out} over ({'dropped' if dropped else 'done'}); leftovers sell as normal")
                 self.end_group(out)
         # one sell offer per item: more stock (e.g. crafted each cycle) waits for the next relist, which cancels and
@@ -2283,11 +2283,20 @@ class Trader:
                 n_orders += 1
 
         if self.finish:
+            for it in self.ledger.items.values():
+                it.rebuy = 0                   # finishing: no more buying
             return
 
-        # 3) re-place outbid buys
-        for pid, qty in rebuy:
+        # 3) re-place outbid buys: this cycle's, and any an earlier cycle cancelled but didn't get to (an AH snipe
+        # took over in between: Rejuvenate II, Fuming Potato Book, Umber Key at 19:48 on 2026-12-16, never re-placed,
+        # and the Rejuvenate V chain ended after 1 of 12 combines)
+        still_open = {self.pid_of(o.name) for o in orders if o.side == "BUY" and o.slot not in cancelled}
+        for pid, qty in [(pid, it.rebuy) for pid, it in self.ledger.items.items() if it.rebuy > 0]:
             it = self.ledger.get(pid)
+            if pid in still_open:
+                it.rebuy = 0
+                log(f"re-buy {self.names.get(pid, pid)}: a buy order is already open; not placing another")
+                continue
             if it.craft_to:                    # a craft ingredient: step into the spread so the set isn't held idle
                 price, jumped = self.buy_target(pid, qty, chase=True)
                 if price and self.margin_for(pid, price) < self.ts.min_margin:
@@ -2296,10 +2305,17 @@ class Trader:
                 price, jumped = self.buy_price(pid, qty), False
             if price and self.cap and self.committed(orders, cancelled) + qty * price > self.cap:
                 qty = int((self.cap - self.committed(orders, cancelled)) / price)
+            # (it.rebuy is cleared only after the attempt: a snipe inside place_buy leaves it for the next cycle)
             if qty >= 1 and n_orders < self.slots_max and price and self.place_buy(pid, qty, price, jumped=jumped):
                 n_orders += 1
-            elif it.craft_to and not self.cooling():   # one ingredient short = no complete sets: drop the unit
-                self.drop_group(it.craft_to, f"couldn't re-place the {self.names.get(pid)} order")
+                it.rebuy = 0
+            elif self.cooling():
+                pass                           # Hypixel's order cooldown: try again next cycle
+            else:
+                it.rebuy = 0
+                if it.craft_to:                # one ingredient short = no complete sets: drop the unit
+                    self.drop_group(it.craft_to, f"couldn't re-place the {self.names.get(pid)} order")
+            self.ledger.save()
 
         # 3b) craft groups missing an ingredient order (placing was on cooldown): place it now
         for out in self.craft_groups():
@@ -2409,7 +2425,7 @@ class Trader:
     def pick_flips(self, capital, free_slots):
         e = self.engine
         busy = {pid for pid, it in self.ledger.items.items()
-                if it.buy_started or it.lot.qty or it.blocked_until > time.time()}
+                if it.buy_started or it.rebuy or it.lot.qty or it.blocked_until > time.time()}
         busy |= {it.craft_to for it in self.ledger.items.values() if it.craft_to}      # a running craft group
         busy |= self.chain_items()                                                    # ...and what its chain crafts
         settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
