@@ -27,6 +27,20 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 19:00: research: which money method to automate next (no code changed)
+- Baseline: trader ~4m/h (runs alongside anything), AH ~0.7m/h, farming at Farming 18 ~1m/h (estimate only).
+- Kiwi (Elite API): Combat 36, Cata 33, Zombie/Eman/Wolf slayer 7, Spider 6; Rev T5 unlocked (0 T5 kills yet);
+  HOTM 1, 0 gemstone powder; Fishing 10; Necron-type armour, Giant's Sword, Flower of Truth, Ragnarock.
+- Patch notes Nov 24-Dec 15: no farming change found (Oct-Nov 18 not checked). 0.28 (Dec 8): pure vanilla ore 5->4,
+  sponge nerf (NPC 50->20, 160x recipes), big fishing revamp; Hypixel wants players on gemstones/dwarven metals.
+- Drop tables (hypixelskyblock.minecraft.wiki, the community wiki since the official one closed in July 2026):
+  Rev T5 100k, 10M HP: Flesh 32-64, Viscera 10%, Foul Flesh 3 @10%, Scythe Blade 0.2%, Shredded Sinew 0.1%,
+  Severed Hand 0.075%, Warden Heart 0.02%. Voidgloom T4 50k, 210M HP: Null Sphere 32-64, Null Atom 5%,
+  Twilight Arrow Poison 64 @5%, Transmission Tuner 2.5%, Summoning Eye 1%, Etherwarp Merger 0.5%, Pocket Espresso 0.5%,
+  Judgement Core 0.075%, Ender Artifact Upgrade 0.05%.
+- Next: price those at live Bazaar/AH -> EV per boss x user's kill time -> coins/h; compare with an HOTM grind into
+  gemstone mining (the user is happy to do HOTM). Pick one and script it.
+
 ## 2026-12-17 18:00: `\bzauto max` (one command) + Bazaar -> AH crafts automated
 - The user wanted one simple command for the most profit from a 180m purse. `\bzauto max [afk]` reads purse + the
   trader's Bazaar stock + AH items. The Bazaar gets min(MAX_BAZAAR_CAP 45m, 40% of total), "fixed" (it saturates
