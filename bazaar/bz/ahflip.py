@@ -366,9 +366,10 @@ COFL_PER_SCAN = 30
 class Cofl:
     """Median sale price and daily volume of a key from sky.coflnet.com (cached 30 min, a few calls per scan)."""
 
-    def __init__(self, enabled=True):
+    def __init__(self, enabled=True, limit=COFL_PER_SCAN):
         self.enabled = enabled
         self.calls = 0
+        self.limit = limit                     # network calls allowed per scan (cache hits are free)
         try:
             with open(COFL_FILE, encoding="utf-8") as f:
                 self.cache = json.load(f)
@@ -392,7 +393,7 @@ class Cofl:
         hit = self.cache.get(key)
         if hit and time.time() - hit["t"] < COFL_TTL:
             return (hit["median"], hit["volume"]) if hit.get("median") else None
-        if not self.enabled or self.calls >= COFL_PER_SCAN:
+        if not self.enabled or self.calls >= self.limit:
             return None
         self.calls += 1
         try:

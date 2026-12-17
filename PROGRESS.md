@@ -27,6 +27,24 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 17:00: Bazaar -> AH craft prototype (read-only scan); "are we maxed?" review
+- Compared against Coflnet's flipping guides (sky.coflnet.com/guides/best-flipping-strategy and the related ones).
+  They claim 5-10%/day at 20m+. The trader makes ~50m/day on 40m in ~12.5 h of running. Planner grid: 40m/14 slots
+  54m/day, 100m/14 slots 56m, 100m/21 slots 68m. So Bazaar flipping saturates around 40-50m of capital on 14 slots.
+  Levers that are left: hours run, Bazaar Flipper (21 slots), and capital moved to the AH.
+- New `bazaar/bz/ahcraft.py` (`python -m bz.ahcraft`) finds recipes whose product sells only on the AH and whose
+  ingredients are all on the Bazaar (487). Value = our AH history (or Coflnet) median/p25, capped by the cheapest clean
+  BIN, after ahflip.net fees. Cost = buy orders + measured chase, with instant-buy cost too. Speed = sales/day x
+  SHARE 25%. Flags: CHECK (>300%: bad recipe data / unsellable), NO-LISTING, UNDERCUT. Locked recipes are listed with
+  what they need. ahflip.Cofl got a `limit` argument.
+- First scan (17:00): 74 usable. The top ones are slayer-gated gear: Tarantula Helmet/Leggings/Chestplate (Spider
+  4-5), Final Destination armour (Enderman 3-4), Sorrow armour, Thunder Leggings, Hotspot Hook, Magma Lord Boots.
+  Best 14 (the AH has 14 auction slots, shared with snipes): ~107m/day on ~145m of capital on paper (~90m/day with
+  ingredients bought instantly, which uses no Bazaar slots). Unverified: real share/price impact, Quick Craft
+  availability, NEU requirement data, crafted plain items vs enchanted ones in the history. Tests: test_ahcraft.py (4).
+- Next: if the user wants it, a small live test (a few cheap fast-selling items, instant-buy ingredients, measure
+  realised price and time to sell) before automating crafting + listing through scripts/ahflip.py.
+
 ## 2026-12-17 16:00: Bazaar spread economics: execution costs, queue-aware relists, adverse-selection keep rule
 - The user asked whether Optiver's bid-ask spread explainer was worth adding. Verdict: no, it's a beginner glossary.
   Then: "implement what's best, follow economic principles, adverse selection". Measured first, from trader.log
