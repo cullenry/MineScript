@@ -115,6 +115,7 @@ class FakeAH:
         self.collected = []
         self.auctions = []          # Manage Auctions: [sb, uuid, name, status] with status "active"/"sold"/"expired"
         self.claimed = []
+        self.cancelled = []
 
     def execute(self, cmd):
         if cmd == "/ah":
@@ -151,6 +152,9 @@ class FakeAH:
         if st == "confirm":
             return bzgui.Screen("container", "x", "Confirm BIN Auction", 4,
                                 [S(11, "Confirm BIN Auction", "", ["Selling: x", "Cost: 16,200 coins"]), S(15, "Cancel")], 54)
+        if isinstance(st, tuple) and st[0] == "own":     # our own running auction, opened from Manage Auctions
+            sb, u, n, _ = self.auctions[st[1]]
+            return bzgui.Screen("container", "x", "BIN Auction View", 5, [S(13, n, sb, [], u), S(33, "Cancel Auction")], 54)
         if isinstance(st, tuple):
             return bzgui.Screen("container", "x", "BIN Auction View", 5, [S(13, "x", "PET"), S(31, "Collect Auction")], 54)
         return None
@@ -164,6 +168,13 @@ class FakeAH:
             self.state = "manage"
         elif st == "manage" and idx == 24:
             self.state = "create"
+        elif st == "manage" and 11 <= idx < 11 + len(self.auctions):
+            self.state = ("own", idx - 11)
+        elif isinstance(st, tuple) and st[0] == "own" and idx == 33:     # Cancel Auction: the item comes back
+            sb, u, n, _ = self.auctions.pop(st[1])
+            self.inv[next(i for i in range(9, 36) if i not in self.inv)] = (sb, u, n)
+            self.cancelled.append(u)
+            self.state = None
         elif st == "manage" and idx == 20:              # Claim Your Listings Only
             for a in [a for a in self.auctions if a[3] != "active"]:
                 self.auctions.remove(a)
@@ -283,20 +294,63 @@ class SellTest(unittest.TestCase):
         self.it.update(target=2.0e6, expired=1)                    # didn't sell at 2.0m; the market says 1.8m
         self.assertEqual(self.fl.target_for(self.it), 1.8e6)
 
-    def test_an_old_listing_behind_a_cheaper_one_is_reported_once(self):
-        said = []
-        old = ahflip_script.say
-        ahflip_script.say = said.append
-        try:
-            self.it.update(status="listed", listed_price=2.0e6, listed_at=time.time() - 13 * 3600,
-                           listed_auction="A1", listed_hours=48)
-            self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.9e6))
-            self.fl.report_stale()
-            self.fl.report_stale()
-        finally:
-            ahflip_script.say = old
-        self.assertEqual(len(said), 1)
-        self.assertIn("Repriced when it comes back in ~35 h", said[0])
+    def _listed(self, hours, price=2.0e6):
+        self.fake.inv.clear()
+        self.fake.auctions = [["PET", "u-pet", "[Lvl 64] Megalodon", "active"]]
+        self.it.update(status="listed", listed_price=price, listed_at=time.time() - hours * 3600,
+                       bought_at=time.time() - hours * 3600, listed_auction="A1", listed_hours=48)
+
+    def test_a_stale_listing_is_cancelled_and_relisted_under_the_cheaper_one(self):
+        self._listed(7)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.7e6))
+        self.assertEqual(self.fl.reprice_stale(), 1)
+        self.assertEqual(self.fake.cancelled, ["u-pet"])
+        (placed, p, _), = self.fake.listed
+        self.assertEqual((placed[1], p), ("u-pet", round(1.7e6 * (1 - ahflip.UNDERCUT))))
+        self.assertEqual((self.it["status"], self.it["target"], self.it["repriced"]), ("listed", p, 1))
+        self.assertEqual(self.it["first_target"], 1.8e6)
+        self.assertIsNone(self.fl.stale_price(self.it), "fresh listing: not stale again yet")
+
+    def test_not_stale_yet_or_nothing_cheaper(self):
+        self._listed(5)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.7e6))
+        self.assertIsNone(self.fl.stale_price(self.it))         # under AH_STALE_HOURS
+        self._listed(7)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 2.1e6))
+        self.assertIsNone(self.fl.stale_price(self.it))         # ours is the cheapest
+        self.assertEqual(self.fl.reprice_stale(), 0)
+        self.assertEqual(self.fake.cancelled, [])
+
+    def test_never_repriced_under_the_floor(self):
+        self._listed(7)
+        self.it["cost"] = 1.9e6                                 # floor ~1.98m: within 2% of the 2.0m listing
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.2e6))
+        self.assertIsNone(self.fl.stale_price(self.it))
+        self._listed(7, price=2.5e6)                            # far enough above the floor: down to it, no lower
+        p = self.fl.stale_price(self.it)
+        self.assertEqual(p, round(ahflip.list_floor(1.9e6, 7, self.fl.duration_for(self.it), ahflip_script.FLOOR_ROI)))
+
+    def test_no_reprice_with_a_full_inventory(self):
+        self._listed(7)
+        self.fake.inv = {i: ("DIRT", f"d{i}", "Dirt") for i in range(36)}
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.7e6))
+        self.assertEqual(self.fl.reprice_stale(), 0)
+        self.assertEqual(self.fake.cancelled, [])
+
+    def test_a_listing_the_api_never_matched_is_settled_from_the_menu(self):
+        # seen 2026-12-17: a minion skin (no item uuid) and an upgrade never showed up as ours in the API; both
+        # sold, but stayed "listed" for a day and held 2 of the 14 auction slots
+        self.fake.inv.clear()
+        self.it.update(item_uuid="", status="listed", listed_auction="", listed_price=1.8e6,
+                       listed_at=time.time() - 3600)
+        self.fake.auctions = [["PET", "", "[Lvl 64] Megalodon", "active"]]
+        self.assertEqual(self.fl.claim_all(), 0)                # still up in Manage Auctions
+        self.assertEqual(self.it["status"], "listed")
+        self.fake.auctions = []                                 # sold (and claimed)
+        self.assertEqual(self.fl.claim_all(), 0, "menu not reopened within UNMATCHED_RECHECK_SECS")
+        self.it["menu_checked"] = 0
+        self.assertEqual(self.fl.claim_all(), 1)
+        self.assertEqual(self.it["status"], "sold")
 
     def test_claim_sold_and_expired(self):
         self.fake.inv.clear()                                   # everything is on the AH
@@ -504,6 +558,9 @@ class _FakeFlipper:
     def claim_all(self):
         self.calls.append("claim")
 
+    def reprice_stale(self):
+        self.calls.append("reprice")
+
     def sell_all(self):
         self.calls.append("sell")
 
@@ -540,7 +597,7 @@ class SniperTest(unittest.TestCase):
 
     def test_housekeeping(self):
         self.sn.step()
-        self.assertEqual(self.sn.fl.calls, ["sync", "claim", "sell"])
+        self.assertEqual(self.sn.fl.calls, ["sync", "claim", "reprice", "sell"])
         self.assertFalse(self.sn.due())
 
     def test_an_error_turns_sniping_off_not_the_trader(self):

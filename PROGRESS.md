@@ -27,6 +27,30 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 19:45: profit check after `\bzauto max`; AH stale listings repriced; ghost listings fixed
+- Profit check: nothing was burned. At 14:52 the purse was 182.8m. Since then the purse went into AH snipes:
+  168.6m is now in 17 unsold items, worth about 200m after tax at the cheapest competing BIN (about 18m of that is
+  the Atomsplit Katana: 52m in, 73.9m listed, no sales history, so it's uncertain). Sold AH flips: 78.2m -> 112.5m.
+  Bazaar realised went from 105.6m to 126.7m (+21.2m) in about 4 h. The real losses are Diver's Shirt (1.31m in,
+  sells for 0.65m) and the 5-star Shadow Assassin Boots (2.98m in, about 2.3m).
+- Found: (1) stale listings were only reported (`report_stale`) and repriced on expiry after 48 h, so 6 listings sat
+  far above the market while holding slots. (2) Two listings the API never matched to us (Ice Knight Minion Skin,
+  no item uuid; Ender Artifact Upgrade) had `listed_auction` "" and claim_all skipped them, so they stayed "listed"
+  after selling. Manage Auctions showed 12 auctions, but the ledger said 14, so it stopped listing ("all auction slots
+  are in use") with 3 snipes waiting in the inventory.
+- Changes (scripts/ahflip.py): `reprice_stale` replaces report_stale in Sniper housekeeping (claim -> reprice -> sell).
+  A listing up AH_STALE_HOURS (12 -> 6, bz/ahflip.py) with someone else's cheaper one in front is cancelled
+  (Manage Auctions -> our auction -> "Cancel Auction", -> Confirm if asked) and relisted just under it. It never goes
+  below list_floor, and only when that drops it >= AH_REPRICE_MIN_DROP 2%. At most 2 per pass. It needs a free
+  inventory slot, and gives up on an item after 3 failed cancels. The new price becomes `target`, and the old one is
+  kept as `first_target`. claim_all now also checks unmatched listings (no listed_auction, listed > 10 min) in
+  Manage Auctions, at most every 30 min each.
+- Decision (user): keep sniping when the auction slots are full. Hoarding snipes in the inventory is fine.
+- The cancel menu names ("Cancel Auction") are from memory, not recorded: watch ahflip.log for "no cancel button"
+  dumps on the first run. Tests: 6 new (FakeAH has own-auction view + cancel). All 259 OK. Deployed.
+- Open: the floor holds an item listed above market for up to 96 h, then up to 10% under cost (Diver's Shirt will
+  sit there). Maybe let stale items past AH_CUT_HOURS go to market.
+
 ## 2026-12-17 19:00: research: which money method to automate next (no code changed)
 - Baseline: trader ~4m/h (runs alongside anything), AH ~0.7m/h, farming at Farming 18 ~1m/h (estimate only).
 - Kiwi (Elite API): Combat 36, Cata 33, Zombie/Eman/Wolf slayer 7, Spider 6; Rev T5 unlocked (0 T5 kills yet);

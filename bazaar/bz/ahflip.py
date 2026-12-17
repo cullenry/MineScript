@@ -141,7 +141,8 @@ AH_DURATIONS = (12, 24, 48)
 AH_BREAKEVEN_HOURS = 48       # held this long: the floor drops from cost + FLOOR_ROI to break-even (after this listing's fees)
 AH_CUT_HOURS = 96             # ...and from here to AH_MAX_LOSS under cost
 AH_MAX_LOSS = 0.10
-AH_STALE_HOURS = 12           # a listing this old with a cheaper one in front of it is reported
+AH_STALE_HOURS = 6            # a listing this old with a cheaper one in front of it is cancelled and relisted under it
+AH_REPRICE_MIN_DROP = 0.02    # ...only when that lowers it at least 2% (each relist pays the listing fees again)
 
 
 def pick_duration(per_day):

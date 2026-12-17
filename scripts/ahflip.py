@@ -48,6 +48,9 @@ AUTO_MAX_BUYS = 2             # per scan
 FLOOR_ROI = 0.02              # never list below cost + 2% after fees
 RELIST_DROP = 0.97            # an expired item is relisted at 97% of the new target (still >= floor)
 FOLLOW_GAP = 0.10             # undercut a competitor listed up to 10% under our target; ignore cheaper one-offs
+REPRICE_PER_PASS = 2          # stale listings cancelled + relisted per housekeeping pass (bz/ahflip.py AH_STALE_HOURS)
+UNMATCHED_CHECK_SECS = 600    # a listing the API never matched to us is looked up in Manage Auctions after this
+UNMATCHED_RECHECK_SECS = 1800  # ...and again every 30 min while it's still up there
 CYCLE_SECS = (55, 80)
 TITLE_AH = ("Auction House",)
 TITLE_MANAGE = ("Manage Auctions", "Your Auctions", "Auctions Management")
@@ -60,6 +63,7 @@ BTN_PRICE = ("Item Price", "BIN Price", "Price")
 BTN_DURATION = ("Duration",)
 BTN_SUBMIT = ("Create BIN Auction",)
 BTN_CONFIRM = ("Confirm",)
+BTN_CANCEL = ("Cancel Auction",)   # in our own auction's view (from memory: not recorded yet)
 DURATION_NAMES = {1: "1 Hour", 6: "6 Hours", 12: "12 Hours", 24: "24 Hours", 48: "2 Days"}
 CHAT_LISTED = re.compile(r"BIN Auction started for", re.I)
 CHAT_SOLD = re.compile(r"\[Auction\] (.+?) bought (.+?) for ([\d,]+) coins", re.I)
@@ -182,25 +186,98 @@ class Flipper(ahshop.Shop):
         _, per_day, _, _ = self.hist.stats(it["key"])
         return self.F.pick_duration(per_day)
 
-    def report_stale(self):
-        """Listings AH_STALE_HOURS old with a cheaper one in front: say once. They're repriced when they come back
-        (an expired listing returns to the inventory); cancel one by hand to relist it sooner."""
+    def stale_price(self, it):
+        """A listing up AH_STALE_HOURS with someone else's cheaper one still in front of it isn't going to sell: the
+        new price is just under that one, never under the floor (cost + FLOOR_ROI, relaxing as the item ages: see
+        list_floor). None = leave it (not stale, nothing cheaper, or the floor keeps it within AH_REPRICE_MIN_DROP)."""
         now = time.time()
-        for it in self.led.items:
-            if it.get("status") != "listed" or it.get("stale_said"):
+        if it.get("status") != "listed" or not self.market:
+            return None
+        if now - it.get("listed_at", now) < self.F.AH_STALE_HOURS * 3600:
+            return None
+        listed = float(it.get("listed_price") or 0)
+        skip = {x for x in (it.get("listed_auction"), it.get("bought_auction")) if x}
+        nxt = self.market.lowest(it["key"], skip, seller_not=self.me)
+        if nxt is None or nxt.price >= listed:
+            return None
+        new = nxt.price - max(1.0, nxt.price * self.F.UNDERCUT)
+        held_h = (now - it.get("bought_at", now)) / 3600
+        floor = self.F.list_floor(it["cost"], held_h, self.duration_for(it), FLOOR_ROI)
+        new = max(round(new), round(floor))
+        if new > listed * (1 - self.F.AH_REPRICE_MIN_DROP):
+            return None
+        return new
+
+    def cancel_auction(self, it):
+        """Manage Auctions -> our auction -> Cancel Auction (-> Confirm, if asked). True once the item is back in the
+        inventory. The cancel menu names are from memory, not recorded: a mismatch is dumped to ahflip.log."""
+        s = self.open_manage()
+        sl = self.manage_slot(s, it)
+        if sl is None or self.auction_done(sl):
+            self.gui.close()
+            return False                             # gone, or sold/expired: claim_all deals with it
+        title = s.title
+        self.click(sl)
+        v = self.wait_screen(lambda x: x is not None and x.kind == "container" and x.title != title,
+                             ahshop.OPEN_TIMEOUT)
+        if not v or isinstance(v, str):
+            self.dump(self.gui.screen(), "auction view didn't open")
+            raise RuntimeError("our auction's view didn't open")
+        b = v.find(*BTN_CANCEL)
+        if not b:
+            self.dump(v, "no cancel button")
+            raise RuntimeError("no 'Cancel Auction' button (someone just bought it?)")
+        self.click(b)
+        end = time.time() + 6
+        while time.time() < end and not self.find_held(it):
+            cur = self.gui.screen()
+            ok = cur.find(*BTN_CONFIRM) if cur is not None and cur.kind == "container" and cur.title != v.title else None
+            if ok and not ok.name.lower().startswith("cancel"):
+                self.click(ok)
+            self.sleep(0.3)
+        if self.gui.screen():
+            self.gui.close()
+        if not self.find_held(it):
+            self.dump(self.gui.screen(), "cancelled item not back")
+            raise RuntimeError("cancelled, but the item isn't back in the inventory")
+        return True
+
+    def reprice_stale(self, most=REPRICE_PER_PASS):
+        """Cancel and relist stale listings (stale_price) at the price that sells. Items keep buying either way:
+        what doesn't fit in an auction slot waits in the inventory."""
+        todo = [(it, p) for it in self.led.items if it.get("reprice_fails", 0) < 3
+                for p in [self.stale_price(it)] if p is not None]
+        todo.sort(key=lambda x: x[1] / max(1.0, x[0].get("listed_price", 1)))    # the furthest off first
+        n = 0
+        for it, price in todo[:most]:
+            if len(self.gui.inventory()) >= 36:
+                say("§einventory full: can't take a stale auction back to reprice it")
+                break
+            old = it.get("listed_price", 0)
+            log(f"STALE {it['name']} listed {old} for {(time.time() - it['listed_at']) / 3600:.1f} h; relisting at {price}")
+            try:
+                if not self.cancel_auction(it):
+                    continue
+            except RuntimeError as e:
+                it["reprice_fails"] = it.get("reprice_fails", 0) + 1
+                say(f"§e{it['name']}: couldn't cancel to reprice ({e})")
+                if self.gui.screen():
+                    self.gui.close()
                 continue
-            if now - it.get("listed_at", now) < self.F.AH_STALE_HOURS * 3600:
-                continue
-            skip = {x for x in (it.get("listed_auction"), it.get("bought_auction")) if x}
-            nxt = self.market.lowest(it["key"], skip, seller_not=self.me) if self.market else None
-            if nxt is None or nxt.price >= it.get("listed_price", 0):
-                continue
-            it["stale_said"] = True
-            back = it.get("listed_at", now) + it.get("listed_hours", LIST_HOURS) * 3600 - now
-            say(f"§e{it['name']}: listed {fmt(it.get('listed_price', 0))} for {(now - it['listed_at']) / 3600:.0f} h; "
-                f"someone lists it at {fmt(nxt.price)}. Repriced when it comes back in ~{max(0, back) / 3600:.0f} h.")
-            log(f"STALE {it['name']} listed {it.get('listed_price')} vs {nxt.price}")
-        self.led.save()
+            it.setdefault("first_target", it.get("target"))
+            it.update(status="bought", target=float(price), listed_auction="", repriced=it.get("repriced", 0) + 1)
+            self.led.save()
+            say(f"§e{it['name']}: {fmt(old)} wasn't selling (cheaper ones in front); relisting at {fmt(price)}")
+            self.sleep(human(1.5, 3.0))
+            try:
+                self.list_item(it, price, self.duration_for(it))
+                n += 1
+            except RuntimeError as e:                # still held: sell_all lists it at its new target
+                say(f"§c{it['name']}: {e}")
+                if self.gui.screen():
+                    self.gui.close()
+            self.sleep(human(1.5, 3.0))
+        return n
 
     def find_held(self, it):
         for sl in self.gui.inventory():
@@ -422,6 +499,7 @@ class Flipper(ahshop.Shop):
         After it: an item back in the inventory expired (relist it); otherwise it sold. One that's gone from the
         menu without us claiming it (claimed elsewhere, e.g. by hand) counts as sold too."""
         live = {li.uuid for li in self.market.cache.values() if li.seller == self.me}
+        now = time.time()
         todo = []
         for it in self.led.items:
             if it.get("status") != "listed":
@@ -431,6 +509,13 @@ class Flipper(ahshop.Shop):
                 it["listed_auction"] = sold[0]           # sold before the API ever showed the listing
             au = it.get("listed_auction")
             if au and au not in live:
+                todo.append(it)
+            elif (not au and now - it.get("listed_at", now) > UNMATCHED_CHECK_SECS
+                  and now - it.get("menu_checked", 0) > UNMATCHED_RECHECK_SECS):
+                it["menu_checked"] = now
+                # the API never matched it to us (no item uuid, e.g. a minion skin; seen 2026-12-17 with two such
+                # "listings" gone from Manage Auctions but held as listed for a day, blocking 2 of the 14 slots):
+                # the menu says whether it's still up
                 todo.append(it)
         if not todo:
             return 0
@@ -558,8 +643,8 @@ class Sniper:
                 return                              # (the market isn't read yet: can't tell what's sold)
             self.fl.sync_listings()
             self.fl.claim_all()
+            self.fl.reprice_stale()
             self.fl.sell_all()
-            self.fl.report_stale()
             log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
                 f"{self.feed.updates} AH updates read, sniped {self.sniped}")
         self._guard("housekeeping", go)
