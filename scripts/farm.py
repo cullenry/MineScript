@@ -244,6 +244,10 @@ AUTO_PITCH = 81.0              # \farm auto: look this far down (crosshair well 
                                # a little drift put it on the next column's crop)
 COL_STEP_TOL = 0.18            # rows: a step to the next column ends this close to its centre (sneaking onto it)
 LOG_LANES = True               # rows: one farm.log line per lane (column, where it ended, worst drift)
+DIG_GUARD = True               # hold attack only while the crosshair is on a crop. On bare farmland or dirt (a block
+                               # trampled by a beam landing, a crop not regrown yet) a held attack digs the ground away:
+                               # \farm dug 4 blocks down at a column step (2026-12-16 23:09 and 12-17 13:53, y 67)
+FALL_STOP = 0.6                # rows: feet this far below the farm while on a crop column = in a hole: stop (alarm)
 AUTO_MIN_COL = 0.25            # \farm auto: a column needs this share of the fullest column's crops to be farmed
 
 
@@ -742,7 +746,8 @@ class Farmer:
                 self.rewarp("start")
         else:
             self.set_rotation(*self.expect, smooth=False)
-        m.player_press_attack(True)
+        self.attacking = None
+        self.guard_attack()
         self.press_dir(self.dir, True)
         lane_t = time.time()
         lane_y = m.player().position[1]
@@ -771,6 +776,11 @@ class Farmer:
                         why = "inventory"
                         break
                 p = tuple(m.player().position)
+                self.guard_attack()
+                if self.rows and self.cols and p[1] < self.start[1] - FALL_STOP \
+                        and math.floor(p[self.col_axis]) in self.cols:
+                    raise Interrupt(f"fell below the farm at {p[0]:.1f} {p[1]:.1f} {p[2]:.1f} (a hole?): "
+                                    f"fill it and till it again")
                 self.hist.append((now, p))
                 while self.hist and now - self.hist[0][0] > STUCK_SECS:
                     self.hist.popleft()
@@ -781,7 +791,8 @@ class Farmer:
                     self.lost_in_row = 0
                     self.lanes += 1
                     self.rewarp("farm done")
-                    m.player_press_attack(True)
+                    self.attacking = None
+                    self.guard_attack()
                     self.press_dir(self.dir, True)
                     lane_t, lane_y, falling = time.time(), m.player().position[1], False
                     self.hist.clear()
@@ -791,7 +802,8 @@ class Farmer:
                     if self.lost_in_row >= LOST_LIMIT:
                         raise Interrupt(f"no lane of the farm finished in {LOST_MIN:.0f} min, {LOST_LIMIT} times running")
                     self.rewarp("lost")
-                    m.player_press_attack(True)
+                    self.attacking = None
+                    self.guard_attack()
                     self.press_dir(self.dir, True)
                     lane_t, lane_y, falling = time.time(), m.player().position[1], False
                     self.hist.clear()
@@ -820,7 +832,8 @@ class Farmer:
                     self.lost_in_row = 0
                     self.lanes += 1
                     self.rewarp("farm done")
-                    m.player_press_attack(True)
+                    self.attacking = None
+                    self.guard_attack()
                     self.press_dir(self.dir, True)
                     lane_t, lane_y, falling = time.time(), m.player().position[1], False
                     self.hist.clear()
@@ -916,8 +929,31 @@ class Farmer:
                 m.player_press_sneak(False)
             time.sleep(0.12)
 
+    def attack_ok(self):
+        """True when the crosshair is on a crop (or we can't tell). Anything else under it while attack is held gets
+        dug: farmland, dirt, the floor under the water."""
+        if not DIG_GUARD or not self.crop_blocks:
+            return True
+        try:
+            tb = m.player_get_targeted_block(6)
+        except Exception:
+            return True
+        return tb is not None and block_id(tb.type) in self.crop_blocks
+
+    def guard_attack(self):
+        """Hold attack while on a crop, let go elsewhere (called every loop turn while strafing a lane)."""
+        want = self.attack_ok()
+        if want != getattr(self, "attacking", None):
+            m.player_press_attack(want)
+            self.attacking = want
+
+    def stop_attack(self):
+        m.player_press_attack(False)
+        self.attacking = False
+
     def next_lane(self, forward):
         self.press_dir(self.dir, False)
+        self.stop_attack()                                 # no attack through the step: the guard re-presses it
         self.end_lane_log()
         self.lanes += 1
         self.last_lane_t = time.time()
@@ -954,16 +990,17 @@ class Farmer:
         if self.cols and self.col_i + 1 < len(self.cols):    # we know the columns: go to the next one by position
             a, b = self.cols[self.col_i], self.cols[self.col_i + 1]
             jump = abs(b - a) > 1
+            wade = jump and self.water_gap(a, b)
             target = along(((b + 0.5, 0, 0) if self.col_axis == 0 else (0, 0, b + 0.5)))
             back_to = along(((a + 0.5, 0, 0) if self.col_axis == 0 else (0, 0, a + 0.5)))
             for attempt in range(3 if jump else 2):
-                self.step_once(target, jump, along)
+                self.step_once(target, jump, along, wade=wade)
                 now_col = math.floor(m.player().position[self.col_axis])
                 if now_col == b:
                     self.col_i += 1
                     if LOG_LANES and (jump or attempt):
-                        log(f"rows: into column {b}{' over the beam' if jump else ''}"
-                            f"{f' (try {attempt + 1})' if attempt else ''}")
+                        how = " through the water" if wade else " over the beam" if jump else ""
+                        log(f"rows: into column {b}{how}{f' (try {attempt + 1})' if attempt else ''}")
                     return
                 q = m.player().position
                 log(f"rows: step into column {b} didn't make it: at {q[0]:.2f} {q[1]:.2f} {q[2]:.2f} "
@@ -984,12 +1021,55 @@ class Farmer:
             target = along((tx, 0, tz))
         self.step_once(target, jump, along)
 
-    def step_once(self, target, jump, along):
+    def water_gap(self, a, b):
+        """True when every column between a and b is open water with nothing over it (the beams taken out)."""
+        try:
+            p = m.player().position
+            y = math.floor(self.start[1])                  # the farmland layer (your feet are 15/16 above it)
+            lane = math.floor(p[self.lane_axis])
+            for c in range(min(a, b) + 1, max(a, b)):
+                x, z = (c, lane) if self.col_axis == 0 else (lane, c)
+                if block_id(m.getblock(x, y, z)) != "water" or block_id(m.getblock(x, y + 1, z)) not in PASSABLE:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    def wade_over(self, target, along):
+        """Cross open water: walk in (a jump from the farmland lands hard enough to trample the far side to dirt),
+        then hold jump against the far edge to climb out, and let go of it once up (one hold: a double tap flies)."""
+        p = m.player().position
+        sign = 1 if target >= along(p) else -1
+        key = m.player_press_forward if sign > 0 else m.player_press_backward
+        jumping = False
+        key(True)
+        end = time.time() + STEP_TIMEOUT + abs(target - along(p)) / 2.0 + 1.5
+        try:
+            while time.time() < end:
+                q = m.player().position
+                low = q[1] < self.start[1] - 0.25             # in the water (feet ~0.94 under the farm)
+                if low != jumping:                         # hold jump to climb out; let go as you rise (the climb
+                    m.player_press_jump(low)               # carries you up): held on the farmland it would hop,
+                    jumping = low                          # and that landing tramples
+                if q[1] >= self.start[1] - 0.05 and along(q) * sign >= target * sign - 0.7:
+                    break
+                if not jumping:
+                    self.pump()                            # (no slow checks while jump is held)
+                time.sleep(0.02 if not jumping else 0.01)
+        finally:
+            key(False)
+            m.player_press_jump(False)
+        time.sleep(human(0.1, 0.25))
+
+    def step_once(self, target, jump, along, wade=False):
         """One step to `target` (a position along the facing axis). A beam: walk and jump until you're down in the
-        next column (sneaking would stop you at the beam's edge). Then, and for a plain one-block step, sneak onto the
-        centre: ~1.3 blocks/s, so it stops where it should. At full speed it overshot and went back and forth."""
-        if jump:
-            m.player_press_attack(False)                   # don't dig at the beam on the way over
+        next column (sneaking would stop you at the beam's edge). Open water (no beam): wade through. Then, and for
+        a plain one-block step, sneak onto the centre: ~1.3 blocks/s, so it stops where it should. At full speed it
+        overshot and went back and forth. Attack stays off through the step (guard_attack turns it back on)."""
+        self.stop_attack()
+        if wade:
+            self.wade_over(target, along)
+        elif jump:
             p = tuple(m.player().position)
             sign = 1 if target >= along(p) else -1
             key = m.player_press_forward if sign > 0 else m.player_press_backward
@@ -1013,8 +1093,6 @@ class Farmer:
         elif abs(target - along(m.player().position)) > 1.6:   # a long way (not a column step): walk most of it
             self.walk_along(target - math.copysign(0.6, target - along(m.player().position)), along)
         self.sneak_onto(target, along, COL_STEP_TOL if self.cols else ROW_STEP_SLACK)
-        if jump:
-            m.player_press_attack(True)
 
     def walk_along(self, target, along, secs=4.0):
         p = m.player().position

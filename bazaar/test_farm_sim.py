@@ -236,6 +236,10 @@ def install(world):
         setattr(M, f"player_press_{k}", lambda on, k=k: world.keys.__setitem__(k, on))
     M.player_press_jump = world.press_jump
     M.player_press_sprint = lambda on: None
+    if hasattr(world, "targeted"):
+        M.player_get_targeted_block = world.targeted
+    elif hasattr(M, "player_get_targeted_block"):
+        del M.player_get_targeted_block
     M.player_inventory = lambda: [types.SimpleNamespace(slot=world.slot, selected=True)]
 
     def select(n):
@@ -442,9 +446,17 @@ class CarrotPlotWorld(RowsWorld):
     Z0, Z1 = -143, -50
     FEET = 70.9375
     GAPS = (-43, -42, 10, 30)                 # columns where the wall row is grass, not cobble
+    BEAMS = True                              # False: the user took the beams (and posts) out; the water is open
+    WATER_Y = 70.0                            # feet standing in the 1-deep water
 
     def __init__(self):
         super().__init__()
+        self.trampled = set()                 # (x, z) farmland turned to dirt by a hard landing (crop gone)
+        self.jump_ground = False              # this jump started on the farmland (not in the water)
+        self.in_water = False
+        self.wades = 0                        # climbed out of the water into the next column
+        self.dig_t = 0.0
+        self.digs = 0                         # attack held on a non-crop long enough to break it
         self.start = (-44.5, self.FEET, -142.5)
         self.pos = list(self.start)
         self.end = (44.5, self.FEET, -142.5)
@@ -456,16 +468,39 @@ class CarrotPlotWorld(RowsWorld):
         self.lane_cols = []                   # the columns walked, in order (a repeat = re-farming)
 
     def post(self, x, z):
-        return x in self.DIVS and self.Z0 < z < self.Z1 and z % 3 != 0
+        return self.BEAMS and x in self.DIVS and self.Z0 < z < self.Z1 and z % 3 != 0
+
+    def target_type(self, cx, cz):
+        if (cx, cz) in self.trampled:
+            return "minecraft:dirt"
+        if cx in self.DIVS:                   # the crosshair goes through water to the floor under it
+            return "minecraft:spruce_slab[type=top]" if self.BEAMS else "minecraft:dirt"
+        if not (self.Z0 <= cz <= self.Z1) or not (-45 <= cx <= 44):
+            return "minecraft:cobblestone"
+        return "minecraft:carrots[age=7]"
+
+    def crosshair(self):
+        """At pitch ~81 the crosshair is on the block ~0.25 ahead of your feet."""
+        yaw = math.radians(self.rot[0])
+        return math.floor(self.pos[0] - math.sin(yaw) * 0.25), math.floor(self.pos[2] + math.cos(yaw) * 0.25)
+
+    def targeted(self, max_distance=20):
+        cx, cz = self.crosshair()
+        return types.SimpleNamespace(type=self.target_type(cx, cz), position=[cx, 71, cz], distance=1.7, side="up")
 
     def rows_step(self, d):
         """Strafing follows the real yaw (a yaw off by 0.4 deg drifts you sideways, as in the game: carrots don't
         hold you in a column). A beam needs a jump; a post blocks you if ANY part of your 0.6-wide body overlaps
         a post row, even mid-jump."""
-        if self.keys["jump"] and self.air <= 0:
+        if self.keys["jump"] and self.air <= 0 and not self.in_water:
             self.air = 0.6
+            self.jump_ground = True
         if self.air > 0:
             self.air -= d
+            if self.air <= 0 and self.jump_ground and not self.in_water \
+                    and math.floor(self.pos[0]) not in self.DIVS:
+                self.trampled.add((math.floor(self.pos[0]), math.floor(self.pos[2])))   # a 1.25+ block landing
+                self.jump_ground = False
         s = (1 if self.keys["right"] else 0) - (1 if self.keys["left"] else 0)
         if s:
             self.vz = s * self.SPEED * (0.3 if self.keys["sneak"] else 1.0)
@@ -486,7 +521,16 @@ class CarrotPlotWorld(RowsWorld):
         nx = self.pos[0] + mx
         side = 0.3 if mx > 0 else -0.3
         into = math.floor(nx + side)
-        if mx and into in self.DIVS and math.floor(self.pos[0] + side) != into and not k:
+        edge = math.floor(self.pos[0] + side) != into
+        if not self.BEAMS and mx and self.in_water and into not in self.DIVS and edge:
+            if self.keys["jump"]:                 # climb out onto the farmland (a short drop: no trampling)
+                self.in_water, self.pos[1], self.pos[0] = False, self.FEET, nx
+                self.air, self.jump_ground = 0.25, False      # the climb's lift; jump still held after it = a hop
+                self.wades += 1
+        elif not self.BEAMS and mx and into in self.DIVS and edge and k and not self.in_water:
+            self.in_water, self.pos[1], self.pos[0] = True, self.WATER_Y, nx     # into the water
+            self.air, self.jump_ground = 0.0, False
+        elif mx and into in self.DIVS and math.floor(self.pos[0] + side) != into and not k:
             pass                                  # brushing a beam's side while strafing: just blocked (harmless)
         elif mx and into in self.DIVS and math.floor(self.pos[0] + side) != into:
             rows = {math.floor(self.pos[2] - 0.3), math.floor(self.pos[2] + 0.29)}
@@ -499,8 +543,16 @@ class CarrotPlotWorld(RowsWorld):
                 self.pos[0] = nx
         else:
             self.pos[0] = min(46.7, max(-46.7, nx))
-        if self.air <= 0 and math.floor(self.pos[0]) in self.DIVS:
+        if self.BEAMS and self.air <= 0 and math.floor(self.pos[0]) in self.DIVS:
             self.on_beam_col += d
+        if self.keys["attack"] and self.air <= 0 and not self.in_water \
+                and "carrots" not in self.target_type(*self.crosshair()):
+            self.dig_t += d
+            if self.dig_t >= 0.7:                 # dirt / farmland by hand: ~0.75-0.9 s
+                self.digs += 1
+                self.dig_t = 0.0
+        else:
+            self.dig_t = 0.0
         if self.keys["attack"] and self.air <= 0 and self.Z0 + 1 <= self.pos[2] <= self.Z1 - 1:
             col = math.floor(self.pos[0])
             self.cols_done.add(col)
@@ -515,7 +567,11 @@ class CarrotPlotWorld(RowsWorld):
         if y == 72:
             return "minecraft:spruce_slab[type=bottom]" if self.post(x, z) else "minecraft:air"
         if y == 70:
-            return "minecraft:water" if x in self.DIVS else "minecraft:farmland[moisture=7]"
+            if x in self.DIVS:
+                return "minecraft:water"
+            return "minecraft:dirt" if (x, z) in self.trampled else "minecraft:farmland[moisture=7]"
+        if y == 71 and ((x, z) in self.trampled or (x in self.DIVS and not self.BEAMS)):
+            return "minecraft:air"
         if y != 71:
             return "minecraft:dirt" if y < 70 else "minecraft:air"
         if z in (self.Z0 - 1, self.Z1 + 1):
@@ -531,7 +587,76 @@ class CarrotPlotTest(unittest.TestCase):
         restore()
 
     def test_auto_plan_and_a_full_lap(self):
+        w = self.lap(CarrotPlotWorld())
+        self.assertEqual(w.post_hits, 0, "never tried to jump a post")
+        self.assertEqual(w.beam_hits, 0, "jumped every beam")
+        self.assertTrue(w.crossings and all(z in (w.Z0, w.Z1) for z in w.crossings),
+                        f"beams crossed only on the end rows: {sorted(set(w.crossings))}")
+        self.assertTrue(w.trampled, "a beam landing tramples the farmland (as in game)...")
+        self.assertEqual(w.digs, 0, "...but nothing is dug: attack is off unless the crosshair is on a crop")
+
+    def test_beams_taken_out_wades_through_the_water(self):
+        """The user's idea: take the beams (and posts) out and cross through the water. No jump from the farmland,
+        so nothing is trampled; climbing out of 1-deep water is a short drop."""
+        class OpenWater(CarrotPlotWorld):
+            BEAMS = False
+        w = self.lap(OpenWater())
+        self.assertGreaterEqual(w.wades, 9, "waded every strip gap")
+        self.assertEqual(w.crossings, [], "no beam jumps")
+        self.assertEqual(w.trampled, set(), "no farmland trampled")
+        self.assertEqual(w.digs, 0)
+
+    def test_no_digging_on_a_missing_crop(self):
+        """The y 67 hole (game, 13:53): a lane ends on bare farmland (crop gone) and the step to the next column
+        stalls for seconds (retries). With attack held through it, it dug 4 blocks down. Now attack is off."""
         w = CarrotPlotWorld()
+        w.trampled.update({(-44, -143), (-43, -143), (-44, -142), (-43, -142)})
+        install(w)
+        M.getblock = w.getblock
+        f = farm.Farmer(FakeGui(), FakeEQ(), self.cfg(w), None, probe=FakeProbe(w))
+        real = f.back_into_lane
+
+        def stalls(**kw):                                  # the slow, retried step at the lane end
+            real(**kw)
+            if math.floor(w.pos[0]) == -44:
+                w.step(2.5)
+        f.back_into_lane = stalls
+        f.segment(1.5)
+        self.assertGreaterEqual(f.col_i, 2, "got past the bare patch")
+        self.assertEqual(w.digs, 0)
+
+    def test_guard_follows_the_crosshair(self):
+        w = CarrotPlotWorld()
+        install(w)
+        f = farm.Farmer(FakeGui(), FakeEQ(), self.cfg(w), None, probe=FakeProbe(w))
+        w.rot[:] = [-90.0, 81.0]
+        w.pos[:] = [-44.5, w.FEET, -120.5]
+        f.guard_attack()
+        self.assertTrue(w.keys["attack"], "on a crop: attack")
+        w.trampled.add((-45, -121))
+        f.guard_attack()
+        self.assertFalse(w.keys["attack"], "on dirt: let go")
+
+    def test_fell_in_a_hole_stops(self):
+        w = CarrotPlotWorld()
+        install(w)
+        M.getblock = w.getblock
+        f = farm.Farmer(FakeGui(), FakeEQ(), self.cfg(w), None, probe=FakeProbe(w))
+        w.events.append((w.t + 3.0, lambda: w.pos.__setitem__(1, 67.0)))
+        with self.assertRaises(bzauto.Interrupt) as cm:
+            f.segment(1.0)
+        self.assertIn("fell below the farm", str(cm.exception))
+        self.assertFalse(any(w.keys.values()))
+
+    def cfg(self, w):
+        cells = {(x, z) for x in w.COLS for z in range(w.Z0, w.Z1 + 1)}
+        plan = farm.plan_field(cells, (-44.0, -142.0))
+        return {"crop": "carrot", "start": [plan["start"][0], w.FEET, plan["start"][1]],
+                "end": [plan["end"][0], w.FEET, plan["end"][1]], "yaw": plan["yaw"], "pitch": farm.AUTO_PITCH,
+                "slot": 0, "dir": plan["dir"], "step": "rows", "span": plan["span"], "along": plan["along"],
+                "cols": plan["cols"]}
+
+    def lap(self, w, minutes=40.0, full=True):
         install(w)
         M.getblock = w.getblock
         M.player_press_backward = lambda on: w.keys.__setitem__("backward", on)
@@ -565,8 +690,11 @@ class CarrotPlotTest(unittest.TestCase):
             real_step()
             steps.append((w.t - t0, jump))
         f.row_step = timed_step
-        why = f.segment(40.0)
+        why = f.segment(minutes)
         self.assertEqual(why, "time")
+        self.assertFalse(any(w.keys.values()))
+        if not full:
+            return w
         plain = [t for t, j in steps if not j]
         jumps = [t for t, j in steps if j]
         self.assertLess(max(plain), 2.0, f"a one-block step is quick, no back and forth: worst {max(plain):.1f}s")
@@ -575,15 +703,11 @@ class CarrotPlotTest(unittest.TestCase):
         lap1 = w.lane_cols[:80]
         self.assertEqual(lap1, plan["cols"], "each column once, in order, no strip farmed twice")
         self.assertLess(w.max_off, 0.3, "stays on the column's x (no W/S mid-lane: x is fixed at each lane end)")
-        self.assertEqual(w.post_hits, 0, "never tried to jump a post")
-        self.assertEqual(w.beam_hits, 0, "jumped every beam")
-        self.assertTrue(w.crossings and all(z in (w.Z0, w.Z1) for z in w.crossings),
-                        f"beams crossed only on the end rows: {sorted(set(w.crossings))}")
         self.assertLess(w.on_beam_col, 0.5)
         self.assertEqual(w.warps, 1, "starts where you stand (no warp); one /warp garden after the lap")
         self.assertGreaterEqual(len(w.lane_cols), 81, "then the next lap")
         self.assertEqual(f.lost_in_row, 0)
-        self.assertFalse(any(w.keys.values()))
+        return w
 
 
 class CarrotResumeTest(unittest.TestCase):

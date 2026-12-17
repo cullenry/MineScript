@@ -27,6 +27,25 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 14:10: \farm dug holes at column steps: attack only on crops; wade the water if the beams go
+- In game (12-16 23:09 and 12-17 13:53): stuck at a column step at **y 67**, 4 blocks under the farmland. The user:
+  a beam landing tramples the farmland to dirt, then it "breaks through the dirt". Cause: attack stayed held through
+  back_into_lane and the step (re-pressed right after a beam landing), so any non-crop under the crosshair (trampled
+  dirt, a crop not regrown yet) was dug while the step stalled and retried.
+- Fix: `guard_attack` (DIG_GUARD) holds attack only while `player_get_targeted_block` is a crop; called every loop
+  turn while strafing. next_lane / step_once let go of attack (the guard re-presses it). FALL_STOP: feet 0.6+ under
+  the farm on a crop column = alarm "fell below the farm" (fill it and till it again).
+- The user's idea: take the beams (and posts) out and cross through the water. Supported: `water_gap` sees open water
+  with air above between the columns -> `wade_over` walks in (no jump: a jump from the farmland lands hard enough to
+  trample), holds jump against the far edge to climb out and lets go as it rises (no slow checks while jump is held,
+  or it hops on the farmland). Logged as "into column N through the water". With beams still there it jumps as before.
+  Efficiency gain is small (9 crossings a lap); the gain is no trampling and no posts/line-up fuss.
+- Sim: CarrotPlotWorld has a crosshair, trampling on hard landings, digging (attack 0.7 s on a non-crop) and an
+  open-water variant. New tests: beams lap = trampled but 0 digs; open water = 9+ wades, 0 trampled, 0 digs; a stalled
+  step on bare farmland = 0 digs (the old farm.py: 6 digs); guard follows the crosshair; a hole stops it.
+  All suites 225 OK. Deployed. Not yet run in game.
+- User actions: fill the holes near x -30 / -39, z -143 and till them; optionally break the beams + posts.
+
 ## 2026-12-17 03:00: \farm rows: sneak onto the next column (it struggled at lane ends)
 - In game (23:04): lanes 1-5 fine (drift 0.02-0.25), the first beam crossed on the first try. Then the one-block
   step after lane 5 took 9+ s: full-speed W plus a 0.15 target plus slow loop moments meant overshoot, then back,
