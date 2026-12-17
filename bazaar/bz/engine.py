@@ -58,6 +58,13 @@ class Settings:
                                      # real combine can return 100-400% because few people bother (volume limits it)
     allow_suspicious: bool = False
     use_trends: bool = True
+    # Measured execution costs (bz/execution.py, from the trader's own fills): {product id: (buy_adj, sell_adj)},
+    # "*" = items never traded. An order buy is planned at quote x (1 + buy_adj) (outbid wars), an offer sale at
+    # quote x (1 + sell_adj) (adverse selection + undercut wars). Empty = plan at the quoted spread.
+    execution: dict = field(default_factory=dict)
+
+    def exec_adj(self, pid: str) -> tuple:
+        return self.execution.get(pid) or self.execution.get("*") or (0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -84,8 +91,8 @@ class Position:
     name: str
     n: int                           # crafts (flips: units)
     units_out: int
-    buy_prices: dict                 # input id -> avg price per unit you pay
-    sell_price: float                # per output unit before tax
+    buy_prices: dict                 # input id -> price per unit to order at (instant: avg price paid)
+    sell_price: float                # per output unit before tax: the price to list at (instant: avg received)
     cost: float
     revenue: float                   # after tax, at today's realistic price
     profit: float
@@ -98,6 +105,7 @@ class Position:
     slots: int
     offer_value: float
     flags: list = field(default_factory=list)
+    exp_sell: float = 0.0            # the sell price really expected after execution costs (revenue uses this)
 
     @property
     def roi(self) -> float:          # risk-adjusted return per cycle
@@ -257,7 +265,9 @@ def _rate_per_hour(units_week: int, share: float, competitors: int = 0, crowd: f
 
 
 def _price(opp: Opportunity, ctx: Context, n: int):
-    """Prices for a batch of n crafts. -> (buy_prices, cost, sell_price_before_tax, flags) or None."""
+    """Prices for a batch of n crafts. buy_prices and the quoted sell price are where the orders go; cost and the
+    expected sell price include the measured execution costs (Settings.execution).
+    -> (buy_prices, cost, expected sell price before tax, flags, quoted sell price) or None."""
     s, P = ctx.settings, ctx.products
     out = P[opp.output]
     units_out = n * opp.count
@@ -269,13 +279,14 @@ def _price(opp: Opportunity, ctx: Context, n: int):
             if top is None:
                 return None
             price = top + TICK
+            paid = price * (1 + s.exec_adj(iid)[0])      # outbid wars: what an order buy really ends up paying
         else:
             total = walk(p.asks, qty)
             if total is None:
                 return None
-            price = total / qty
+            price = paid = total / qty
         buy_prices[iid] = price
-        cost += price * qty
+        cost += paid * qty
     if opp.sell == "offer":
         top = true_top(out.asks, s.ghost_frac * units_out)
         if top is None:
@@ -285,29 +296,31 @@ def _price(opp: Opportunity, ctx: Context, n: int):
         if tr is not None and tr.z_live("ask", out.ask or sell) > s.spike_z:
             flags.append("SPIKE")                      # today's ask is far above normal: assume it reverts
             sell = min(sell, tr.ask.median)
+        quote = sell
+        sell *= 1 + s.exec_adj(out.id)[1]              # adverse selection + undercut wars: what offers really get
     else:
         total = walk(out.bids, units_out)
         if total is None:
             return None
-        sell = total / units_out
-    if opp.kind == "flip" and sell <= buy_prices[opp.output]:
+        sell = quote = total / units_out
+    if opp.kind == "flip" and sell <= cost / units_out:
         return None
-    return buy_prices, cost, sell, flags
+    return buy_prices, cost, sell, flags, quote
 
 
 def _typical_profit(opp: Opportunity, ctx: Context, n: int, units_out: int) -> float | None:
     """Profit of this batch at 7-day MEDIAN prices (None if any leg lacks history)."""
-    T = ctx.trends
+    T, s = ctx.trends, ctx.settings
     cost = 0.0
     for iid, q in opp.inputs:
         tr = T.get(iid)
         if tr is None:
             return None
-        cost += (tr.bid.median + TICK if opp.buy == "order" else tr.ask.median) * n * q
+        cost += ((tr.bid.median + TICK) * (1 + s.exec_adj(iid)[0]) if opp.buy == "order" else tr.ask.median) * n * q
     tr = T.get(opp.output)
     if tr is None:
         return None
-    sell = tr.ask.median - TICK if opp.sell == "offer" else tr.bid.median
+    sell = (tr.ask.median - TICK) * (1 + s.exec_adj(opp.output)[1]) if opp.sell == "offer" else tr.bid.median
     return sell * units_out * (1 - ctx.settings.tax) - cost
 
 
@@ -401,7 +414,7 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
         return None
     if priced is None or n < 1:
         return None
-    buy_prices, cost, sell, flags = priced
+    buy_prices, cost, sell, flags, quote = priced
     units_out = n * opp.count
 
     # real-market check: the flow that fills each leg, valued at the price we'd trade at
@@ -465,10 +478,10 @@ def size(opp: Opportunity, ctx: Context, capital_cap: float) -> Position | None:
     slots = sum(math.ceil(n * q / s.max_order_units) for _, q in opp.inputs) if opp.buy == "order" else 0
     if opp.sell == "offer":
         slots += math.ceil(units_out / s.max_order_units)
-    offer_value = sell * units_out if opp.sell == "offer" else 0.0
+    offer_value = quote * units_out if opp.sell == "offer" else 0.0
 
-    return Position(opp, ctx.names.get(out.id, out.id), n, units_out, buy_prices, sell, cost, revenue, profit,
-                    exp_profit, risk, score, buy_hours, sell_hours, hours, slots, offer_value, flags)
+    return Position(opp, ctx.names.get(out.id, out.id), n, units_out, buy_prices, quote, cost, revenue, profit,
+                    exp_profit, risk, score, buy_hours, sell_hours, hours, slots, offer_value, flags, sell)
 
 
 def is_anvil(opp) -> bool:

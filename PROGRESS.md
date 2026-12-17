@@ -27,6 +27,34 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 16:00: Bazaar spread economics: execution costs, queue-aware relists, adverse-selection keep rule
+- The user asked whether Optiver's bid-ask spread explainer was worth adding. Verdict: no, it's a beginner glossary.
+  Then: "implement what's best, follow economic principles, adverse selection". Measured first, from trader.log
+  (1,054 matched flip fills, 880m coins): quoted margin 11.07%, realised 10.76%, so it kept 97% of the spread. Buy chase
+  was +0.28% and sell slip -0.28%. Stock held 8-24 h realised 8.2% against 11.7% quoted. Bids that rested 4 h+ fared
+  worse. Adverse selection in completed trades is small, because each cycle re-checks the margin against the live ask.
+- New `bazaar/bz/execution.py` parses trader.log into per-item chase, slip and markout. Markout (adverse selection) =
+  first list after the fill vs the plan's quoted sell, so PLAN lines now log `q=<quoted sell>`. Each item is shrunk
+  toward the all-item average (20m coins of prior weight), only costs are applied, and every adjustment is capped at
+  15%. `engine.Settings.execution` = {pid: (buy_adj, sell_adj)} plus "*" for unseen items. Order legs cost
+  quote x (1+chase) and offers earn quote x (1+markout+slip). Position.buy_prices / sell_price stay the prices to
+  place orders at, and Position.exp_sell is the expected sell price. bzauto uses it in pick_flips (EXECUTION_COSTS,
+  re-read every 30 min). The CLI uses it in plan/grow (`--no-execution` turns it off) and has a new `execution`
+  report. `\bzauto exec` puts a summary in chat and the full report in trader.log.
+- trader.decide_buy: a top bid is cancelled once the trade earns under keep_margin_frac x min_margin (1%), not 0%.
+- Queue-aware relists: `trader.queue_minutes` = units priced ahead of ours / the side's flow per minute. When
+  outbid/undercut but the queue clears within queue_wait_min (4 min), keep instead of relisting (it was 1,431
+  relists + 4,187 "cooling down" keeps in 3 days). bzauto.queue_min skips craft ingredients (a group waits on its
+  slowest member) and stops waiting after QUEUE_WAIT_MAX_S (10 min) behind small orders.
+- data.ingame_names now holds the shard/essence/book renames (moved out of bzauto.refresh_market) so the CLI maps log
+  names the same way.
+- Seen in the log, not changed: "Flipped 122 Fine Ruby Gemstone" when Hypixel flipped only 4 (the rest were already
+  offered). Hypixel's "-2.4m expected profit" line is its own number; the 4 sold at 25,456 (no loss).
+- Docs: docs/bazaar-how-it-works.md "Spread economics", bazaar/README.md. Tests: test_execution.py (15) +
+  QueueClockTest (2). All suites 242 OK. Deployed. Not yet run in game.
+- Watch in game: "outbid/undercut, but the orders ahead fill in ~N min; waiting" lines, and fewer relists. From now on
+  the `execution` report fills in the markout column (needs a few hours of new PLAN q= lines).
+
 ## 2026-12-17 14:10: \farm dug holes at column steps: attack only on crops; wade the water if the beams go
 - In game (12-16 23:09 and 12-17 13:53): stuck at a column step at **y 67**, 4 blocks under the farmland. The user:
   a beam landing tramples the farmland to dirt, then it "breaks through the dirt". Cause: attack stayed held through

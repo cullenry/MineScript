@@ -14,7 +14,8 @@ python bazaar_analyser.py trend ENCHANTED_COAL                   # 7-day price t
 python bazaar_analyser.py item  ENCHANTED_DIAMOND                # order book + flip/recipe maths for one item
 python bazaar_analyser.py unlocks                                # which missing collections/slayers would earn most
 python bazaar_analyser.py flips | crafts                         # quick unsized market scans
-python -m unittest -v                                            # offline tests (30)
+python bazaar_analyser.py execution                              # the auto-trader's quoted vs realised spread (trader.log)
+python -m unittest -v                                            # offline tests
 ```
 
 Common options:
@@ -39,6 +40,7 @@ Planning options (plan/grow):
 - `--chains`: also consider multi-step crafts (an ingredient crafted from its own cheapest parts, up to 3 levels).
 - `--no-anvil`: leave out anvil book combines (see below). They're included by default in plan/grow/crafts.
 - `--no-trends`
+- `--no-execution`: plan at the quoted spread instead of the costs measured from `trader.log`.
 - `--alternatives 5`
 - `--csv`
 
@@ -105,6 +107,11 @@ Caveats:
    Several batch sizes are tried per item.
 3. **Pricing:** instant legs walk the order book (slippage). Queued legs use the *true* top ±0.1: tiny "ghost" levels holding
    less than 10% of your quantity are skipped. Tax applies to sales only.
+   **Execution costs** (when `trader.log` has fills; `--no-execution` to turn off): the orders are still placed at those
+   prices, but cost and revenue use what the auto-trader really got on each item (`bz/execution.py`). That means
+   buy × (1 + outbid chase) and sell × (1 + adverse-selection markout + undercut slip). Each item's estimate is
+   shrunk toward the all-item average, and only costs are applied, never lucky gains. Background:
+   `../docs/bazaar-how-it-works.md` "Spread economics".
 4. **Reality checks:**
    - every leg needs ≥5m coins/day of real flow at our price (this kills lowball-bait markets);
    - flips over 30% or crafts over 100% per cycle count as suspicious;

@@ -51,6 +51,30 @@ Other free sources: `/v2/resources/skyblock/items` (names, `npc_sell_price`); Co
 Insta→Offer, Insta→Insta (rare arbitrage). Fill time ≈ qty ÷ (flow × your share); keep batches ≤1–2% of weekly flow.
 NPC sell price is a floor: if your cost is at or below it, the worst case is breaking even.
 
+## Spread economics (quoted vs effective spread)
+A flipper is a market maker: you post a bid and an offer and earn the gap. The **quoted** spread (best offer − top
+bid, after tax) is an upper bound. What you actually keep is the **effective** spread, which is smaller for four reasons:
+
+1. **Adverse selection.** A resting bid is a free option for everyone else. Sellers fill it exactly when they expect
+   the price to fall, so the bid that fills is, on average, a slightly bad trade (*markout* = your list price after the
+   fill vs the sell price you planned on). Defences: re-check the margin against the live ask every cycle, and drop a
+   bid before its margin reaches zero (`TraderSettings.keep_margin_frac`: kept only while ≥ half of `min_margin`).
+2. **Queue position.** The Bazaar fills best price first, then oldest first. Being outbid by 0.1 means zero fills
+   until the orders ahead are gone. But if those orders clear in a few minutes at the item's normal flow, waiting
+   beats relisting: a relist gives up 0.1+ a unit, costs a cooldown and invites the next undercut
+   (`queue_wait_min` = 4 min, at most `QUEUE_WAIT_MAX_S` = 10 min in total).
+3. **Price wars.** Outbid chasing raises what you pay (*chase*), and undercut chasing lowers what you get (*slip*).
+4. **Inventory risk.** Stock you hold can move against you; the longer it sits, the more it costs. The planner charges
+   volatility × √(holding time). The sell floor steps down from +1% to break-even to a capped loss over time.
+
+Measured from the trader's own fills (`python bazaar_analyser.py execution`, or `\bzauto exec`). At 2026-12-17:
+1,054 fills and 880m coins, all from flips. Quoted margin 11.07%, realised 10.76%, so it **kept 97% of the quoted spread**.
+Buy chase was +0.28% and sell slip −0.28%. 84% of the coins sold within 30 min. Stock held 8–24 h realised 8.2%
+against 11.7% quoted, with 5% of those slices at a loss. Bids that rested 4 h+ before filling did worse than fast fills.
+The planner now plans every order leg at these measured costs instead of the quoted price: buy × (1 + chase),
+sell × (1 + markout + slip). Each item's estimate is shrunk toward the all-item average, weighted by 20m coins of its own
+fills, and only the costly side is applied. See `bazaar/bz/execution.py`.
+
 ## Craft requirements and account limits
 - To use the Bazaar you need SkyBlock Level 7.
 - Crafting a recipe needs its **collection tier** (e.g. Sand VII for Enchanted Glass) or a **slayer level** (e.g. Enderman 2 for Null

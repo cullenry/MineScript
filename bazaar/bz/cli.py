@@ -6,8 +6,8 @@ import math
 import sys
 import time
 
-from . import scan
-from .data import load_bazaar, load_items, load_mayor, load_recipes
+from . import execution, scan
+from .data import ingame_names, load_bazaar, load_items, load_mayor, load_recipes
 from .unlocks import fmt_reqs, import_unlocks, load_unlocks, read_key, split_recipes, unlock_value
 from .engine import Context, Settings, enumerate_chains, enumerate_opportunities
 from .fmt import fmt, fmt_hours, fmt_price, parse_amount, pct, print_table, trunc, write_csv
@@ -70,11 +70,33 @@ def usable_recipes(a, quiet: bool = False) -> list[dict]:
     return allowed + books
 
 
+def exec_costs(products, names) -> dict:
+    """Per-item execution costs measured from the auto-trader's fills (bz/execution.py); {} without a trader.log."""
+    shown = dict(names)
+    ingame_names(shown, products)
+    model = execution.load(shown)
+    if not model.fills:
+        return {}
+    print(f"(execution costs from {len(model.fills):,} trader fills: unseen items buy +{model.buy_adj(''):.2%}, "
+          f"sell {model.sell_adj(''):.2%}; --no-execution to plan at the quoted spread)", file=sys.stderr)
+    return model.adjustments(shown)
+
+
+def cmd_execution(a) -> None:
+    products, _ = load_bazaar(a.refresh)
+    names, _ = load_items(a.refresh)
+    shown = dict(names)
+    ingame_names(shown, products)
+    print(execution.report(execution.load(shown, max_age_s=0), top=a.top))
+
+
 def load_context(a, capitals: list[float]):
     products, updated = load_bazaar(a.refresh)
     names, npc = load_items(a.refresh)
     recipes = usable_recipes(a)
     ctx = Context(products, names, npc, {}, settings_from(a))
+    if not getattr(a, "no_execution", False):
+        ctx.settings.execution = exec_costs(products, names)
     opps = enumerate_opportunities(products, recipes)
     if getattr(a, "chains", False):
         opps += enumerate_chains(products, recipes)
@@ -349,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="leave out anvil book combines (2x level N -> N+1 with /av; needs the Booster Cookie)")
     g.add_argument("--show-suspicious", action="store_true",
                    help="allow flips >30%%/cycle and crafts >100%%/cycle (usually fake/dead markets)")
+    g.add_argument("--no-execution", action="store_true",
+                   help="plan at the quoted spread, ignoring the execution costs measured from trader.log")
 
     ap = argparse.ArgumentParser(description="Hypixel SkyBlock Bazaar analyser (read-only). See README.md.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -398,6 +422,11 @@ def build_parser() -> argparse.ArgumentParser:
     im.add_argument("profile", nargs="?", default=None, help="profile name, e.g. Kiwi (default: selected profile)")
     im.add_argument("--key", default=None, help="Hypixel API key (saved for next time)")
     im.set_defaults(func=cmd_import)
+
+    x = sub.add_parser("execution", parents=[common],
+                       help="the auto-trader's execution quality: quoted vs realised spread, adverse selection")
+    x.add_argument("--top", type=int, default=30)
+    x.set_defaults(func=cmd_execution)
 
     i = sub.add_parser("item", parents=[common], help="order book + flip/craft maths for one product")
     i.add_argument("product_id")

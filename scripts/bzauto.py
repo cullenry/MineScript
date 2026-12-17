@@ -11,6 +11,7 @@ Usage (in-game chat):
                             (it lowers it itself if Hypixel says "too many orders")
   \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
   \\bzauto status          -> what the trader owns (ledger) and realised profit
+  \\bzauto exec            -> execution quality: quoted vs realised spread, adverse selection, per-item costs
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
   \\bzauto screen          -> dump the open menu to the same file
   \\bzauto inv             -> how the trader reads each inventory slot (and ledger stock it can't find) -> trader.log
@@ -97,6 +98,10 @@ ANVIL_LEFT, ANVIL_RIGHT, ANVIL_OUT, ANVIL_GO = 29, 33, 13, 22   # /av menu slots
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
+EXECUTION_COSTS = True      # plan with the costs measured from the trader's own fills (bz/execution.py: outbid
+                            # chase, undercut slip, adverse selection), not the quoted spread. `\bzauto exec` = report
+QUEUE_WAIT_MAX_S = 600      # outbid/undercut by orders that fill within TraderSettings.queue_wait_min: wait at most
+                            # this long in total before relisting anyway (bz/trader.py queue_minutes)
 PLAN_CYCLES_PER_DAY = 48    # most turnovers a day it counts on for one item (planner default 4 = a person)
 PLAN_FLIP_HOURS = 0.05      # trader overhead per flip (~2 cycles to claim + relist)
 PLAN_MAX_HOURS = 8          # skip batches that take longer than this to buy + sell
@@ -373,12 +378,13 @@ class Trader:
         self.base_cap = v
 
     def __init__(self, gui: bzgui.Gui, events: EventQueue, dry: bool, cap: float | None):
-        from bz import anvil, data, engine, planner, trader, unlocks
+        from bz import anvil, data, engine, execution, planner, trader, unlocks
         self.A = anvil
         self.gui, self.events, self.dry, self.cap = gui, events, dry, cap
         self.finish = False                # finish mode: no buying at all, only sell what it holds
         self.wake = False                  # an order of ours filled: start the next cycle early
         self.data, self.engine, self.planner, self.T, self.U = data, engine, planner, trader, unlocks
+        self.execution = execution
         self.ts = trader.TraderSettings()
         self.ledger = trader.Ledger()
         self.r0 = self.ledger.realised      # profit banked before this run (compounding counts from here)
@@ -398,6 +404,7 @@ class Trader:
         self.spent_cycle = 0.0
         self.last_orders = []
         self.cancelled = set()
+        self.queue_since = {}              # (pid, side) -> when we started waiting behind a short queue
         self.me = m.player_name() if hasattr(m, "player_name") else ""
         self.anchor = self.last_pos = self.expect_rot = None
         self.hotbar = None
@@ -2028,15 +2035,7 @@ class Trader:
 
     def refresh_market(self):
         self.products, _ = self.data.load_bazaar(refresh=True)
-        roman = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
-        for pid in self.products:      # shards aren't in the items API; in-game they're "<Name> Shard"
-            if pid.startswith("SHARD_") and (pid not in self.names or self.names.get(pid).startswith("Shard ")):
-                self.names[pid] = pid[6:].replace("_", " ").title() + " Shard"
-            if pid.startswith("ESSENCE_"):            # "Essence Ice" in the API is "Ice Essence" in-game
-                self.names[pid] = pid[8:].replace("_", " ").title() + " Essence"
-            book = re.match(r"ENCHANTMENT_(.+)_(\d+)$", pid)
-            if book and int(book.group(2)) in roman:   # "Enchantment Smarty Pants 1" is "Smarty Pants I" in-game
-                self.names[pid] = book.group(1).replace("_", " ").title() + " " + roman[int(book.group(2))]
+        self.data.ingame_names(self.names, self.products)   # shards, essences, books: the names the game shows
         self.name_idx = self.T.name_index(self.names, self.products)
         base = 1.25 - 0.125 * self.flipper
         mayor = self.data.load_mayor()
@@ -2077,6 +2076,25 @@ class Trader:
                     json.dump(self.stacks, f, indent=0, sort_keys=True)
             except OSError:
                 pass
+
+    def queue_min(self, pid, side, price):
+        """Minutes until the orders ahead of ours (side BUY/SELL, at price) fill at the item's normal flow.
+        None (= relist as before) for craft ingredients (a craft group waits on its slowest member, so those keep
+        chasing) and once we've been waiting behind small orders for QUEUE_WAIT_MAX_S (a rival re-posting them)."""
+        prod = self.products.get(pid)
+        it = self.ledger.items.get(pid)
+        if not prod or (side == "BUY" and it and it.craft_to):
+            return None
+        levels = (prod.bids if side == "BUY" else prod.asks) or []
+        w = self.T.queue_minutes(levels, price, side, prod.sold_week if side == "BUY" else prod.bought_week)
+        key = (pid, side)
+        if not w or w > self.ts.queue_wait_min:         # on top, or a real queue ahead: no waiting clock
+            self.queue_since.pop(key, None)
+            return w
+        since = self.queue_since.setdefault(key, time.time())
+        if time.time() - since > QUEUE_WAIT_MAX_S:      # small orders keep appearing ahead of us: chase after all
+            return None
+        return w
 
     def is_dip(self, pid, ask):
         """The live best offer is unusually low vs its 7-day prices (a crash that tends to come back)."""
@@ -2197,11 +2215,12 @@ class Trader:
             elif o.side == "BUY":
                 d = self.T.decide_buy(o, prod, self.tax, self.ledger, pid, self.ts,
                                       margin=lambda b, pid=pid: self.margin_for(pid, b),
-                                      top=self.real_top(pid, "bid", o.remaining or o.amount))
+                                      top=self.real_top(pid, "bid", o.remaining or o.amount),
+                                      wait_min=self.queue_min(pid, "BUY", o.price))
             else:
                 best = self.real_top(pid, "ask", o.remaining or o.amount)
                 d = self.T.decide_sell(o, prod, self.tax, self.ledger, pid, self.ts, best=best,
-                                       dip=self.is_dip(pid, best))
+                                       dip=self.is_dip(pid, best), wait_min=self.queue_min(pid, "SELL", o.price))
                 if "under cost; holding" in d.reason:
                     self.report_stuck(pid, o, best)
             if self.finish and o.side == "BUY":
@@ -2477,6 +2496,17 @@ class Trader:
         """Finish mode is done when the trader holds nothing and has no order left open."""
         return not any(it.lot.qty > 0 or it.listed or it.buy_started for it in self.ledger.items.values())
 
+    def exec_costs(self):
+        """Measured execution costs per item from trader.log (bz/execution.py): the planner prices each order leg
+        at what the trader really gets, not the quoted spread. Re-read every 30 min. {} if it can't be read."""
+        if not EXECUTION_COSTS:
+            return {}
+        try:
+            return self.execution.load(self.names, path=LOG_FILE).adjustments(self.names)
+        except Exception as e:
+            log(f"execution costs unavailable: {e}")
+            return {}
+
     def pick_flips(self, capital, free_slots):
         e = self.engine
         busy = {pid for pid, it in self.ledger.items.items()
@@ -2490,7 +2520,8 @@ class Trader:
                               inventory_units=max(1, self.free_inventory_slots()) * 64,
                               multi_craft_units=max(1, self.free_inventory_slots() - CRAFT_SPARE_SLOTS - 1) * 64,
                               chain_max_loads=CHAIN_MAX_LOADS,
-                              auto_crafted=frozenset(t for t, _ in self.compact.values()))
+                              auto_crafted=frozenset(t for t, _ in self.compact.values()),
+                              execution=self.exec_costs())
         ctx = e.Context(self.products, self.names, self.npc, {}, settings)
         recipes = self.recipes + self.anvil_recipes()
         opps = e.enumerate_opportunities(self.products, recipes)
@@ -2515,7 +2546,7 @@ class Trader:
                 plan = plain
         plan.sort(key=lambda p: p.daily_profit(ctx.settings), reverse=True)
         log("PLAN " + "; ".join(f"{('CHAIN ' if p.opp.steps else 'CRAFT ') if p.opp.kind == 'craft' else ''}"
-                                f"{p.opp.output} n={p.n} cost={p.cost:,.0f}"
+                                f"{p.opp.output} n={p.n} cost={p.cost:,.0f} q={p.sell_price:.1f}"
                                 for p in plan))
         return plan
 
@@ -2856,6 +2887,20 @@ def cmd_status():
             say(f"§f{names.get(pid)}§7: hold {it.lot.qty:,} @ {it.lot.cost:,.1f} {state}profit {fmt.fmt(it.profit)}")
 
 
+def cmd_exec():
+    """Execution quality: quoted vs realised spread, adverse selection, per-item costs the planner applies."""
+    from bz import data, execution
+    names, _ = data.load_items()
+    data.ingame_names(names, data.load_bazaar()[0])
+    model = execution.load(names, path=LOG_FILE, max_age_s=0)
+    text = execution.report(model, top=15)
+    for line in text.splitlines()[:3]:
+        say(f"§f{line.strip()}")
+    say(f"§7planner charges unseen items: buy +{model.buy_adj(''):.2%}, sell {model.sell_adj(''):.2%}. "
+        f"Full report in trader.log (or: python bazaar_analyser.py execution)")
+    log("EXECUTION REPORT\n" + text)
+
+
 def cmd_record(gui):
     with open(RECORD_FILE, "a", encoding="utf-8", errors="replace") as f:
         def write(text):
@@ -2990,6 +3035,8 @@ def main(args):
     rest = args[1:]
     if cmd == "status":
         return cmd_status()
+    if cmd == "exec":
+        return cmd_exec()
     gui = bzgui.Gui()
     if cmd == "record":
         cmd_record(gui)
@@ -3004,7 +3051,7 @@ def main(args):
     elif cmd == "combine":
         cmd_combine(gui, rest)
     else:
-        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, "
+        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, §e\\bzauto exec§7, "
                f"§e\\bzauto record§7, §e\\bzauto screen§7, §e\\bzauto inv§7, §e\\bzauto combine")
 
 

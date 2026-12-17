@@ -271,3 +271,20 @@ def load_recipes(refresh: bool = False) -> list[dict]:
         print("(downloading recipe data, ~23 MB; cached for 7 days)", file=sys.stderr)
         return parse_recipes_from_zip(http_get(NEU_ZIP_URL, 180))
     return cached_json("recipes_v2.json", 7 * DAY_S, produce, refresh)   # v2 = with requirements
+
+
+_ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX", 10: "X"}
+
+
+def ingame_names(names: dict, products) -> None:
+    """Fix (in place) the item names the API gets wrong vs what the game shows in menus and chat:
+    shards aren't in the items API ("<Name> Shard"), "Essence Ice" is "Ice Essence", and
+    "Enchantment Smarty Pants 1" is "Smarty Pants I"."""
+    for pid in products:
+        if pid.startswith("SHARD_") and (pid not in names or names.get(pid).startswith("Shard ")):
+            names[pid] = pid[6:].replace("_", " ").title() + " Shard"
+        if pid.startswith("ESSENCE_"):
+            names[pid] = pid[8:].replace("_", " ").title() + " Essence"
+        book = re.match(r"ENCHANTMENT_(.+)_(\d+)$", pid)
+        if book and int(book.group(2)) in _ROMAN:
+            names[pid] = book.group(1).replace("_", " ").title() + " " + _ROMAN[int(book.group(2))]

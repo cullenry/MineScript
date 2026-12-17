@@ -34,6 +34,14 @@ class TraderSettings:
     price_tolerance: float = 0.03    # confirm-screen price may differ from the API by this fraction (or 1 tick)
     reserve_coins: float = 0.0       # never spend the purse below this
     max_new_per_cycle: int = 3       # new buy orders placed per cycle
+    keep_margin_frac: float = 0.5    # a resting top buy order is kept while the trade still earns this share of
+                                     # min_margin (was: kept down to 0%). A bid is a free option for sellers: it
+                                     # fills exactly when they expect the price to fall, and undercut wars eat
+                                     # ~0.3% of the sale (bz/execution.py), so a ~0% bid is a losing trade.
+    queue_wait_min: float = 4.0      # outbid/undercut, but the orders ahead of ours clear within this many minutes
+                                     # of the item's normal flow: wait instead of relisting. Fills go to the best
+                                     # price first, so a small order ahead only delays us; relisting would give
+                                     # up 0.1+ coins a unit, cost a cooldown, and invite the next undercut.
 
 
 # ------------------------------------------------------------------ parsing
@@ -307,10 +315,12 @@ class Decision:
 
 
 def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-               now: float | None = None, margin=None, top: float | None = None) -> Decision:
+               now: float | None = None, margin=None, top: float | None = None,
+               wait_min: float | None = None) -> Decision:
     """An open BUY order: keep it, move it to the new top (outbid), or give up.
     margin(buy_price) -> profit fraction; default = flipping this item (crafts pass their own).
-    top: the top buy order that really competes (bait-free); default the raw top."""
+    top: the top buy order that really competes (bait-free); default the raw top.
+    wait_min: minutes until the orders ahead of ours have filled at the item's normal flow (queue_minutes)."""
     now = now or time.time()
     if o.done:
         return Decision("keep", "filled; claim")
@@ -321,10 +331,13 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
         return Decision("keep", "no market data")
     top = product.bid if top is None else top
     margin = margin or (lambda b: flip_margin(b, product.ask - TICK, tax))
+    keep = ts.min_margin * ts.keep_margin_frac
+    if margin(o.price) < keep:
+        return Decision("cancel", f"spread closed: under {keep:.1%} even at our price")
     if top <= o.price + TICK / 2:
-        if margin(o.price) < 0:
-            return Decision("cancel", "spread closed: no profit even at our price")
         return Decision("keep", "top order")
+    if wait_min is not None and wait_min <= ts.queue_wait_min:
+        return Decision("keep", f"outbid, but the orders ahead fill in ~{wait_min:.1f} min; waiting")
     new_price = top + TICK
     if margin(new_price) < ts.min_margin:
         return Decision("cancel", f"outbid to {top:,.1f}; not worth chasing")
@@ -334,9 +347,11 @@ def decide_buy(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: 
 
 
 def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts: TraderSettings,
-                now: float | None = None, best: float | None = None, dip: bool = False) -> Decision:
+                now: float | None = None, best: float | None = None, dip: bool = False,
+                wait_min: float | None = None) -> Decision:
     """An open SELL offer: keep it, or move it under the new best offer if that still clears our floor.
-    best: the best offer that really competes (bait-free); default the raw best offer."""
+    best: the best offer that really competes (bait-free); default the raw best offer.
+    wait_min: minutes until the offers ahead of ours have filled at the item's normal flow (queue_minutes)."""
     now = now or time.time()
     if o.done:
         return Decision("keep", "filled; claim")
@@ -348,6 +363,8 @@ def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts:
     it = ledger.get(pid)
     if it.lot.qty <= 0:
         return Decision("keep", "not ours (no ledger stock); leaving it alone")
+    if wait_min is not None and wait_min <= ts.queue_wait_min:
+        return Decision("keep", f"undercut, but the offers ahead fill in ~{wait_min:.1f} min; waiting")
     floor = sell_floor(it.lot, tax, ts, now, dip)
     if best - TICK < floor:
         if best - TICK < cut_floor(it.lot, tax, ts):
@@ -357,6 +374,20 @@ def decide_sell(o: OrderInfo, product, tax: float, ledger: Ledger, pid: str, ts:
     if not ledger.can_relist(pid, ts, now):
         return Decision("keep", "undercut, relist cooling down")
     return Decision("relist", f"undercut ({o.price:,.1f} > {best:,.1f})")
+
+
+def queue_minutes(levels: list, price: float, side: str, flow_week: float) -> float | None:
+    """Minutes until every order priced better than ours has filled, at the item's normal flow. Fills go to the
+    best price first, so the whole flow of that side (not just our share of it) eats the queue ahead of us.
+    side "BUY" (levels = buy orders, best first; flow = instant sells) or "SELL" (sell offers; instant buys).
+    None without a book or flow."""
+    if not levels or not flow_week or flow_week <= 0:
+        return None
+    if side == "BUY":
+        ahead = sum(l["amount"] for l in levels if l["pricePerUnit"] > price + TICK / 2)
+    else:
+        ahead = sum(l["amount"] for l in levels if l["pricePerUnit"] < price - TICK / 2)
+    return ahead / (flow_week / (7 * 24 * 60))
 
 
 def price_ok(seen: float, expected: float, ts: TraderSettings) -> bool:

@@ -1599,5 +1599,38 @@ class RejoinTest(unittest.TestCase):
         bzauto._SERVER["reboot"] = 0.0
 
 
+
+class QueueClockTest(unittest.TestCase):
+    """bzauto.Trader.queue_min: wait behind a short queue, but not forever (a rival re-posting small orders)."""
+
+    def setUp(self):
+        from bz import data, trader as T
+        lv = lambda xs: [{"amount": a, "pricePerUnit": p, "orders": 1} for p, a in xs]
+        prod = data.parse_bazaar({"success": True, "products": {"X": {
+            "sell_summary": lv([(101.0, 3), (100.0, 50)]), "buy_summary": lv([(110.0, 2), (115.0, 50)]),
+            "quick_status": {"sellOrders": 1, "buyOrders": 1, "sellMovingWeek": 10_080, "buyMovingWeek": 10_080}}}})
+        self.t = types.SimpleNamespace(products=prod, ledger=T.Ledger(os.path.join(tempfile.mkdtemp(), "s.json")),
+                                       ts=T.TraderSettings(), T=T, queue_since={})
+        self.qm = lambda *a: bzauto.Trader.queue_min(self.t, *a)
+
+    def test_waits_then_gives_up(self):
+        now = [1000.0]
+        with mock.patch.object(bzauto.time, "time", lambda: now[0]):
+            self.assertAlmostEqual(self.qm("X", "BUY", 100.0), 3.0)       # 3 units ahead at 1/min
+            now[0] += bzauto.QUEUE_WAIT_MAX_S - 1
+            self.assertAlmostEqual(self.qm("X", "BUY", 100.0), 3.0)
+            now[0] += 2
+            self.assertIsNone(self.qm("X", "BUY", 100.0))                # waited long enough: relist as before
+            self.assertEqual(self.qm("X", "BUY", 101.0), 0.0)            # back on top: the clock resets
+            self.assertAlmostEqual(self.qm("X", "BUY", 100.0), 3.0)
+
+    def test_real_queue_and_craft_ingredients_are_not_waited_on(self):
+        self.assertEqual(self.qm("X", "SELL", 115.0), 2.0)
+        self.assertNotIn(("X", "BUY"), self.t.queue_since)
+        self.t.ledger.get("X").craft_to = "Y"
+        self.assertIsNone(self.qm("X", "BUY", 100.0))                    # a craft group chases its ingredients
+        self.assertEqual(self.qm("X", "SELL", 115.0), 2.0)               # (its product's offer still waits)
+
+
 if __name__ == "__main__":
     unittest.main()
