@@ -4,6 +4,7 @@ Read-only prototype scan (2026-12-17). Nothing here buys, crafts or lists.
     python -m bz.ahcraft                     scan: the best crafts right now
     python -m bz.ahcraft --all-unlocked      include recipes your account can't craft yet
     python -m bz.ahcraft --share 0.25        share of an item's daily AH sales you expect to win
+    python -m bz.ahcraft --results           how the crafts \\bzauto made really sold (bazaar/ah_flips.json)
 
 Why it can beat Bazaar-only crafts: the product sells on the AH, so it uses no Bazaar sell slot, and AH margins are
 wider because fewer people bother (crafting, then listing, then waiting). Why it can lose: AH buyers are few,
@@ -206,6 +207,30 @@ def _f(n) -> str:
     return f"{n:.0f}"
 
 
+def results(items) -> str:
+    """Crafts the trader made (AH ledger entries with src=craft): realised vs planned."""
+    cr = [it for it in items if it.get("src") == "craft"]
+    if not cr:
+        return "No AH crafts yet (\\bzauto max / run ... ah <cap> makes them)."
+    sold = [it for it in cr if it.get("status") == "sold"]
+    out = [f"{len(cr)} crafted: {len(sold)} sold, {sum(1 for it in cr if it.get('status') == 'listed')} listed, "
+           f"{sum(1 for it in cr if it.get('status') == 'bought')} waiting to be listed"]
+    if sold:
+        prof = sum(ahflip.net(it["sold_price"], it.get("listed_hours", 48)) - it["cost"] for it in sold)
+        plan = sum(it.get("plan_proceeds", 0) - it["cost"] for it in sold if it.get("plan_proceeds"))
+        hrs = sorted((it["sold_at"] - it["bought_at"]) / 3600 for it in sold if it.get("sold_at"))
+        out.append(f"realised {_f(prof)} after fees (planned {_f(plan)}); median {hrs[len(hrs) // 2]:.1f} h from "
+                   f"crafted to sold" if hrs else f"realised {_f(prof)}")
+    by = {}
+    for it in cr:
+        by.setdefault(it["name"], []).append(it)
+    for name, its in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        s_ = [it for it in its if it.get("status") == "sold"]
+        p = sum(ahflip.net(it["sold_price"], it.get("listed_hours", 48)) - it["cost"] for it in s_)
+        out.append(f"  {name[:30]:30} made {len(its):3}  sold {len(s_):3}  profit {_f(p):>8}")
+    return "\n".join(out)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Bazaar -> AH craft scan (read-only)")
     ap.add_argument("--top", type=int, default=30)
@@ -214,9 +239,13 @@ def main(argv=None):
     ap.add_argument("--share", type=float, default=SHARE, help=f"share of daily AH sales you win (default {SHARE})")
     ap.add_argument("--no-cofl", action="store_true")
     ap.add_argument("--no-execution", action="store_true", help="don't add the measured buy-order chase")
+    ap.add_argument("--results", action="store_true", help="how the trader's AH crafts really sold")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    if a.results:
+        print(results(ahflip.Ledger().items))
+        return
     globals()["SHARE"] = a.share
 
     products, _ = load_bazaar()

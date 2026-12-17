@@ -512,10 +512,11 @@ class Sniper:
         self.off = False
         self.handling = False
         self.sniped = 0
+        self.reserved = 0.0                         # AH cap coins bzauto has in Bazaar->AH craft ingredients
 
     def budget(self):
         """Most a snipe may cost now (read by the feed thread: uses the purse read in the main thread)."""
-        room = self.cap - self.fl.led.tied_up()
+        room = self.cap - self.fl.led.tied_up() - self.reserved
         return max(0.0, min(room, self.purse) if self.purse is not None else room)
 
     def hot(self):

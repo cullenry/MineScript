@@ -1632,5 +1632,119 @@ class QueueClockTest(unittest.TestCase):
         self.assertEqual(self.qm("X", "SELL", 115.0), 2.0)               # (its product's offer still waits)
 
 
+
+class AhCraftSimTest(unittest.TestCase):
+    """Bazaar -> AH craft: 2 Enchanted Coal + 1 Enchanted Iron -> 1 Tarantula Helmet (made-up recipe), sold on the AH:
+    buy orders for one unit, Quick Craft, hand the helmet to the AH ledger (the sniper lists it from there)."""
+
+    def setUp(self):
+        from bz import ahflip as AF
+        from test_ahcraft import FakeHist, FakeMarket
+        self.tmp = tempfile.mkdtemp()
+        bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
+        bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
+        self.m = mock.patch.object(bzauto.m, "execute", create=True)
+        self.exec = self.m.start()
+        bz = self.bz = FakeBazaar(bid=100_000.0, ask=110_000.0)
+        bz.add("ENCHANTED_IRON", "Enchanted Iron", 300_000.0, 320_000.0)
+        bz.recipes["TARANTULA_HELMET"] = ({"ENCHANTED_COAL": 2, "ENCHANTED_IRON": 1}, 1)
+        self.exec.side_effect = bz.execute
+        t = self.t = make_trader(bz, self.tmp)
+        bz.add("TARANTULA_HELMET", "Tarantula Helmet", 0.0, 0.0)      # (for the fake menus only: NOT a Bazaar product)
+        t.purse = lambda: 100_000_000
+        t.pick_flips = lambda cap, free: []
+        t.exec_costs = lambda: {}
+        t.recipes = [{"output": "TARANTULA_HELMET", "count": 1, "requires": [],
+                      "ingredients": {"ENCHANTED_COAL": 2, "ENCHANTED_IRON": 1}}]
+        hist = FakeHist([1_000_000.0] * 30)
+        hist.sales["TARANTULA_HELMET"] = hist.sales.pop("BOOTS")
+        market = FakeMarket(low=1_050_000.0)
+        market.by_key = {"TARANTULA_HELMET": market.by_key["BOOTS"]}
+        self.led = AF.Ledger(os.path.join(self.tmp, "ah.json"))
+        fl = types.SimpleNamespace(led=self.led, market=market, hist=hist, cofl=None)
+        t.ah = types.SimpleNamespace(fl=fl, off=False, feed=types.SimpleNamespace(primed=True), cap=50_000_000,
+                                     reserved=0.0, next_at=time.time() + 999)
+
+    def tearDown(self):
+        self.m.stop()
+
+    def order(self, side, name):
+        return next((o for o in self.bz.orders if o["side"] == side and o["name"] == name), None)
+
+    def cycle(self):
+        self.t.cycle()
+        flush(self.t, self.bz)
+
+    def test_buy_craft_hand_over(self):
+        t, bz = self.t, self.bz
+        self.cycle()
+        coal, iron = self.order("BUY", "Enchanted Coal"), self.order("BUY", "Enchanted Iron")
+        self.assertEqual((coal["amount"], iron["amount"]), (2, 1))           # one unit's ingredients
+        for pid in ("ENCHANTED_COAL", "ENCHANTED_IRON"):
+            it = t.ledger.get(pid)
+            self.assertEqual((it.craft_to, it.craft_n), ("TARANTULA_HELMET", 1))
+            self.assertGreater(it.craft_ah, 900_000)
+            it.buy_started -= 60
+        t.spent_cycle = 0.0                                                # (a new cycle)
+        self.assertEqual(t.committed(t.last_orders), 0.0)                 # the AH cap pays, not the Bazaar's
+        self.assertGreater(t.ah.reserved, 0.0)
+        cost = 2 * coal["price"] + iron["price"]
+        self.assertGreater(t.margin_for("ENCHANTED_COAL", coal["price"]), 0.25)
+
+        coal["filled"], iron["filled"] = 2, 1
+        self.cycle()
+        self.assertEqual(bz.crafted, ["TARANTULA_HELMET"])
+        self.assertEqual(len(self.led.items), 1)
+        it = self.led.items[0]
+        self.assertEqual((it["key"], it["status"], it["src"]), ("TARANTULA_HELMET", "bought", "craft"))
+        self.assertAlmostEqual(it["cost"], cost)
+        self.assertLess(it["target"], 1_050_000.0)                         # under the cheapest BIN
+        self.assertEqual(t.ledger.get("TARANTULA_HELMET").lot.qty, 0)      # not Bazaar stock
+        self.assertIsNone(self.order("SELL", "Tarantula Helmet"))          # never offered on the Bazaar
+        self.cycle()
+        with open(bzauto.LOG_FILE, encoding="utf-8") as f:
+            self.assertIn("craft group TARANTULA_HELMET over", f.read())    # the first plan ended...
+        new = [o for o in bz.orders if o["side"] == "BUY" and o["filled"] == 0]
+        self.assertEqual(len(new), 2)                                      # ...and a second unit started (limit 2)
+
+    def test_respects_slots_and_per_item_limit(self):
+        import ahflip as AFS
+        t = self.t
+        for i in range(AFS.MAX_AUCTIONS - bzauto.AHCRAFT_SNIPE_SLOTS):
+            self.led.items.append({"key": f"X{i}", "status": "listed", "cost": 1.0})
+        self.cycle()
+        self.assertEqual(self.bz.orders, [])                               # auction slots full (snipes keep 3)
+        self.led.items = [{"key": "TARANTULA_HELMET", "status": "listed", "cost": 1.0}] * 2
+        t.ah_scan_at = 0
+        self.cycle()
+        self.assertEqual(self.bz.orders, [])                               # already 2 of it on the AH
+
+    def test_without_the_ah_it_holds_the_ingredients(self):
+        t = self.t
+        self.cycle()
+        for o in self.bz.orders:
+            o["filled"] = o["amount"]
+        for pid in ("ENCHANTED_COAL", "ENCHANTED_IRON"):
+            t.ledger.get(pid).buy_started -= 60
+        t.ah = None
+        self.cycle()
+        self.assertEqual(self.bz.crafted, [])
+        self.assertIsNone(self.order("SELL", "Enchanted Coal"))            # an ingredient of a running group
+
+
+
+class MaxCommandTest(unittest.TestCase):
+    def test_splits_the_purse(self):
+        got = {}
+        from bz import ahflip as AF, trader as TR
+        with mock.patch.object(bzauto, "scoreboard_lines", return_value=["Purse: 180,000,000"]), \
+                mock.patch.object(TR, "Ledger", return_value=types.SimpleNamespace(items={})), \
+                mock.patch.object(AF, "Ledger", return_value=types.SimpleNamespace(tied_up=lambda: 0.0)), \
+                mock.patch.object(bzauto, "cmd_trade", side_effect=lambda gui, args, dry: got.update(a=args, d=dry)):
+            bzauto.cmd_max(None, ["afk"])
+        self.assertEqual(got["a"], ["45.00m", "fixed", "ah", "126.00m", "afk"])    # 180m: 45m Bazaar, 95% - 45m AH
+        self.assertFalse(got["d"])
+
+
 if __name__ == "__main__":
     unittest.main()

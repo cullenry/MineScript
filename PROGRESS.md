@@ -27,6 +27,27 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-17 18:00: `\bzauto max` (one command) + Bazaar -> AH crafts automated
+- The user wanted one simple command for the most profit from a 180m purse. `\bzauto max [afk]` reads purse + the
+  trader's Bazaar stock + AH items. The Bazaar gets min(MAX_BAZAAR_CAP 45m, 40% of total), "fixed" (it saturates
+  past that). The AH (snipes + crafts) gets the rest less 5% kept back. 180m -> `run 45m fixed ah 126m`.
+  Re-run `max` now and then to re-split the profit.
+- Bazaar -> AH crafts run inside bzauto when AH trading is on (t.ah = the Sniper). start_ah_crafts (cycle step 4,
+  before flips) takes rows from bz.ahcraft.scan (every 5 min, using the snipe watcher's market and history) when they
+  have no flags, ROI >= 25%, profit >= 150k and >= 4 AH sales/day. It starts a ONE-unit craft group (ItemState.
+  craft_ah = planned proceeds) with ingredient buy orders, limited to AHCRAFT_ORDER_SLOTS 5 Bazaar slots, 3 of the
+  14 auction slots kept for snipes, and at most 2 of an item on the AH or being crafted. It's paid from the AH cap:
+  committed() leaves those ingredients out and Sniper.reserved holds them. Quick Craft as usual, then ah_handoff
+  moves the item (by its new uuid) into ah_flips.json as status "bought", src "craft", with the scan's target. The
+  sniper's housekeeping lists, reprices, claims and books it. One unit per group because an inventory click moves a
+  whole stack into the auction. margin_for and craft_pays use AH proceeds for these groups. A failed craft blocks
+  the item for 24 h. Without `ah` the ingredients are held, not crafted. Non-Bazaar stock is never offered.
+- Instant buy (visitors.bazaar_buy) was NOT used: it never succeeded in game (visitors.log "got 0"), so the
+  proven buy-order path is used instead.
+- `python -m bz.ahcraft --results` = how the crafts really sold. Tests: AhCraftSimTest (3), MaxCommandTest,
+  test_ahcraft results. All 251 OK. Deployed. Not yet run in game: the first live AH-craft listing goes through
+  ahflip.list_item, which is proven on snipes.
+
 ## 2026-12-17 17:00: Bazaar -> AH craft prototype (read-only scan); "are we maxed?" review
 - Compared against Coflnet's flipping guides (sky.coflnet.com/guides/best-flipping-strategy and the related ones).
   They claim 5-10%/day at 20m+. The trader makes ~50m/day on 40m in ~12.5 h of running. Planner grid: 40m/14 slots

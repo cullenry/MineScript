@@ -10,6 +10,8 @@ Usage (in-game chat):
   \\bzauto run <capital> slots 21 -> your order limit, if it isn't 14 + 7 per Bazaar Flipper level in unlocks.json
                             (it lowers it itself if Hypixel says "too many orders")
   \\bzauto finish          -> stop buying: cancel the trader's buy orders, sell what it holds, stop when all sold
+  \\bzauto max [afk]       -> ONE COMMAND: reads your purse, gives the Bazaar what it can use (~45m) and the AH
+                             (snipes + Bazaar->AH crafts) the rest, keeps 5% back. afk = leave the server on an alarm
   \\bzauto status          -> what the trader owns (ledger) and realised profit
   \\bzauto exec            -> execution quality: quoted vs realised spread, adverse selection, per-item costs
   \\bzauto record          -> logs every menu you open + chat to bazaar/gui_record.txt (for fixing menu labels)
@@ -98,6 +100,23 @@ ANVIL_LEFT, ANVIL_RIGHT, ANVIL_OUT, ANVIL_GO = 29, 33, 13, 22   # /av menu slots
 MAX_CLICKS_PER_PASS = 150   # Quick Craft is one click per craft (~1.1 s): a long chain is crafted over several cycles
 CRAFT_SPARE_SLOTS = 2       # a multi-ingredient craft buys only what fits in the inventory at once (every ingredient
                             # plus the product, 64 a stack), keeping this many slots free for other claims
+# Bazaar -> AH crafts (bz/ahcraft.py; only with `ah <cap>` or \bzauto max): buy the ingredients by Bazaar buy order,
+# Quick Craft ONE unit, hand it to the AH ledger; the sniper's housekeeping lists it (BIN), reprices it and collects.
+AHCRAFT = True
+AHCRAFT_ORDER_SLOTS = 5     # Bazaar order slots AH-craft ingredients may use at once (the rest stay for flips)
+AHCRAFT_SNIPE_SLOTS = 3     # of the 14 auction slots, always leave this many free for snipes
+AHCRAFT_PER_ITEM = 2        # at most this many of one item listed or being crafted (don't flood its market)
+AHCRAFT_NEW_PER_CYCLE = 2
+AHCRAFT_MIN_ROI = 0.25      # stricter than the scan: a live AH sale is slower and less certain than a Bazaar one
+AHCRAFT_MIN_PROFIT = 150_000
+AHCRAFT_MIN_PER_DAY = 4.0   # AH sales a day
+AHCRAFT_SCAN_S = 300        # re-run the scan at most this often (the market comes from the snipe watcher)
+AHCRAFT_BLOCK_S = 86400     # a craft that failed (Quick Craft didn't offer it, ...) isn't tried again for this long
+# \bzauto max: one command. Reads purse + what the trader and the AH hold, gives the Bazaar what it can use (it
+# saturates ~40-50m on 14 slots: planner grid 2026-12-17) and the AH (snipes + crafts) the rest.
+MAX_BAZAAR_CAP = 45e6
+MAX_BAZAAR_SHARE = 0.4      # ...but never more than this share of the total
+MAX_RESERVE = 0.05          # kept back in the purse
 EXECUTION_COSTS = True      # plan with the costs measured from the trader's own fills (bz/execution.py: outbid
                             # chase, undercut slip, adverse selection), not the quoted spread. `\bzauto exec` = report
 QUEUE_WAIT_MAX_S = 600      # outbid/undercut by orders that fill within TraderSettings.queue_wait_min: wait at most
@@ -405,6 +424,9 @@ class Trader:
         self.last_orders = []
         self.cancelled = set()
         self.queue_since = {}              # (pid, side) -> when we started waiting behind a short queue
+        self.ah = None                     # the AH Sniper (ahflip.py) when AH trading is on: crafts hand items to it
+        self.ah_rows, self.ah_scan, self.ah_scan_at = [], {}, 0.0   # last Bazaar -> AH craft scan
+        self.ah_blocked = {}               # AH craft output -> don't plan it again before this time
         self.me = m.player_name() if hasattr(m, "player_name") else ""
         self.anchor = self.last_pos = self.expect_rot = None
         self.hotbar = None
@@ -1175,6 +1197,11 @@ class Trader:
         """Profit fraction of buying pid at buy_price: as a flip, or, for a craft ingredient, of the WHOLE recipe
         (every ingredient: what's held at its cost, what's still to buy at the current top bid +0.1)."""
         it = self.ledger.items.get(pid)
+        if it and it.craft_to and it.craft_ah > 0:      # sold on the AH: its proceeds after AH fees
+            per_craft = self.craft_cost(it.craft_to, {pid: buy_price})
+            if per_craft is None or per_craft <= 0:
+                return -1.0
+            return (self.ah_proceeds(it.craft_to) * max(1, it.craft_count) - per_craft) / per_craft
         if it and it.craft_to:
             sell = self.sell_value(it.craft_to)
             per_craft = self.craft_cost(it.craft_to, {pid: buy_price})
@@ -1392,6 +1419,11 @@ class Trader:
 
     def craft_pays(self, out, members):
         """For a group that was given up: is a complete set worth more crafted than sold as ingredients?"""
+        if self.ah_group(out):
+            cnt = max(1, next(iter(members.values())).craft_count)
+            as_ingredients = sum(it.craft_q * max(0.0, (getattr(self.products.get(pid), "ask", 0) or 0) - 0.1)
+                                 for pid, it in members.items())
+            return self.ah is not None and self.ah_proceeds(out) * cnt >= as_ingredients
         o = self.products.get(out)
         if not o or not o.ask or self.anvil_refused(out):
             return False
@@ -1404,6 +1436,8 @@ class Trader:
         """Give up a craft plan as a unit: its open buys get cancelled, complete sets still get crafted when that
         beats selling the ingredients, and the rest is sold."""
         members = self.craft_members(out)
+        if members and any(it.craft_ah > 0 for it in members.values()):
+            self.ah_blocked[out] = time.time() + AHCRAFT_BLOCK_S
         if members and not all(it.craft_stop for it in members.values()):
             for it in members.values():
                 it.craft_stop = True
@@ -1419,7 +1453,7 @@ class Trader:
                     f"chain (not on the Bazaar): they're yours now; their cost is booked as a loss")
                 self.ledger.sold(pid, it.lot.qty, 0.0)
             it.craft_to, it.craft_q, it.craft_count, it.craft_n, it.craft_stop = "", 0, 1, 0, False
-            it.craft_steps, it.craft_mid = [], False
+            it.craft_steps, it.craft_mid, it.craft_ah = [], False, 0.0
         self.craft_fails.pop(out, None)
         self.ledger.save()
 
@@ -1485,6 +1519,11 @@ class Trader:
         if self.dry:
             say(f"§7DRY: would craft {k} {oname} from {iname}")
             return 0
+        ah = self.ah_group(out)
+        if ah and self.ah is None:
+            log(f"AH craft {out}: AH trading is off this run; holding the ingredients until it's on")
+            return 0
+        before = {sl.uuid for sl in self.gui.inventory() if sl.sb_id == out and sl.uuid} if ah else set()
         if not self.quick_craft(out, k):
             return 0
         after = self.inventory_counts()
@@ -1498,6 +1537,8 @@ class Trader:
                 it.craft_n = max(0, it.craft_n - crafted)
             self.ledger.bought(out, crafted * cnt, cost / cnt)
             self.ledger.save()
+            if ah:
+                self.ah_handoff(out, crafted * cnt, cost / cnt, before)
             used = " + ".join(f"{crafted * it.craft_q:,} {self.names.get(pid, pid)}" for pid, it in members.items())
             say(f"§aCrafted§7 {crafted * cnt:,} {oname} from {used}", VERBOSE)
         else:
@@ -2152,11 +2193,20 @@ class Trader:
     def committed(self, orders, cancelled=()):
         """Coins tied up by the trader: its open buy orders + stock it holds or has listed (at cost) +
         buys placed this cycle (not in the `orders` snapshot yet). The cap applies to this total."""
+        ah = self.ah_members()                         # Bazaar -> AH craft ingredients count against the AH cap
         open_buys = sum(o.remaining * o.price for o in orders
-                        if o.side == "BUY" and o.slot not in cancelled and self.is_ours(o))
+                        if o.side == "BUY" and o.slot not in cancelled and self.is_ours(o)
+                        and self.pid_of(o.name) not in ah)
         held = sum(it.lot.qty * it.lot.cost for pid, it in self.ledger.items.items()
-                   if pid not in self.no_trade)       # \\farm's crops weren't bought with the cap's coins
+                   if pid not in self.no_trade and pid not in ah)   # \\farm's crops weren't bought with the cap's coins
         return open_buys + held + self.spent_cycle
+
+    def ah_cost(self, orders, cancelled=()):
+        """Coins in Bazaar -> AH craft ingredients: their open buy orders + what's held (the AH cap pays for them)."""
+        ah = self.ah_members()
+        buys = sum(o.remaining * o.price for o in orders if o.side == "BUY" and o.slot not in cancelled
+                   and self.is_ours(o) and self.pid_of(o.name) in ah)
+        return buys + sum(self.ledger.items[p].lot.qty * self.ledger.items[p].lot.cost for p in ah)
 
     def cycle(self):
         self.spent_cycle = 0.0
@@ -2328,6 +2378,11 @@ class Trader:
             have = it.lot.qty if self.in_storage(pid) else inv.get(pid, 0)   # storage: the amount is typed in
             if it.lot.qty <= 0:
                 continue
+            if pid not in self.products:
+                if self.unlisted.get(pid) != "not a Bazaar item":
+                    self.unlisted[pid] = "not a Bazaar item"
+                    log(f"not listing {self.names.get(pid, pid)}: not a Bazaar item (an AH craft? needs `ah <cap>`)")
+                continue
             if have <= 0 or n_orders >= self.slots_max:
                 why = (f"not found in the inventory (the ledger says {it.lot.qty:,})" if have <= 0
                        else f"all {self.slots_max} order slots are in use")
@@ -2425,6 +2480,17 @@ class Trader:
             log(f"budget {budget:,.0f} too small for new orders")
             return
         start_spent = self.spent_cycle
+        if self.ah is not None and AHCRAFT:
+            try:
+                free -= self.start_ah_crafts(orders, cancelled, free)
+            except (Stop, SnipeNow, UserActive, ServerMoved):
+                raise
+            except Exception as e:
+                log(traceback.format_exc())
+                say(f"§cAH crafts skipped this cycle: {e} §7(see trader.log)")
+            if free <= 0:
+                return
+        start_spent = self.spent_cycle
         chain_placed = False
         for p in self.pick_flips(budget, free)[: self.ts.max_new_per_cycle]:
             left = budget - (self.spent_cycle - start_spent)
@@ -2455,7 +2521,7 @@ class Trader:
                 for i, q in ings:              # the group: every ingredient points at the same product
                     it = self.ledger.get(i)
                     it.craft_to, it.craft_q, it.craft_count, it.craft_n, it.craft_stop = out, q, p.opp.count, n, False
-                    it.craft_steps, it.craft_mid = full, False
+                    it.craft_steps, it.craft_mid, it.craft_ah = full, False, 0.0
                 log(f"craft plan: {n} x {self.names.get(out)} from "
                     + " + ".join(f"{n * q:,} {self.names.get(i)}" for i, q in ings)
                     + ("".join(f" -> {n * c * k:,} {self.names.get(a)}" for a, c, k, _ in steps) if steps else ""))
@@ -2507,12 +2573,142 @@ class Trader:
             log(f"execution costs unavailable: {e}")
             return {}
 
-    def pick_flips(self, capital, free_slots):
-        e = self.engine
+    def busy_items(self):
+        """Items a new plan must not touch: open orders, stock, blocked, running craft groups and their chains."""
         busy = {pid for pid, it in self.ledger.items.items()
                 if it.buy_started or it.rebuy or it.lot.qty or it.blocked_until > time.time()}
         busy |= {it.craft_to for it in self.ledger.items.values() if it.craft_to}      # a running craft group
         busy |= self.chain_items()                                                    # ...and what its chain crafts
+        return busy
+
+    # ---------------- Bazaar -> AH crafts
+    def ah_group(self, out):
+        return any(it.craft_ah > 0 for it in self.craft_members(out).values())
+
+    def ah_groups(self):
+        return [o for o in self.craft_groups() if self.ah_group(o)]
+
+    def ah_members(self):
+        return {pid for pid, it in self.ledger.items.items() if it.craft_to and it.craft_ah > 0}
+
+    def ah_proceeds(self, out):
+        """Coins one unit of an AH craft brings after AH fees: the latest scan, else what the plan expected."""
+        row = self.ah_scan.get(out)
+        if row is not None:
+            return row.proceeds
+        return max([it.craft_ah for it in self.craft_members(out).values()] + [0.0])
+
+    def ah_scan_rows(self):
+        """Bazaar -> AH crafts worth doing now (bz/ahcraft.py), from the snipe watcher's live market; cached."""
+        if time.time() - self.ah_scan_at < AHCRAFT_SCAN_S:
+            return self.ah_rows
+        from bz import ahcraft
+        fl = self.ah.fl
+        adj = self.exec_costs()
+        chase = lambda i: (adj.get(i) or adj.get("*") or (0.0, 0.0))[0]
+        rows, why = ahcraft.scan(self.products, self.names, self.recipes, {r["output"] for r in self.recipes},
+                                 fl.market, fl.hist, fl.cofl, chase)
+        try:
+            fl.cofl.save()
+        except Exception:
+            pass
+        self.ah_rows, self.ah_scan, self.ah_scan_at = rows, {r.output: r for r in rows}, time.time()
+        log("AH CRAFT SCAN " + "; ".join(f"{r.output} cost={r.unit_cost:,.0f} sells={r.target:,.0f} "
+                                         f"roi={r.roi:.0%} {r.per_day:.1f}/d {'+'.join(r.flags)}" for r in rows[:12]))
+        return rows
+
+    def start_ah_crafts(self, orders, cancelled, free):
+        """Plan Bazaar -> AH crafts: one unit each, ingredients by buy order. -> order slots used."""
+        sn = self.ah
+        if sn.off or self.dry or self.finish or not getattr(sn.feed, "primed", False):
+            return 0
+        import ahflip
+        fl = sn.fl
+        groups = self.ah_groups()
+        orders_used = sum(1 for o in orders if o.side == "BUY" and o.slot not in cancelled and self.is_ours(o)
+                          and self.pid_of(o.name) in self.ah_members())
+        room = min(free, AHCRAFT_ORDER_SLOTS - orders_used)
+        open_items = fl.led.open_items()
+        listing_room = ahflip.MAX_AUCTIONS - len(open_items) - len(groups) - AHCRAFT_SNIPE_SLOTS
+        reserved = self.ah_cost(orders, cancelled)
+        sn.reserved = reserved
+        money = sn.cap - fl.led.tied_up() - reserved
+        purse = self.purse()
+        if purse is not None:
+            money = min(money, purse - self.ts.reserve_coins)
+        if room < 1 or listing_room < 1 or money < 100_000:
+            return 0
+        busy = self.busy_items()
+        used = placed = 0
+        for r in self.ah_scan_rows():
+            if placed >= AHCRAFT_NEW_PER_CYCLE or listing_room < 1:
+                break
+            out, ings = r.output, list(r.ingredients.items())
+            same = sum(1 for it in open_items if it.get("key") == out) + (1 if out in groups else 0)
+            if (r.flags or r.roi < AHCRAFT_MIN_ROI or r.profit < AHCRAFT_MIN_PROFIT or r.per_day < AHCRAFT_MIN_PER_DAY
+                    or same >= AHCRAFT_PER_ITEM or out in busy or self.ah_blocked.get(out, 0) > time.time()
+                    or any(i in busy or i in self.no_trade for i, _ in ings) or len(ings) > room - used
+                    or (NO_TRADE_PREFIXES and any(x.startswith(NO_TRADE_PREFIXES) for x in [out] + [i for i, _ in ings]))
+                    or self.craft_fit(ings, r.count) < 1):
+                continue
+            targets = {i: self.buy_target(i, q) for i, q in ings}
+            prices = {i: t[0] for i, t in targets.items()}
+            if not all(prices.values()):
+                continue
+            cost = sum(q * prices[i] for i, q in ings)
+            if cost * (1 + self.ts.price_tolerance) > money:
+                continue
+            for i, q in ings:
+                it = self.ledger.get(i)
+                it.craft_to, it.craft_q, it.craft_count, it.craft_n, it.craft_stop = out, q, r.count, 1, False
+                it.craft_steps, it.craft_mid, it.craft_ah = [], False, r.proceeds
+            say(f"§bAH craft§7: {self.names.get(out, out)} (~{cost:,.0f} of ingredients -> sells ~{r.target:,.0f}, "
+                f"{r.per_day:.0f}/day on the AH)", VERBOSE)
+            log(f"AH CRAFT plan {out}: " + " + ".join(f"{q} {i} @ {prices[i]}" for i, q in ings)
+                + f" = {cost:,.0f}; sells {r.target:,.0f} (proceeds {r.proceeds:,.0f}), {r.per_day:.1f}/day, {r.basis}")
+            ok = 0
+            for i, q in ings:
+                if self.place_buy(i, q, prices[i], jumped=targets[i][1]):
+                    ok += 1
+                    used += 1
+                elif self.cooling():
+                    break
+                else:
+                    self.drop_group(out, f"couldn't place the {self.names.get(i)} order")
+                    break
+            if not ok:
+                self.end_group(out)
+                continue
+            busy |= {out} | {i for i, _ in ings}
+            money -= cost
+            sn.reserved += cost                # (snipes see it at once, not only next cycle)
+            placed += 1
+            listing_room -= 1
+        return used
+
+    def ah_handoff(self, out, units, unit_cost, before):
+        """A crafted AH item: move it from the Bazaar ledger to the AH ledger (status bought), where the sniper's
+        housekeeping lists it. Each unit is its own entry, matched by its item uuid."""
+        fl = self.ah.fl
+        row = self.ah_scan.get(out)
+        new = [sl.uuid for sl in self.gui.inventory() if sl.sb_id == out and sl.uuid and sl.uuid not in before]
+        for i in range(units):
+            fl.led.items.append({"item_uuid": new[i] if i < len(new) else "", "item_id": out, "key": out,
+                                 "name": self.names.get(out, out), "cost": unit_cost,
+                                 "target": float(row.target) if row else 0.0, "bought_at": time.time(),
+                                 "status": "bought", "src": "craft",
+                                 "plan_proceeds": float(row.proceeds) if row else 0.0,
+                                 "plan_per_day": float(row.per_day) if row else 0.0})
+        fl.led.save()
+        self.ledger.get(out).lot = self.T.Lot()          # (its profit is booked by the AH ledger when it sells)
+        self.ledger.save()
+        self.ah.next_at = min(self.ah.next_at, time.time() + 5)   # list it at the next housekeeping, soon
+        log(f"AH CRAFT handoff {units} x {out} at {unit_cost:,.0f} each (uuids {new})")
+        say(f"§bAH craft§7: made {units} {self.names.get(out, out)} at {unit_cost:,.0f}; listing it on the AH", VERBOSE)
+
+    def pick_flips(self, capital, free_slots):
+        e = self.engine
+        busy = self.busy_items()
         settings = e.Settings(tax=self.tax, slots=free_slots, max_cycles_per_day=PLAN_CYCLES_PER_DAY,
                               flip_hours=PLAN_FLIP_HOURS, max_hours=PLAN_MAX_HOURS,
                               max_position_frac=PLAN_MAX_POSITION, max_sell_hours=PLAN_MAX_SELL_HOURS,
@@ -2597,6 +2793,25 @@ def drop_lock():
         pass
 
 
+def cmd_max(gui, args):
+    """One command: split everything you have between the Bazaar (what it can use) and the AH (the rest)."""
+    from bz import ahflip as AF, fmt, trader as T
+    purse = T.parse_purse(scoreboard_lines())
+    if purse is None:
+        m.echo(f"{TAG} §cCan't read your purse from the sidebar (be in SkyBlock with the scoreboard on).")
+        return
+    held = sum(it.lot.qty * it.lot.cost for it in T.Ledger().items.values())
+    ah_held = AF.Ledger().tied_up()
+    total = purse + held + ah_held
+    bz = min(MAX_BAZAAR_CAP, total * MAX_BAZAAR_SHARE)
+    ah = max(0.0, total * (1 - MAX_RESERVE) - bz)
+    say(f"§fmax§7: purse {fmt.fmt(purse)} + Bazaar stock {fmt.fmt(held)} + AH items {fmt.fmt(ah_held)} = "
+        f"§f{fmt.fmt(total)}§7 -> Bazaar §f{fmt.fmt(bz)}§7, AH snipes + crafts §f{fmt.fmt(ah)}§7, "
+        f"{MAX_RESERVE:.0%} kept back")
+    cmd_trade(gui, [f"{bz / 1e6:.2f}m", "fixed", "ah", f"{ah / 1e6:.2f}m"] + [a for a in args if a.lower() == "afk"],
+              dry=False)
+
+
 def cmd_trade(gui, args, dry, finish=False):
     from bz import fmt
     cap = fmt.parse_amount(args[0]) if args else None
@@ -2642,6 +2857,7 @@ def _trade(gui, cap, dry, finish=False, compound=True, slots=None, ah_cap=None):
                 import ahflip
                 sniper = ahflip.Sniper(gui, events, ah_cap)
                 t.snipe_check = lambda: not t.user_recent() and sniper.hot()
+                t.ah = sniper                  # Bazaar -> AH crafts hand their products to it
             except Exception as e:
                 log(traceback.format_exc())
                 say(f"§cAH snipes unavailable: {e}")
@@ -3046,12 +3262,14 @@ def main(args):
         cmd_inv(gui)
     elif cmd in ("run", "dry"):
         cmd_trade(gui, rest, dry=(cmd == "dry"))
+    elif cmd == "max":
+        cmd_max(gui, rest)
     elif cmd == "finish":
         cmd_trade(gui, rest, dry=False, finish=True)
     elif cmd == "combine":
         cmd_combine(gui, rest)
     else:
-        m.echo(f"{TAG} §fCommands: §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, §e\\bzauto exec§7, "
+        m.echo(f"{TAG} §fCommands: §e\\bzauto max§7, §e\\bzauto dry [cap]§7, §e\\bzauto run [cap]§7, §e\\bzauto finish§7, §e\\bzauto status§7, §e\\bzauto exec§7, "
                f"§e\\bzauto record§7, §e\\bzauto screen§7, §e\\bzauto inv§7, §e\\bzauto combine")
 
 

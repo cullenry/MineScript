@@ -207,6 +207,8 @@ class ItemState:
     # never sold while the group runs), so their cost is tracked from step to step.
     craft_steps: list = field(default_factory=list)
     craft_mid: bool = False
+    craft_ah: float = 0.0             # >0: the product sells on the AUCTION HOUSE (bz/ahcraft.py), this many coins a
+                                      # unit after AH fees as planned. Crafted, it goes to the AH ledger (ahflip).
 
 
 class Ledger:

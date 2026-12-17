@@ -71,5 +71,15 @@ class AhCraftTest(unittest.TestCase):
         self.assertTrue(x.locked)
 
 
+    def test_results(self):
+        self.assertIn("No AH crafts", C.results([{"src": "snipe"}]))
+        items = [{"src": "craft", "name": "Boots", "status": "sold", "cost": 500_000.0, "sold_price": 1_000_000.0,
+                  "listed_hours": 12, "bought_at": 0.0, "sold_at": 7200.0, "plan_proceeds": 980_000.0},
+                 {"src": "craft", "name": "Boots", "status": "listed", "cost": 500_000.0}]
+        text = C.results(items)
+        self.assertIn("2 crafted: 1 sold, 1 listed", text)
+        self.assertIn("median 2.0 h", text)
+
+
 if __name__ == "__main__":
     unittest.main()
