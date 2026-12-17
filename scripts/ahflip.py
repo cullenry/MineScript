@@ -178,9 +178,17 @@ class Flipper(ahshop.Shop):
             fresh, *_ = self.F.resale(it["key"], self.market, self.hist, exclude=skip, me=self.me, cofl=self.cofl)
             if fresh:
                 tgt = min(tgt, fresh)
+        return max(round(tgt), round(self.floor_for(it)))
+
+    def floor_for(self, it):
+        """Lowest price for it now: cost + FLOOR_ROI, relaxing with age (list_floor). Held AH_DUMP_HOURS: no cost floor
+        (a bad buy, e.g. 2026-12-17's Diver's Shirt bought at 1.31m, selling for 0.65m, shouldn't hold a slot
+        forever), only a guard against a one-off mislisted cheap one: not under the low end of the key's sales."""
         held_h = (time.time() - it.get("bought_at", time.time())) / 3600
-        floor = self.F.list_floor(it["cost"], held_h, self.duration_for(it), FLOOR_ROI)
-        return max(round(tgt), round(floor))
+        if held_h >= self.F.AH_DUMP_HOURS:
+            _, _, _, p25 = self.hist.stats(it["key"])
+            return p25 * self.F.AH_DUMP_SALE_GUARD if p25 else 0.0
+        return self.F.list_floor(it["cost"], held_h, self.duration_for(it), FLOOR_ROI)
 
     def duration_for(self, it):
         _, per_day, _, _ = self.hist.stats(it["key"])
@@ -188,8 +196,8 @@ class Flipper(ahshop.Shop):
 
     def stale_price(self, it):
         """A listing up AH_STALE_HOURS with someone else's cheaper one still in front of it isn't going to sell: the
-        new price is just under that one, never under the floor (cost + FLOOR_ROI, relaxing as the item ages: see
-        list_floor). None = leave it (not stale, nothing cheaper, or the floor keeps it within AH_REPRICE_MIN_DROP)."""
+        new price is just under that one, never under floor_for (cost + FLOOR_ROI relaxing with age; none past
+        AH_DUMP_HOURS). None = leave it (not stale, nothing cheaper, or the floor keeps it within AH_REPRICE_MIN_DROP)."""
         now = time.time()
         if it.get("status") != "listed" or not self.market:
             return None
@@ -201,8 +209,7 @@ class Flipper(ahshop.Shop):
         if nxt is None or nxt.price >= listed:
             return None
         new = nxt.price - max(1.0, nxt.price * self.F.UNDERCUT)
-        held_h = (now - it.get("bought_at", now)) / 3600
-        floor = self.F.list_floor(it["cost"], held_h, self.duration_for(it), FLOOR_ROI)
+        floor = self.floor_for(it)
         new = max(round(new), round(floor))
         if new > listed * (1 - self.F.AH_REPRICE_MIN_DROP):
             return None

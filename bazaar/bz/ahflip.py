@@ -143,6 +143,8 @@ AH_CUT_HOURS = 96             # ...and from here to AH_MAX_LOSS under cost
 AH_MAX_LOSS = 0.10
 AH_STALE_HOURS = 6            # a listing this old with a cheaper one in front of it is cancelled and relisted under it
 AH_REPRICE_MIN_DROP = 0.02    # ...only when that lowers it at least 2% (each relist pays the listing fees again)
+AH_DUMP_HOURS = AH_CUT_HOURS  # held this long and still stale: no cost floor, it goes to the market price (a bad buy
+AH_DUMP_SALE_GUARD = 0.90     #   shouldn't hold a slot forever), but never under 90% of what the key's sales' p25 is
 
 
 def pick_duration(per_day):

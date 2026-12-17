@@ -330,6 +330,16 @@ class SellTest(unittest.TestCase):
         p = self.fl.stale_price(self.it)
         self.assertEqual(p, round(ahflip.list_floor(1.9e6, 7, self.fl.duration_for(self.it), ahflip_script.FLOOR_ROI)))
 
+    def test_a_bad_buy_held_past_the_dump_age_goes_to_market(self):
+        self._listed(ahflip.AH_DUMP_HOURS + 4)
+        self.it["cost"] = 2.4e6                                 # bought too dear: the market is 1.75m
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.75e6))
+        self.assertEqual(self.fl.stale_price(self.it), round(1.75e6 * (1 - ahflip.UNDERCUT)))   # a loss, but it sells
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 0.5e6))     # a one-off mislisted cheap one
+        self.assertEqual(self.fl.stale_price(self.it), round(1.7e6 * ahflip.AH_DUMP_SALE_GUARD))  # sales' p25 guard
+        self.it["bought_at"] = time.time() - 50 * 3600          # younger: the cost floor still holds
+        self.assertIsNone(self.fl.stale_price(self.it))
+
     def test_no_reprice_with_a_full_inventory(self):
         self._listed(7)
         self.fake.inv = {i: ("DIRT", f"d{i}", "Dirt") for i in range(36)}

@@ -48,8 +48,10 @@ Each entry records the date, what changed, decisions made, and what's next.
 - Decision (user): keep sniping when the auction slots are full. Hoarding snipes in the inventory is fine.
 - The cancel menu names ("Cancel Auction") are from memory, not recorded: watch ahflip.log for "no cancel button"
   dumps on the first run. Tests: 6 new (FakeAH has own-auction view + cancel). All 259 OK. Deployed.
-- Open: the floor holds an item listed above market for up to 96 h, then up to 10% under cost (Diver's Shirt will
-  sit there). Maybe let stale items past AH_CUT_HOURS go to market.
+- Then (user: "yeah fix"): a stale listing held >= AH_DUMP_HOURS (96 h, = AH_CUT_HOURS) has no cost floor. It goes
+  just under the cheapest competitor, but never under 90% of the key's sales p25 (AH_DUMP_SALE_GUARD; a guard
+  against a mislisted one-off). Both target_for and stale_price use `Flipper.floor_for`. The Diver's Shirt
+  (bought 2026-12-16 09:56) reaches 96 h on 2026-12-20. Tests 261 OK. Deployed.
 
 ## 2026-12-17 19:00: research: which money method to automate next (no code changed)
 - Baseline: trader ~4m/h (runs alongside anything), AH ~0.7m/h, farming at Farming 18 ~1m/h (estimate only).
