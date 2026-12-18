@@ -59,7 +59,7 @@ Each entry records the date, what changed, decisions made, and what's next.
   It swaps at gain >= 500k (SWAP_MIN_GAIN): cancel A (back to "bought", target = its listed price, `swapped_out`+1),
   then list B. sell_all now lists the best slot_rate first, not ledger order.
   Dry run on the live ledger: Monkey -> Honored Bone Necklace (+2.29m), Megalodon -> Bal (+2.60m after ~601k fee),
-  then no more. Tests 268 OK (3 swap tests). Deployed. Needs a \bzauto max restart.
+  then no more. Tests 271 OK (3 swap tests). Deployed. Needs a \bzauto max restart.
 - The backlog drains only as listings sell or get repriced (6 h stale / 96 h dump). Megalodon (30m) and Monkey (23m)
   are big slow ones. Next idea if the backlog stays: when a waiting item's expected profit/day beats a stale listing's, swap them.
 
