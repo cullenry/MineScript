@@ -27,7 +27,7 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
-## 2026-12-18 11:55: trader check; AH snipes pause when bought items pile up
+## 2026-12-18 11:55: trader check; AH snipes: super deals only while auction slots are full
 - Check: \bzauto max is running cleanly (cycle 38 of this run, realised 163.1m; +9.4m since 23:00 yesterday,
   ~1m/h this morning). The only failures were skipped orders (margin gone, price far from expected) and one cycle error
   last night that it recovered from. AH: 14/14 slots listed, plus **21 bought items (157.9m) waiting unlisted in the
@@ -39,6 +39,16 @@ Each entry records the date, what changed, decisions made, and what's next.
   inventory slots are free. While paused, budget() returns 0, so the feed queues nothing. A chat line shows on pause and on resume.
   Bazaar->AH crafts were already blocked when the slots were full (listing_room). Tests 263 OK. Deployed, but **the running
   trader has the old code until it's restarted**.
+- Then (user: "when slots are full only grab SUPER profitable items with volume that matches the price"): a tiered rule
+  replaces the flat pause at 3. **Slots free:** normal snipes. **Slots full** (listed + waiting >= 14): only
+  `snipe_super` deals (bz/ahflip.py SNIPE_FULL_*): ROI >= 40%, profit >= 2m, >= 5m profit per day held, and sales a day
+  matching the price: under 5m needs 10/day, under 20m needs 5/day, under 50m needs 3/day, and nothing at 50m or more.
+  The feed judges with strict=, and snipe_now re-checks deals that were queued before the mode flipped. **Paused
+  entirely:** >= 6 bought items waiting (SNIPE_MAX_WAITING 3 -> 6), or < 8 free inventory slots.
+  Back-test on the 79 ledger snipes: about 8 would pass while full (Goldor's Boots 5*, Necron's Leggings 2*, Ancient
+  Maxor's Boots, Skeleton/Armadillo pets, Seal Ring...). Megalodon, Monkey and the Atomsplit Katana would not. The sales a
+  day figure is per key and looks inflated for starred Shadow Assassin pieces (134/day, yet they held for 13 h+).
+  Tests 265 OK. Deployed. Needs a \bzauto max restart.
 - The backlog drains only as listings sell or get repriced (6 h stale / 96 h dump). Megalodon (30m) and Monkey (23m)
   are big slow ones. Next idea if the backlog stays: when a waiting item's expected profit/day beats a stale listing's, swap them.
 

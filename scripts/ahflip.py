@@ -583,9 +583,9 @@ SNIPE_EVERY_SECS = (150, 240)  # housekeeping between Bazaar cycles: collect sol
 SNIPE_MAX_BUYS = 2            # per interrupt (best first)
 SNIPE_STALE_SECS = 90         # a deal found longer ago than this is gone: skip it
 SNIPE_CLICK_WAIT = (0.12, 0.28)   # quicker clicks while sniping (someone else is trying for the same listing)
-SNIPE_MAX_WAITING = 3         # pause sniping while this many bought items wait unlisted (all auction slots in use):
-                              # they tie up coins without selling and fill the inventory the Bazaar needs
-SNIPE_MIN_FREE_SLOTS = 8      # ...or while fewer inventory slots than this are free
+SNIPE_MAX_WAITING = 6         # auction slots full: only super deals (bz/ahflip.py snipe_super), and none at all while
+                              # this many bought items wait unlisted (coins tied up not selling, inventory filling)
+SNIPE_MIN_FREE_SLOTS = 8      # ...or while fewer inventory slots than this are free (the Bazaar needs the room)
 
 
 class Sniper:
@@ -598,7 +598,8 @@ class Sniper:
         self.fl = Flipper(gui, events)
         self.cap = cap
         self.purse = purse()
-        self.feed = feed or self.fl.F.SnipeFeed(self.fl.neu, hist=self.fl.hist, me=self.fl.me, budget=self.budget)
+        self.feed = feed or self.fl.F.SnipeFeed(self.fl.neu, hist=self.fl.hist, me=self.fl.me, budget=self.budget,
+                                                     strict=lambda: self.strict)
         self.fl.market = self.feed.market          # one market, kept fresh by the feed
         self.fl.cofl = self.feed.cofl
         if not self.feed.is_alive() and feed is None:
@@ -609,11 +610,13 @@ class Sniper:
         self.sniped = 0
         self.reserved = 0.0                         # AH cap coins bzauto has in Bazaar->AH craft ingredients
         self.paused = None                          # why sniping is paused (backlog / full inventory), or None
+        self.strict = False                         # auction slots full: super deals only
         self.update_pause()
 
     def update_pause(self):
-        """Main thread only (reads the inventory). The feed thread just reads self.paused, through budget()."""
+        """Main thread only (reads the inventory). The feed thread just reads self.paused / self.strict."""
         waiting = sum(1 for it in self.fl.led.items if it.get("status") == "bought")
+        listed = sum(1 for it in self.fl.led.items if it.get("status") == "listed")
         try:
             free = 36 - len(self.fl.gui.inventory())
         except Exception:
@@ -623,11 +626,12 @@ class Sniper:
             why = f"{waiting} bought items waiting for an auction slot"
         elif free is not None and free < SNIPE_MIN_FREE_SLOTS:
             why = f"only {free} inventory slots free"
+        strict = listed + waiting >= MAX_AUCTIONS
         if why and not self.paused:
             say(f"§eAH snipes paused: {why} (selling those first; Bazaar trading carries on)")
-        elif self.paused and not why:
-            say("§aAH snipes resumed")
-        self.paused = why
+        elif not why and (self.paused or strict != self.strict):
+            say("§eAH snipes: auction slots full, super deals only" if strict else "§aAH snipes: normal")
+        self.paused, self.strict = why, strict
 
     def budget(self):
         """Most a snipe may cost now (read by the feed thread: uses the purse read in the main thread)."""
@@ -680,7 +684,7 @@ class Sniper:
             self.update_pause()
             log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
                 f"{self.feed.updates} AH updates read, sniped {self.sniped}"
-                f"{f'; paused: {self.paused}' if self.paused else ''}")
+                f"{f'; paused: {self.paused}' if self.paused else '; slots full: super deals only' if self.strict else ''}")
         self._guard("housekeeping", go)
 
     def snipe_now(self):
@@ -704,6 +708,9 @@ class Sniper:
                     log(f"snipe skipped (stale, {time.time() - found:.0f}s): {li.name} {fmt(li.price)}")
                     continue
                 if li.key in held or li.price > self.budget():
+                    continue
+                if self.strict and not self.fl.F.snipe_super(f):
+                    log(f"snipe skipped (auction slots full, not a super deal): {li.name} {fmt(li.price)}")
                     continue
                 say(f"§b§lSNIPE§r {li.name} for §e{fmt(li.price)}§r → ~{fmt(f.target)} "
                     f"(+{fmt(f.profit)}, {f.roi * 100:.0f}%, sells {f.per_day:.1f}/day)")

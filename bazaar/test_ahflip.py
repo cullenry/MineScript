@@ -581,6 +581,17 @@ class _FakeFlipper:
         return True
 
 
+class SnipeSuperTest(unittest.TestCase):
+    def test_super_deal_bar(self):
+        ok = ahflip.snipe_super
+        self.assertTrue(ok(_Deal("Goldor's Boots", 3.1e6, 3.66e6, 1.18, 38.5)))
+        self.assertTrue(ok(_Deal("Necron's Leggings", 14.3e6, 8.0e6, 0.56, 193.5)))
+        self.assertFalse(ok(_Deal("Megalodon", 26e6, 3.1e6, 0.12, 46)))        # ROI too low
+        self.assertFalse(ok(_Deal("Monkey", 18.8e6, 9e6, 0.48, 3.0)))          # too slow for its price
+        self.assertFalse(ok(_Deal("cheap", 1e6, 1.5e6, 1.5, 50)))              # profit under 2m
+        self.assertFalse(ok(_Deal("Katana", 52e6, 30e6, 0.58, 78)))            # 50m+: never while full
+
+
 class SniperTest(unittest.TestCase):
     def setUp(self):
         self._fl, self._purse = ahflip_script.Flipper, ahflip_script.purse
@@ -588,7 +599,8 @@ class SniperTest(unittest.TestCase):
         ahflip_script.purse = lambda: 50_000_000
         self.feed = _FakeFeed()
         self.sn = ahflip_script.Sniper(None, None, 20_000_000, feed=self.feed)
-        self.sn.fl.F = types.SimpleNamespace(snipe_rate=lambda f: f.profit / (f.hold_h / 24 + 0.25))
+        self.sn.fl.F = types.SimpleNamespace(snipe_rate=lambda f: f.profit / (f.hold_h / 24 + 0.25),
+                                             snipe_super=lambda f: f.roi >= 1.0)
 
     def tearDown(self):
         ahflip_script.Flipper, ahflip_script.purse = self._fl, self._purse
@@ -638,6 +650,20 @@ class SniperTest(unittest.TestCase):
         self.sn.step()
         self.assertIsNone(self.sn.paused)
         self.assertGreater(self.sn.budget(), 0)
+
+    def test_slots_full_only_super_deals(self):
+        self.sn.fl.led.items = [{"status": "listed"}] * (ahflip_script.MAX_AUCTIONS - 1) + [{"status": "bought"}]
+        self.sn.step()
+        self.assertTrue(self.sn.strict)
+        self.assertIsNone(self.sn.paused)
+        now = time.time()
+        self.feed.deals.put((now, _Deal("meh", 2e6, 1e6, 0.5, 20)))
+        self.feed.deals.put((now, _Deal("super", 2e6, 3e6, 1.5, 20)))
+        self.sn.snipe_now()
+        self.assertEqual(self.sn.fl.bought, ["super"])
+        self.sn.fl.led.items = [{"status": "listed"}] * 5
+        self.sn.step()
+        self.assertFalse(self.sn.strict)
 
     def test_pauses_when_the_inventory_is_nearly_full(self):
         self.sn.fl.gui.inventory = lambda: [None] * (37 - ahflip_script.SNIPE_MIN_FREE_SLOTS)

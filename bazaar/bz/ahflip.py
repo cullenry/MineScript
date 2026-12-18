@@ -527,6 +527,12 @@ SNIPE_MAX_ROI = 0.25
 SNIPE_BIG_PROFIT = 5_000_000      # from this profit, the ROI bar drops by a quarter (never under 10%)
 SNIPE_MIN_PER_DAY = ((5_000_000, 2.0), (50_000_000, 1.0), (float("inf"), 0.3))   # (price under, sales a day)
 SNIPE_COFL_MIN_VOL = 0.3          # Coflnet sales a day that still count as backing for a valuation
+# Auction slots full (14 listed, or bought items already waiting for one): a snipe waits in the inventory without
+# selling, so only take super deals that also sell often for what they cost (snipe_super).
+SNIPE_FULL_MIN_ROI = 0.40
+SNIPE_FULL_MIN_PROFIT = 2_000_000
+SNIPE_FULL_MIN_RATE = 5_000_000   # profit per day held
+SNIPE_FULL_MIN_PER_DAY = ((5_000_000, 10.0), (20_000_000, 5.0), (50_000_000, 3.0))   # (price under, sales a day); dearer: never
 
 
 def snipe_roi_needed(per_day, profit):
@@ -540,9 +546,16 @@ def snipe_min_per_day(price):
     return next(v for top, v in SNIPE_MIN_PER_DAY if price < top)
 
 
+def snipe_super(f) -> bool:
+    """Good enough to buy while the auction slots are full (SNIPE_FULL_*)."""
+    need = next((v for top, v in SNIPE_FULL_MIN_PER_DAY if f.listing.price < top), None)
+    return (need is not None and f.per_day >= need and f.roi >= SNIPE_FULL_MIN_ROI
+            and f.profit >= SNIPE_FULL_MIN_PROFIT and snipe_rate(f) >= SNIPE_FULL_MIN_RATE)
+
+
 def judge_snipe(li: Listing, market: Market, hist: History, me=None, cofl: Cofl | None = None,
-                budget=float("inf")):
-    """A Flip if this listing is a really good deal (see above), else None."""
+                budget=float("inf"), strict=False):
+    """A Flip if this listing is a really good deal (see above), else None. strict: only a snipe_super one."""
     if (not li.clean or li.price < MIN_PRICE or li.price > budget or li.seller == me
             or li.end < time.time() + 120):
         return None
@@ -564,7 +577,8 @@ def judge_snipe(li: Listing, market: Market, hist: History, me=None, cofl: Cofl 
     if (profit < SNIPE_MIN_PROFIT or per_day < snipe_min_per_day(li.price) or roi < snipe_roi_needed(per_day, profit)
             or profit / (hold_d + 0.25) < SNIPE_MIN_RATE):
         return None
-    return Flip(li, target, profit, roi, n, per_day, med, st, hold_d * 24, new=True)
+    f = Flip(li, target, profit, roi, n, per_day, med, st, hold_d * 24, new=True)
+    return None if strict and not snipe_super(f) else f
 
 
 def snipe_rate(f: Flip):
@@ -575,12 +589,12 @@ class SnipeFeed(threading.Thread):
     """Watches the AH in the background. Waits for each API update (about every 60 s), fetches all pages at once and
     judges every NEW listing as its page arrives, so a deal is known a few seconds after the API shows it. Deals go
     to .deals (a Queue of (found_at, Flip)). It also keeps .market (all clean BINs) and .hist (sales) fresh, for
-    pricing what we hold. budget(): the most a snipe may cost right now."""
+    pricing what we hold. budget(): the most a snipe may cost right now. strict(): True = only snipe_super deals."""
 
     def __init__(self, neu, hist: History | None = None, me=None, budget=lambda: float("inf"), cofl=True,
-                 fetch_page=None, now=time.time, sleep=time.sleep):
+                 fetch_page=None, now=time.time, sleep=time.sleep, strict=lambda: False):
         super().__init__(daemon=True, name="snipe-feed")
-        self.neu, self.me, self.budget = neu, me, budget
+        self.neu, self.me, self.budget, self.strict = neu, me, budget, strict
         self.hist = hist or History()
         self.market = Market(neu)
         self.cofl = Cofl(enabled=cofl)
@@ -649,7 +663,7 @@ class SnipeFeed(threading.Thread):
     def judge_page(self, auctions, known):
         if not self.primed:
             return                                        # the first read only learns the market
-        budget = self.budget()
+        budget, strict = self.budget(), self.strict()
         for a in auctions:
             u = a.get("uuid")
             if not a.get("bin") or a.get("claimed") or u in self.market.cache or u in self.judged:
@@ -659,7 +673,7 @@ class SnipeFeed(threading.Thread):
             if li is None:
                 continue
             known[u] = li
-            f = judge_snipe(li, self.market, self.hist, self.me, self.cofl, budget)
+            f = judge_snipe(li, self.market, self.hist, self.me, self.cofl, budget, strict)
             if f is not None:
                 self.deals.put((self.now(), f))
 
