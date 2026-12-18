@@ -27,6 +27,22 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-18 23:55: day review; the 16:06 stop (server hop after a reboot) fixed
+- Run 09:20-16:06 (restarted 11:15, 12:02 and 12:18 to pick up deploys). Bazaar realised 155.5m -> 177.9m (+22.4m,
+  ~3.3m/h). AH: 21 sales, +40.7m profit (biggest: Fast Atomsplit Katana +4.15m, Mole Lvl 57 +3.84m, Bal +3.78m). 36 snipes,
+  all before 12:01: after the 12:18 restart the slots stayed full, so only super deals qualified and none appeared.
+  The only skips were margin gone / price far from expected (Figstone, Enchanted Mycelium x7, Cane Knot, Raw Salmon)
+  and one "couldn't open the Bazaar" at 14:04 that it recovered from.
+- **Why it stopped at 16:06:** the Hypixel Scheduled Reboot at 16:02 was handled (evacuated to mini111DD, back trading at
+  16:03:36). Then at 16:06:20 "Sending to server mini64DW..." moved us again, 4 s after REBOOT_WINDOW (180 s from the
+  "Evacuating" line) ran out. A SkyBlock -> SkyBlock hop sends no world event on 26.4, so the watchdog stopped on
+  "teleported 23.8 blocks" and the alarm rang. No crash: the job exited with code 0 at 16:07, the game sat idle until the
+  user closed it at 23:50, and no orders were claimed or relisted for 7.7 h.
+- Fix (scripts/bzauto.py): `_HOP_LINE` matches the system line "Sending to server X..." and sets `_SERVER["hop"]`. Within
+  HOP_WINDOW (20 s), a teleport or drift is a server move (ServerMoved -> rejoin_skyblock), not an alarm. A hop does not
+  start the 3-minute restart countdown, and rejoin clears it. A player typing the text doesn't count, because their chat
+  line starts with their name. 2 tests added; 277 OK. Deployed.
+
 ## 2026-12-18 11:55: trader check; AH snipes: super deals only while slots are full; slot swaps
 - Check: \bzauto max is running cleanly (cycle 38 of this run, realised 163.1m; +9.4m since 23:00 yesterday,
   ~1m/h this morning). The only failures were skipped orders (margin gone, price far from expected) and one cycle error

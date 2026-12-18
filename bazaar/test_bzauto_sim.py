@@ -1494,7 +1494,7 @@ class RejoinTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         bzauto.LOG_FILE = os.path.join(self.tmp, "trader.log")
         bzauto.GAME_LOG = os.path.join(self.tmp, "latest.log")
-        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0)
+        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0, hop=0.0)
         self.state = {"sb": False, "cmds": []}
 
         def execute(cmd):
@@ -1515,7 +1515,7 @@ class RejoinTest(unittest.TestCase):
     def tearDown(self):
         for p in self.patches:
             p.stop()
-        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0)
+        bzauto._SERVER.update(moved=0.0, rejoining=False, reboot=0.0, hop=0.0)
 
     @staticmethod
     def fast_wait(t, secs, until=None):
@@ -1580,6 +1580,24 @@ class RejoinTest(unittest.TestCase):
         bzauto.rejoin_skyblock(t)
         self.assertEqual(self.state["cmds"], [])
         self.assertFalse(bzauto.reboot_pending())        # cleared: the next teleport is an alarm again
+
+    def test_server_hop_after_the_reboot_window_is_a_server_move_not_an_alarm(self):
+        # 2026-12-18 16:06: 'Sending to server mini64DW...' 4 s after REBOOT_WINDOW ended; no world event on 26.4
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        t.gui.revive = lambda: None
+        bzauto._SERVER.update(reboot=0.0, hop=0.0)
+        e = self._teleport_after(t, "Sending to server mini64DW...")
+        self.assertIsInstance(e, bzauto.ServerMoved)
+        self.assertFalse(bzauto.reboot_pending())        # a hop is not a restart: no 3-minute countdown afterwards
+        self.state["sb"] = True
+        bzauto.rejoin_skyblock(t)
+        self.assertFalse(bzauto.hop_pending())           # cleared: the next teleport is an alarm again
+
+    def test_a_player_typing_the_hop_text_does_not_disarm_the_teleport_alarm(self):
+        t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)
+        bzauto._SERVER.update(reboot=0.0, hop=0.0)
+        e = self._teleport_after(t, "[VIP] someone: Sending to server mini64DW...")
+        self.assertIsInstance(e, bzauto.Interrupt)
 
     def test_a_player_typing_the_restart_text_does_not_disarm_the_teleport_alarm(self):
         t = make_trader(FakeBazaar(bid=100.0, ask=120.0), self.tmp)

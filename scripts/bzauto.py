@@ -155,6 +155,7 @@ REJOIN = True               # Hypixel sends you to another server (a lobby, limb
                             # carry on trading. False = stop with the alarm instead.
 REJOIN_TRIES = 4            # /skyblock attempts before giving up (then it alarms, and leaves in afk mode)
 REBOOT_WINDOW = 180          # seconds after Hypixel's "server will restart soon" in which a teleport is the evacuation
+HOP_WINDOW = 20             # seconds after "Sending to server ..." in which a teleport is that server hop
 REJOIN_WAIT = 30            # seconds each /skyblock gets to land you back in SkyBlock
 BREAK_EVERY_MIN = (60, 120)   # take a short break after this many minutes of trading...
 BREAK_LENGTH_MIN = (3, 10)    # ...for this long (orders keep filling meanwhile; set BREAK_EVERY_MIN = None to disable)
@@ -291,7 +292,7 @@ class ServerMoved(BaseException):
     it; the run loop catches it and goes back to SkyBlock (see rejoin_skyblock)."""
 
 
-_SERVER = {"moved": 0.0, "rejoining": False, "reboot": 0.0}   # shared by every Trader/Shop on the queue (the AH sniper has its own pump)
+_SERVER = {"moved": 0.0, "rejoining": False, "reboot": 0.0, "hop": 0.0}   # shared by every Trader/Shop on the queue (the AH sniper has its own pump)
 
 
 def server_moved(ev=None):
@@ -311,8 +312,17 @@ _REBOOT_LINES = re.compile(r"^(\[Important\] This server will restart soon|You c
                            r"to restart|Evacuating to )")
 
 
+# 2026-12-18 16:06: the reboot evacuation landed on mini111DD, then 3 min later "Sending to server mini64DW..." moved
+# us again, 4 s after REBOOT_WINDOW ran out. A SkyBlock -> SkyBlock hop fires no world event on 26.4, so the watchdog
+# saw a 23.8-block teleport, stopped the run, and nothing traded for the next 7.7 h.
+_HOP_LINE = re.compile(r"^Sending to server \S+\.\.\.$")
+
+
 def note_server_chat(text):
     """Remember Hypixel's restart warning, so the evacuation that follows is a server move, not an alarm."""
+    if _HOP_LINE.match(text or ""):
+        log(f"server hop: {text[:60]}")
+        _SERVER["hop"] = time.time()
     if _REBOOT_LINES.match(text or ""):
         if not reboot_pending():
             log(f"server restart announced: {text[:80]}")
@@ -321,6 +331,10 @@ def note_server_chat(text):
 
 def reboot_pending() -> bool:
     return bool(_SERVER["reboot"]) and time.time() - _SERVER["reboot"] < REBOOT_WINDOW
+
+
+def hop_pending() -> bool:
+    return bool(_SERVER["hop"]) and time.time() - _SERVER["hop"] < HOP_WINDOW
 
 
 def check_moved():
@@ -594,8 +608,9 @@ class Trader:
         jump = math.dist(pos, self.last_pos)
         self.last_pos = pos
         away = math.dist(pos, self.anchor)
-        if (jump > WATCH_TELEPORT or away > WATCH_DRIFT) and REJOIN and reboot_pending():
-            log(f"moved {max(jump, away):.1f} blocks during Hypixel's server restart: the evacuation, rejoining")
+        if (jump > WATCH_TELEPORT or away > WATCH_DRIFT) and REJOIN and (reboot_pending() or hop_pending()):
+            why = "Hypixel's server restart: the evacuation" if reboot_pending() else "a server hop"
+            log(f"moved {max(jump, away):.1f} blocks during {why}, rejoining")
             _SERVER["moved"] = time.time()
             raise ServerMoved()
         if jump > WATCH_TELEPORT:
@@ -3054,6 +3069,7 @@ def rejoin_skyblock(t, sniper=None):
             t.gui.revive()
         _SERVER["moved"] = 0.0
         _SERVER["reboot"] = 0.0
+        _SERVER["hop"] = 0.0
         for tr in (t, getattr(sniper, "fl", None)):
             if tr is None:
                 continue
