@@ -67,7 +67,7 @@ Each entry records the date, what changed, decisions made, and what's next.
   4-12 s later (SALE_CLAIM_DELAY), so bzauto leaves its cycle at the next safe point. snipe_now then runs
   `claim_all(names)` + sell_all first. claim_all(sold_names) also checks listed items with that name even while the API
   still shows them live. The menu decides (`auction_done`), and a forced item that's missing from the menu is not settled.
-  Tests 75 in test_ahflip (5 new). Deployed. Needs a restart.
+  Tests 275 OK (4 new). Deployed. Needs a restart.
 - The backlog drains only as listings sell or get repriced (6 h stale / 96 h dump). Megalodon (30m) and Monkey (23m)
   are big slow ones. Next idea if the backlog stays: when a waiting item's expected profit/day beats a stale listing's, swap them.
 
