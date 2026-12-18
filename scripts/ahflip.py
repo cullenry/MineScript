@@ -586,7 +586,7 @@ class Flipper(ahshop.Shop):
         t = sl.text().lower()
         return any(w in t for w in ("status: sold", "status: expired", "sold!", "expired!", "status: ended"))
 
-    def claim_all(self):
+    def claim_all(self, sold_names=()):
         """Listed ledger items that are no longer live on the AH: claim them all at once with Manage Auctions ->
         "Claim Your Listings Only" (only your own listings, not a co-op partner's), which also frees the AH slots.
         After it: an item back in the inventory expired (relist it); otherwise it sold. One that's gone from the
@@ -610,6 +610,12 @@ class Flipper(ahshop.Shop):
                 # "listings" gone from Manage Auctions but held as listed for a day, blocking 2 of the 14 slots):
                 # the menu says whether it's still up
                 todo.append(it)
+        forced = []                                  # chat said it sold, but the API (a minute or more behind) still
+        if sold_names:                               # shows it: the menu decides (stars aren't in the name: may be 2)
+            for it in self.led.items:
+                if it.get("status") == "listed" and it not in todo and norm_name(it.get("name")) in sold_names:
+                    todo.append(it)
+                    forced.append(it)
         if not todo:
             return 0
         try:
@@ -621,7 +627,8 @@ class Flipper(ahshop.Shop):
         for it in todo:
             sl = self.manage_slot(s, it)
             if sl is None:
-                settle.append(it)                    # not in the menu: already claimed
+                if it not in forced:                 # (forced and not found: leave it to the API)
+                    settle.append(it)                # not in the menu: already claimed
             elif self.auction_done(sl):
                 claimable.append(it)
             # else: still running (the API is a minute behind): next time
@@ -671,7 +678,14 @@ SNIPE_STALE_SECS = 90         # a deal found longer ago than this is gone: skip 
 SNIPE_CLICK_WAIT = (0.12, 0.28)   # quicker clicks while sniping (someone else is trying for the same listing)
 SNIPE_MAX_WAITING = 6         # auction slots full: only super deals (bz/ahflip.py snipe_super), and none at all while
                               # this many bought items wait unlisted (coins tied up not selling, inventory filling)
+SALE_CLAIM_DELAY = (4, 12)    # "[Auction] X bought Y" in chat: claim it this many seconds later (like a person would)
+SALE_RE = re.compile(r"^\[Auction\] (?:\[[^\]]+\] )?\S+ bought (.+?) for ([\d,]+) coins")
 SNIPE_MIN_FREE_SLOTS = 8      # ...or while fewer inventory slots than this are free (the Bazaar needs the room)
+
+
+def norm_name(name):
+    """Item name for matching chat to the ledger: letters, digits and single spaces (no stars, icons or colours)."""
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", "", (name or "").lower())).strip()
 
 
 class Sniper:
@@ -697,6 +711,7 @@ class Sniper:
         self.reserved = 0.0                         # AH cap coins bzauto has in Bazaar->AH craft ingredients
         self.paused = None                          # why sniping is paused (backlog / full inventory), or None
         self.strict = False                         # auction slots full: super deals only
+        self.sales, self.sale_at = set(), 0.0       # names chat said sold, not yet claimed; when to claim them
         self.update_pause()
 
     def update_pause(self):
@@ -726,8 +741,23 @@ class Sniper:
         room = self.cap - self.fl.led.tied_up() - self.reserved
         return max(0.0, min(room, self.purse) if self.purse is not None else room)
 
+    def on_auction_chat(self, text):
+        """bzauto passes "[Auction] ..." chat here. A sale: claim it at the next safe point, a few seconds from now."""
+        mt = SALE_RE.match(text or "")
+        if not mt:
+            return
+        name = norm_name(mt.group(1))
+        if name and name not in self.sales:
+            log(f"SALE (chat) {mt.group(1).strip()} for {mt.group(2)}")
+            self.sales.add(name)
+            if not self.sale_at:
+                self.sale_at = time.time() + random.uniform(*SALE_CLAIM_DELAY)
+
+    def sale_due(self):
+        return bool(self.sales) and time.time() >= self.sale_at
+
     def hot(self):
-        return not self.off and not self.handling and not self.feed.deals.empty()
+        return not self.off and not self.handling and (not self.feed.deals.empty() or self.sale_due())
 
     def due(self):
         return not self.off and time.time() >= self.next_at
@@ -781,6 +811,11 @@ class Sniper:
         ahshop.CLICK_WAIT = SNIPE_CLICK_WAIT
 
         def go():
+            if self.sale_due():                      # chat said something sold: claim it, list the next in its slot
+                names, self.sales, self.sale_at = self.sales, set(), 0.0
+                self.fl.claim_all(names)
+                self.fl.sell_all()
+                self.update_pause()
             deals = []
             while not self.feed.deals.empty():
                 deals.append(self.feed.deals.get_nowait())

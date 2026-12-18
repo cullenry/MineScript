@@ -433,6 +433,20 @@ class SellTest(unittest.TestCase):
         self.assertEqual(it4["status"], "sold")                 # gone from the menu: claimed elsewhere
         self.assertEqual(self.fake.collected, [], "one claim click, no per-auction views")
 
+    def test_a_sale_in_chat_is_claimed_before_the_api_shows_it(self):
+        self.fake.inv.clear()
+        self.it.update(status="listed", listed_auction="A1", listed_price=1.8e6, name=" Megalodon")
+        other = {"item_uuid": "u-9", "item_id": "PET", "key": "K", "name": "Squash Boots", "cost": 1e6,
+                 "status": "listed", "listed_auction": "A9", "listed_price": 2e6}
+        self.fl.led.items.append(other)
+        self.fl.market = market(listing("PET_MEGALODON;EPIC;50-79", 1.8e6, uuid="A1", seller="me"),
+                                listing("K", 2e6, uuid="A9", seller="me"))           # the API: both still up
+        self.fake.auctions = [["PET", "u-pet", "[Lvl 64] Megalodon", "sold"]]          # (Squash Boots: not found)
+        self.assertEqual(self.fl.claim_all(), 0)                # without the chat: waits for the API
+        self.assertEqual(self.fl.claim_all({"megalodon", "squash boots"}), 1)
+        self.assertEqual(self.it["status"], "sold")
+        self.assertEqual(other["status"], "listed", "chat named it but the menu didn't show it: not settled")
+
 class StuckAndSoldTest(SellTest):
     """Seen in game 2026-12-15: a listing that stopped half way left the item in the auction slot; and a sold
     auction's view has a Collect button that must not be taken as ours."""
@@ -615,8 +629,8 @@ class _FakeFlipper:
     def sync_listings(self):
         self.calls.append("sync")
 
-    def claim_all(self):
-        self.calls.append("claim")
+    def claim_all(self, names=()):
+        self.calls.append(("claim", sorted(names)) if names else "claim")
 
     def reprice_stale(self):
         self.calls.append("reprice")
@@ -725,6 +739,27 @@ class SniperTest(unittest.TestCase):
         self.sn.fl.gui.inventory = lambda: [None] * 10
         self.sn.step()
         self.assertIsNone(self.sn.paused)
+
+    def test_a_sale_in_chat_is_claimed_a_few_seconds_later(self):
+        self.sn.on_auction_chat("[Auction] Someone bought Gold Claws for 3,000,000 coins CLICK")   # (no rank)
+        self.sn.on_auction_chat("[Auction] [VIP+] Fallen bought Ancient Shadow Assassin Chestplate ✪✪✪✪ "
+                                "for 11,000,000 coins CLICK")
+        self.sn.on_auction_chat("[Auction] Someone is outbidding you")                         # not a sale
+        self.assertEqual(self.sn.sales, {"gold claws", "ancient shadow assassin chestplate"})
+        self.assertFalse(self.sn.hot(), "not instantly")
+        self.sn.sale_at = time.time() - 1
+        self.assertTrue(self.sn.hot())
+        self.sn.snipe_now()
+        self.assertEqual(self.sn.fl.calls, [("claim", ["ancient shadow assassin chestplate", "gold claws"]), "sell"])
+        self.assertFalse(self.sn.hot())
+
+    def test_bzauto_passes_auction_chat_to_the_sniper(self):
+        import bzauto
+        got = []
+        t = types.SimpleNamespace(ah=types.SimpleNamespace(on_auction_chat=got.append), stash_at=0,
+                                  on_chat=lambda x: None, check_chat=lambda x: None)
+        bzauto.Trader.route_chat(t, "[Auction] X bought Y for 1,000,000 coins CLICK")
+        self.assertEqual(got, ["[Auction] X bought Y for 1,000,000 coins CLICK"])
 
     def test_bzauto_leaves_its_cycle_only_at_a_safe_point(self):
         import bzauto

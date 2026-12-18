@@ -539,6 +539,8 @@ class Trader:
             self.stash_at = time.time()          # Hypixel put items in your stash (no room when they came)
         if text.startswith("[Bazaar]"):
             self.on_chat(text)
+        elif text.startswith("[Auction]") and self.ah is not None:
+            self.ah.on_auction_chat(text)        # "[Auction] X bought Y for N coins": claim it in a few seconds
         elif WATCHDOG and "[bzauto]" not in text:
             self.check_chat(text)
 

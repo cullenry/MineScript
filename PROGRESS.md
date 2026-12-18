@@ -60,6 +60,14 @@ Each entry records the date, what changed, decisions made, and what's next.
   then list B. sell_all now lists the best slot_rate first, not ledger order.
   Dry run on the live ledger: Monkey -> Honored Bone Necklace (+2.29m), Megalodon -> Bal (+2.60m after ~601k fee),
   then no more. Tests 271 OK (3 swap tests). Deployed. Needs a \bzauto max restart.
+- Then (user: "the shadow assassin armour sold but it hasn't claimed"): it sold at 12:03:18 ("[Auction] X bought Y for
+  N coins CLICK" in chat) and was claimed at 12:08:19, because claim_all waits for the API to drop the auction (about 1 min)
+  and then for the next housekeeping (every 2.5-4 min). Fix: bzauto `route_chat` passes "[Auction]" lines to
+  `Sniper.on_auction_chat`. SALE_RE takes the item name, normalised with `norm_name` (no stars or icons). `hot()` goes true
+  4-12 s later (SALE_CLAIM_DELAY), so bzauto leaves its cycle at the next safe point. snipe_now then runs
+  `claim_all(names)` + sell_all first. claim_all(sold_names) also checks listed items with that name even while the API
+  still shows them live. The menu decides (`auction_done`), and a forced item that's missing from the menu is not settled.
+  Tests 75 in test_ahflip (5 new). Deployed. Needs a restart.
 - The backlog drains only as listings sell or get repriced (6 h stale / 96 h dump). Megalodon (30m) and Monkey (23m)
   are big slow ones. Next idea if the backlog stays: when a waiting item's expected profit/day beats a stale listing's, swap them.
 
