@@ -583,6 +583,9 @@ SNIPE_EVERY_SECS = (150, 240)  # housekeeping between Bazaar cycles: collect sol
 SNIPE_MAX_BUYS = 2            # per interrupt (best first)
 SNIPE_STALE_SECS = 90         # a deal found longer ago than this is gone: skip it
 SNIPE_CLICK_WAIT = (0.12, 0.28)   # quicker clicks while sniping (someone else is trying for the same listing)
+SNIPE_MAX_WAITING = 3         # pause sniping while this many bought items wait unlisted (all auction slots in use):
+                              # they tie up coins without selling and fill the inventory the Bazaar needs
+SNIPE_MIN_FREE_SLOTS = 8      # ...or while fewer inventory slots than this are free
 
 
 class Sniper:
@@ -605,9 +608,31 @@ class Sniper:
         self.handling = False
         self.sniped = 0
         self.reserved = 0.0                         # AH cap coins bzauto has in Bazaar->AH craft ingredients
+        self.paused = None                          # why sniping is paused (backlog / full inventory), or None
+        self.update_pause()
+
+    def update_pause(self):
+        """Main thread only (reads the inventory). The feed thread just reads self.paused, through budget()."""
+        waiting = sum(1 for it in self.fl.led.items if it.get("status") == "bought")
+        try:
+            free = 36 - len(self.fl.gui.inventory())
+        except Exception:
+            free = None
+        why = None
+        if waiting >= SNIPE_MAX_WAITING:
+            why = f"{waiting} bought items waiting for an auction slot"
+        elif free is not None and free < SNIPE_MIN_FREE_SLOTS:
+            why = f"only {free} inventory slots free"
+        if why and not self.paused:
+            say(f"§eAH snipes paused: {why} (selling those first; Bazaar trading carries on)")
+        elif self.paused and not why:
+            say("§aAH snipes resumed")
+        self.paused = why
 
     def budget(self):
         """Most a snipe may cost now (read by the feed thread: uses the purse read in the main thread)."""
+        if self.paused:
+            return 0.0
         room = self.cap - self.fl.led.tied_up() - self.reserved
         return max(0.0, min(room, self.purse) if self.purse is not None else room)
 
@@ -652,8 +677,10 @@ class Sniper:
             self.fl.claim_all()
             self.fl.reprice_stale()
             self.fl.sell_all()
+            self.update_pause()
             log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
-                f"{self.feed.updates} AH updates read, sniped {self.sniped}")
+                f"{self.feed.updates} AH updates read, sniped {self.sniped}"
+                f"{f'; paused: {self.paused}' if self.paused else ''}")
         self._guard("housekeeping", go)
 
     def snipe_now(self):
@@ -696,6 +723,7 @@ class Sniper:
                 self.purse = purse()
                 ahshop.CLICK_WAIT = old
                 self.fl.sell_all()
+            self.update_pause()
         try:
             self._guard("snipe", go)
         finally:

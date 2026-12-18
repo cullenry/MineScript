@@ -626,6 +626,27 @@ class SniperTest(unittest.TestCase):
         with self.assertRaises(bzauto.Stop):
             self.sn.snipe_now()
 
+    def test_pauses_while_bought_items_pile_up(self):
+        self.sn.fl.led.items = [{"status": "bought"}] * ahflip_script.SNIPE_MAX_WAITING + [{"status": "listed"}]
+        self.sn.step()
+        self.assertIn("waiting", self.sn.paused)
+        self.assertEqual(self.sn.budget(), 0.0)                       # the feed queues nothing
+        self.feed.deals.put((time.time(), _Deal("x", 1e6, 2e6, 2.0, 10)))
+        self.sn.snipe_now()
+        self.assertEqual(self.sn.fl.bought, [])
+        self.sn.fl.led.items = [{"status": "bought"}, {"status": "sold"}]   # listed / sold: resumes
+        self.sn.step()
+        self.assertIsNone(self.sn.paused)
+        self.assertGreater(self.sn.budget(), 0)
+
+    def test_pauses_when_the_inventory_is_nearly_full(self):
+        self.sn.fl.gui.inventory = lambda: [None] * (37 - ahflip_script.SNIPE_MIN_FREE_SLOTS)
+        self.sn.step()
+        self.assertIn("inventory", self.sn.paused)
+        self.sn.fl.gui.inventory = lambda: [None] * 10
+        self.sn.step()
+        self.assertIsNone(self.sn.paused)
+
     def test_bzauto_leaves_its_cycle_only_at_a_safe_point(self):
         import bzauto
         t = types.SimpleNamespace(snipe_check=lambda: True, pausing=False)
