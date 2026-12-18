@@ -124,10 +124,15 @@ def duration_fee(hours):
     return DURATION_FEE.get(hours, DURATION_FEE[48])
 
 
-def seller_fees(price, hours=LIST_HOURS):
+def listing_fee(price, hours=LIST_HOURS):
+    """Paid up front when listing (not refunded on cancel): 1% / 2% (10m+) / 2.5% (100m+) + the duration fee."""
     rate = 0.01 if price < 10e6 else 0.02 if price < 100e6 else 0.025
-    tax = min(price * 0.01, max(0.0, price - 1e6)) if price > 1e6 else 0.0
-    return price * rate + duration_fee(hours) + tax
+    return price * rate + duration_fee(hours)
+
+
+def seller_fees(price, hours=LIST_HOURS):
+    tax = min(price * 0.01, max(0.0, price - 1e6)) if price > 1e6 else 0.0     # (on collecting the coins)
+    return listing_fee(price, hours) + tax
 
 
 def net(price, hours=LIST_HOURS):

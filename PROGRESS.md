@@ -27,7 +27,7 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
-## 2026-12-18 11:55: trader check; AH snipes: super deals only while auction slots are full
+## 2026-12-18 11:55: trader check; AH snipes: super deals only while slots are full; slot swaps
 - Check: \bzauto max is running cleanly (cycle 38 of this run, realised 163.1m; +9.4m since 23:00 yesterday,
   ~1m/h this morning). The only failures were skipped orders (margin gone, price far from expected) and one cycle error
   last night that it recovered from. AH: 14/14 slots listed, plus **21 bought items (157.9m) waiting unlisted in the
@@ -49,6 +49,17 @@ Each entry records the date, what changed, decisions made, and what's next.
   Maxor's Boots, Skeleton/Armadillo pets, Seal Ring...). Megalodon, Monkey and the Atomsplit Katana would not. The sales a
   day figure is per key and looks inflated for starred Shadow Assassin pieces (134/day, yet they held for 13 h+).
   Tests 265 OK. Deployed. Needs a \bzauto max restart.
+- Then (user: "add your idea too, just take account of fees placed when listing"): **slot swaps.** scripts/ahflip.py
+  `swap_plan` / `swap_slow` run in Sniper housekeeping after sell_all (1 per pass). They only act while all 14 slots are
+  listed and bought items are waiting. `slot_rate(it)` = (net after that listing's fees and the tax - cost) /
+  (expected days to sell + 6 h), where days = 1 / sales a day (3 if unknown), and at least as long again as it has
+  already been up. The best waiting item B goes up against each listing A that has been up >= 12 h (SWAP_MIN_LISTED_H)
+  and was swapped out fewer than 2 times. gain = B's profit - A's rate x B's slot time - A's **relist listing fee**
+  (new `bz/ahflip.py listing_fee`: 1/2/2.5% + duration fee, not refunded on cancel; the fee A already paid is sunk).
+  It swaps at gain >= 500k (SWAP_MIN_GAIN): cancel A (back to "bought", target = its listed price, `swapped_out`+1),
+  then list B. sell_all now lists the best slot_rate first, not ledger order.
+  Dry run on the live ledger: Monkey -> Honored Bone Necklace (+2.29m), Megalodon -> Bal (+2.60m after ~601k fee),
+  then no more. Tests 268 OK (3 swap tests). Deployed. Needs a \bzauto max restart.
 - The backlog drains only as listings sell or get repriced (6 h stale / 96 h dump). Megalodon (30m) and Monkey (23m)
   are big slow ones. Next idea if the backlog stays: when a waiting item's expected profit/day beats a stale listing's, swap them.
 

@@ -48,6 +48,10 @@ AUTO_MAX_BUYS = 2             # per scan
 FLOOR_ROI = 0.02              # never list below cost + 2% after fees
 RELIST_DROP = 0.97            # an expired item is relisted at 97% of the new target (still >= floor)
 FOLLOW_GAP = 0.10             # undercut a competitor listed up to 10% under our target; ignore cheaper one-offs
+SWAP_MIN_LISTED_H = 12        # slots full + items waiting: a listing up this long may be cancelled for a better waiting
+SWAP_MIN_GAIN = 500_000       # item (swap_slow) when that gains this much after the fee of relisting it later
+SWAP_PER_PASS = 1
+SWAP_MAX_PER_ITEM = 2         # an item swapped out this often stays listed (reprice / dump age deal with it)
 REPRICE_PER_PASS = 2          # stale listings cancelled + relisted per housekeeping pass (bz/ahflip.py AH_STALE_HOURS)
 UNMATCHED_CHECK_SECS = 600    # a listing the API never matched to us is looked up in Manage Auctions after this
 UNMATCHED_RECHECK_SECS = 1800  # ...and again every 30 min while it's still up there
@@ -286,6 +290,86 @@ class Flipper(ahshop.Shop):
             self.sleep(human(1.5, 3.0))
         return n
 
+    def slot_rate(self, it, price=None, listed_h=0.0):
+        """-> (expected profit per day it holds an auction slot, expected days to sell). Profit = what it nets at price
+        (default target_for) after that listing's fees and the tax, minus cost. Days = 1 / sales a day (3 if unknown),
+        and at least as long again as it's already been up without selling."""
+        hours = self.duration_for(it)
+        if price is None:
+            price = self.target_for(it)
+        _, per_day, _, _ = self.hist.stats(it["key"])
+        days = max(1 / per_day if per_day > 0 else 3.0, listed_h / 24)
+        return (self.F.net(price, hours) - it["cost"]) / (days + 0.25), days
+
+    def swap_plan(self):
+        """(slow listing, waiting item, gain) worth swapping, or None. Only while every auction slot is in use and
+        bought items wait. Gain = what the waiting item makes in its slot time - what the slow listing would make
+        in that time - the listing fee the slow one pays again when it's relisted (the fee it paid is gone either way)."""
+        listed = [it for it in self.led.items if it.get("status") == "listed"]
+        waiting = [it for it in self.led.items if it.get("status") == "bought"]
+        if len(listed) < MAX_AUCTIONS or not waiting:
+            return None
+        now = time.time()
+        best = None
+        for b in waiting:
+            if not self.find_held(b):
+                continue
+            rb, db = self.slot_rate(b)
+            if best is None or rb > best[1]:
+                best = (b, rb, db)
+        if best is None or best[1] <= 0:
+            return None
+        b, rb, db = best
+        profit_b = rb * (db + 0.25)
+        plan = None
+        for a in listed:
+            up_h = (now - a.get("listed_at", now)) / 3600
+            if up_h < SWAP_MIN_LISTED_H or a.get("swapped_out", 0) >= SWAP_MAX_PER_ITEM:
+                continue
+            price = float(a.get("listed_price") or a.get("target") or 0)
+            ra, _ = self.slot_rate(a, price, up_h)
+            fee = self.F.listing_fee(price, self.duration_for(a))
+            gain = profit_b - max(0.0, ra) * (db + 0.25) - fee
+            if gain >= SWAP_MIN_GAIN and (plan is None or gain > plan[2]):
+                plan = (a, b, gain)
+        return plan
+
+    def swap_slow(self, most=SWAP_PER_PASS):
+        """Cancel the slowest listing for a clearly better waiting item (swap_plan) and list that one in its place."""
+        n = 0
+        while n < most:
+            plan = self.swap_plan()
+            if plan is None or len(self.gui.inventory()) >= 36:
+                break
+            a, b, gain = plan
+            up_h = (time.time() - a["listed_at"]) / 3600
+            log(f"SWAP out {a['name']} (listed {fmt(a.get('listed_price', 0))} for {up_h:.1f} h) for {b['name']}: "
+                f"+{fmt(gain)} after the relist fee")
+            try:
+                if not self.cancel_auction(a):
+                    break                                # sold or expired meanwhile: claim_all frees the slot
+            except RuntimeError as e:
+                a["swapped_out"] = a.get("swapped_out", 0) + 1   # (don't keep trying this one)
+                say(f"§e{a['name']}: couldn't cancel to swap ({e})")
+                if self.gui.screen():
+                    self.gui.close()
+                break
+            a.update(status="bought", target=float(a.get("listed_price") or a.get("target") or 0), listed_auction="",
+                     swapped_out=a.get("swapped_out", 0) + 1)
+            self.led.save()
+            say(f"§e{a['name']} wasn't selling: swapped out for {b['name']} (+{fmt(gain)} expected after fees)")
+            self.sleep(human(1.5, 3.0))
+            try:
+                self.list_item(b, self.target_for(b), self.duration_for(b))
+                n += 1
+            except RuntimeError as e:                    # sell_all tries again (best first)
+                say(f"§c{b['name']}: {e}")
+                if self.gui.screen():
+                    self.gui.close()
+                break
+            self.sleep(human(1.5, 3.0))
+        return n
+
     def find_held(self, it):
         for sl in self.gui.inventory():
             if it.get("item_uuid") and sl.uuid == it["item_uuid"]:
@@ -433,6 +517,8 @@ class Flipper(ahshop.Shop):
     def sell_all(self):
         self.collect_missing()
         todo = [it for it in self.led.items if it.get("status") == "bought"]
+        if len(todo) > 1:                                # a free slot goes to the best profit per day first
+            todo.sort(key=lambda it: -self.slot_rate(it)[0])
         listed = sum(1 for it in self.led.items if it.get("status") == "listed")
         n = 0
         for it in todo:
@@ -681,6 +767,7 @@ class Sniper:
             self.fl.claim_all()
             self.fl.reprice_stale()
             self.fl.sell_all()
+            self.fl.swap_slow()
             self.update_pause()
             log(f"snipe housekeeping: tied up {fmt(self.fl.led.tied_up())}, realised {fmt(self.fl.led.realised)}, "
                 f"{self.feed.updates} AH updates read, sniped {self.sniped}"

@@ -340,6 +340,56 @@ class SellTest(unittest.TestCase):
         self.it["bought_at"] = time.time() - 50 * 3600          # younger: the cost floor still holds
         self.assertIsNone(self.fl.stale_price(self.it))
 
+    def _full_slots(self, slow_hours=20, slow_per_day=0.5, slow_cost=5.0e6, slow_price=5.2e6):
+        """13 fresh listings + one slow one (u-slow, up slow_hours); the Megalodon (self.it) waits in the inventory."""
+        self.it.update(cost=0.9e6)                              # ~860k profit, sells 6/day
+        self.fl.hist.st["PET_SLOW"] = (5, slow_per_day, slow_price, slow_price)
+        now = time.time()
+        for i in range(ahflip_script.MAX_AUCTIONS - 1):
+            self.fl.led.items.append({"item_uuid": f"f{i}", "item_id": "X", "key": "X", "name": f"Filler {i}",
+                                      "cost": 1e6, "status": "listed", "listed_price": 1.2e6, "listed_at": now})
+        self.slow = {"item_uuid": "u-slow", "item_id": "PET", "key": "PET_SLOW", "name": "Slowpet", "cost": slow_cost,
+                     "target": slow_price, "status": "listed", "listed_price": slow_price, "bought_at": now - 30 * 3600,
+                     "listed_at": now - slow_hours * 3600, "listed_auction": "A9", "listed_hours": 48}
+        self.fl.led.items.append(self.slow)
+        self.fake.auctions = [["PET", "u-slow", "[Lvl 1] Slowpet", "active"]]
+
+    def test_a_slow_listing_is_swapped_for_a_better_waiting_item(self):
+        self._full_slots()
+        a, b, gain = self.fl.swap_plan()
+        self.assertIs(a, self.slow)
+        self.assertIs(b, self.it)
+        fee = ahflip.listing_fee(5.2e6, 48)
+        self.assertLess(gain, ahflip.net(1.8e6, 12) - 0.9e6 - fee + 1)    # the relist fee is counted against it
+        self.assertEqual(self.fl.swap_slow(), 1)
+        self.assertEqual(self.fake.cancelled, ["u-slow"])
+        (placed, p, _), = self.fake.listed
+        self.assertEqual((placed[1], p), ("u-pet", 1_800_000))
+        self.assertEqual((self.slow["status"], self.slow["swapped_out"]), ("bought", 1))
+        self.assertEqual(self.it["status"], "listed")
+        self.assertIsNone(self.fl.swap_plan(), "slots no longer full")
+
+    def test_no_swap_for_a_fresh_or_a_good_listing_or_a_small_gain(self):
+        self._full_slots(slow_hours=5)                          # not up long enough
+        self.assertIsNone(self.fl.swap_plan())
+        self._full_slots(slow_per_day=10, slow_cost=1e6, slow_price=3e6, slow_hours=13)   # earning well: keep it
+        self.assertIsNone(self.fl.swap_plan())
+        self._full_slots()
+        self.it.update(cost=1.5e6)                              # waiting item makes too little to pay for the swap
+        self.assertIsNone(self.fl.swap_plan())
+        self.assertEqual(self.fl.swap_slow(), 0)
+        self.assertEqual(self.fake.cancelled, [])
+
+    def test_free_slots_go_to_the_best_waiting_item_first(self):
+        self.fl.led.items.insert(0, {"item_uuid": "u-meh", "item_id": "PET", "key": "PET_SLOW", "name": "Meh",
+                                     "cost": 5.1e6, "target": 5.2e6, "status": "bought"})
+        self.fl.hist.st["PET_SLOW"] = (5, 0.5, 5.2e6, 5.2e6)
+        for i in range(ahflip_script.MAX_AUCTIONS - 1):
+            self.fl.led.items.append({"item_id": "X", "key": "X", "name": f"F{i}", "cost": 1, "status": "listed"})
+        self.fl.sell_all()
+        (placed, _, _), = self.fake.listed
+        self.assertEqual(placed[1], "u-pet")                    # the Megalodon, though "Meh" was bought first
+
     def test_no_reprice_with_a_full_inventory(self):
         self._listed(7)
         self.fake.inv = {i: ("DIRT", f"d{i}", "Dirt") for i in range(36)}
@@ -571,6 +621,9 @@ class _FakeFlipper:
     def reprice_stale(self):
         self.calls.append("reprice")
 
+    def swap_slow(self):
+        self.calls.append("swap")
+
     def sell_all(self):
         self.calls.append("sell")
 
@@ -619,7 +672,7 @@ class SniperTest(unittest.TestCase):
 
     def test_housekeeping(self):
         self.sn.step()
-        self.assertEqual(self.sn.fl.calls, ["sync", "claim", "reprice", "sell"])
+        self.assertEqual(self.sn.fl.calls, ["sync", "claim", "reprice", "sell", "swap"])
         self.assertFalse(self.sn.due())
 
     def test_an_error_turns_sniping_off_not_the_trader(self):
