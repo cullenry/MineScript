@@ -28,6 +28,16 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (evening, later): first real \mine run works
+- `\mine here minutes 2` at 11:08 with the Fractured Mithril Pickaxe: 55 gray mithril in 2 min (27/min), ~1.4 s a
+  break plus ~0.6 s turn/react. It learned Mining Speed 450 -> ~514 (actual vs estimated break times within ~0.3 s).
+  The learned value flips 471/517 because breaks round to whole ticks (harmless).
+- Pickaxe ability: 3 right-clicks, no chat reply, so it switched off as designed. At HOTM 1 there is no ability yet.
+- It mined at (44,144,1), which is Cliffside Veins, not the Royal Mines (VeinForge's spot is ~141,152,27), so "Royal
+  Mines Mithril" probably didn't move. This is phase 3's job (travel); until then the user walks there.
+- ABCurves asked again: still no (see human-like-input.md). \mine turns once per block and the server sees a sample
+  per tick.
+
 ## 2026-12-19 (evening): \mine never mined: air read as walls (fixed); one \mine at a time
 - In-game 11:01-11:03 (Dwarven Mines): `\mine comms` now works (sorted tab: "Royal Mines Mithril: 2%" picked). But every
   `\mine probe` said "74-112 in reach, 0 visible", and `\mine here` only waited for respawns.
