@@ -7,9 +7,9 @@ the community wiki's "Mining Guide" plus a 2021 forum progression guide that the
 
 | Phase | What | State |
 |---|---|---|
-| 1 | **Block miner**: stand in a spot and mine target blocks in reach (`\mine here`). Every later phase reuses it | built, untested in-game |
-| 2 | Commissions: read them from the tab list (`\mine comms` already parses them), mine for the picked one, claim at an Emissary | parsing done |
-| 3 | Travel between Dwarven Mines areas: `/warp forge` + walking a waypoint graph (VeinForge ships one: 144 nodes, 330 edges) | todo |
+| 1 | **Block miner**: stand in a spot and mine target blocks in reach (`\mine here`). Every later phase reuses it | works (27 mithril/min on the first run) |
+| 2 | Commissions: `\mine comm` = V5's CommissionMacro, ported: pick (V5 costs), walk to a vein, mine, claim (Royal Pigeon or nearest Emissary / King), lobby swap | built 2026-12-19, untested in-game |
+| 3 | Travel: `scripts/pathing.py`, an A* over the real blocks (V5's pathfinder is native code, so this is ours) + a walker that turns once per leg. `\mine path X Y Z` tests it | built 2026-12-19, untested in-game |
 | 4 | Hand over to `\bzauto` between commissions, as `\farm` does | todo |
 | 5 | Gemstones (Crystal Hollows, HOTM 3+): the same miner on routes. Import routes in the Soopy/Coleweight JSON format, `[{"x":..,"y":..,"z":..,"options":{"name":1}}, ...]`, so community routes work | todo |
 
@@ -46,6 +46,33 @@ the end of the run. Breaks during a boost aren't used.
 - New: a camera move *during* one of its own turns is caught too (`curve_turn(watch=True)`). Before this, a turn that was in
   progress simply overwrote the move.
 - Short breaks every 40-80 min (2-6 min).
+
+## Ported from V5 (2026-12-19)
+
+The friend's "ChatTriggers" folder is V5 (github.com/V5-Client/V5, GPL-3.0). Its mining logic was ported into `mine.py`:
+- **Data:** Jasper is *pink* stained glass (it was magenta here); Glacite Tunnels blocks (glacite = packed ice 6000, umber,
+  tungsten) and presets `glacite umber tungsten tunnel ores`; V5's commission table (names, costs, vein waypoints, all 14 for
+  the generic "Mithril Miner"/"Titanium Miner"), Emissary positions.
+- **Break timing:** ping is read from the tab list and taken out of each learned break, the boost multiplier is learned
+  (V5: 3.0, or 3.5 with COTM 2+), and Cold slows the estimate (0.5% per point over your resistance).
+- **Tick glide** (V5's TICKGLIDE): once the speed is known (5+ breaks, or `speed N`), it moves to the next block when the
+  current one should be broken, instead of waiting a round trip for the server. Glided blocks are confirmed afterwards
+  (block-update events); a block still standing 1.2 s later is a miss, slows the estimate 5%, and 3 misses in 10 turn
+  glide off. Instant break detection comes from the `block_update` event (the same packet V5 reads).
+- **Ability:** the tab list's "Pickaxe Ability" widget says ready / cooldown (chat is the fallback); left click is let
+  go a tick before the right click, as V5 does.
+- **Failsafes (V5's failsafes only alert; ours stop with the alarm):** a player standing inside you; a push of more than
+  1.2 blocks with no damage event and no player close enough to shove you (velocity check); a teleport to 0,0,0
+  (null-position packet). Teleports after our own `/warp` or a "Warping..." line are allowed for 10 s. Players within
+  3 blocks only get a warning (public lobbies). Chat events stop it: inventory full, drill out of fuel, tool broke
+  (Pickonimbus), death, Limbo.
+- **Commission macro:** not in the Dwarven Mines → `/warpforge`; claims at the Royal Pigeon (hotbar) or walks to the
+  nearest Emissary (King if no Emissary is there) and clicks the COMPLETED commissions (slots 9-16); a vein with a
+  player within 10 blocks is skipped (V5 avoidance); all veins taken / 3 failed walks → `/hub` then `/warpforge`
+  (a new lobby). Slayer commissions are left to you.
+
+Not ported: V5's Precision Miner particle aim and its vacuum particle trail (Minescript has no particle events), its
+native pathfinder, ESP/rendering, and its websocket/backend parts.
 
 ## Facts from the wiki "Mining Guide"
 

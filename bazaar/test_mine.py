@@ -51,6 +51,7 @@ sys.modules.setdefault("minescript", fake_m)
 sys.modules.setdefault("java", types.ModuleType("java"))
 sys.path.insert(0, SCRIPTS)
 import bzauto  # noqa: E402
+import bzgui   # noqa: E402
 import mine    # noqa: E402
 
 M = sys.modules["minescript"]
@@ -543,6 +544,377 @@ class MinerSimTest(unittest.TestCase):
         for dy, dp in seen:
             self.assertAlmostEqual(dy / 0.15, round(dy / 0.15), places=5)
             self.assertAlmostEqual(dp / 0.15, round(dp / 0.15), places=5)
+
+
+
+# ============================================================ V5 ports (2026-12-19 night)
+
+class V5DataTest(unittest.TestCase):
+    def test_blocks(self):
+        self.assertEqual(mine.kind_of("pink_stained_glass"), "jasper")        # V5: Jasper is pink, not magenta
+        self.assertEqual(mine.kind_of("magenta_stained_glass"), "magenta_stained_glass")
+        self.assertEqual(mine.strength_of("packed_ice"), 6000)
+        self.assertEqual(mine.kind_of("infested_cobblestone"), "tungsten")
+        self.assertEqual(set(mine.targets_from(["tunnel"])), {"glacite", "umber", "tungsten", "aquamarine", "onyx",
+                                                               "citrine", "peridot"})
+        self.assertIn("gold_block", mine.targets_from(["ores"]))
+
+    def test_v5_commission_choice(self):
+        comms = [{"name": "Upper Mines Titanium", "progress": 0.5, "done": False},
+                 {"name": "Mithril Miner", "progress": 0.1, "done": False},
+                 {"name": "Royal Mines Mithril", "progress": 0.0, "done": False},
+                 {"name": "Goblin Slayer", "progress": 0.9, "done": False}]
+        self.assertEqual(mine.pick_commission(comms)["name"], "Royal Mines Mithril")
+        self.assertEqual(len(mine.comm_data("Mithril Miner")["waypoints"]), 14)    # every mining area's veins
+        tasks = mine.mining_tasks(comms)
+        self.assertEqual([t[0]["name"] for t in tasks], ["Royal Mines Mithril", "Mithril Miner",
+                                                          "Upper Mines Titanium"])
+        # a player at every Royal Mines vein: that area is taken, Mithril Miner keeps its other veins
+        players = [(141.5, 152, 24.5), (173, 150, 70), (166, 149, 90)]
+        tasks = mine.mining_tasks(comms, players)
+        self.assertEqual(tasks[0][0]["name"], "Mithril Miner")
+        self.assertEqual(len(tasks[0][2]), 11)
+        self.assertEqual(mine.comm_targets("Royal Mines Mithril")["titanium"], 0.6)
+
+    def test_tab_widgets(self):
+        self.assertEqual(mine.parse_ability(["Pickaxe Ability:", " Mining Speed Boost: Available"]), "ready")
+        self.assertEqual(mine.parse_ability(["Pickaxe Ability:", " Mining Speed Boost: 1m 20s"]), "cooldown")
+        self.assertIsNone(mine.parse_ability(["Skills:", " Mining 30"]))
+        self.assertEqual(mine.parse_area(["Area: Dwarven Mines", "Server: mini12"]), "Dwarven Mines")
+        self.assertEqual(mine.parse_cold(["Cold: -40\u2744"]), 40)
+        self.assertAlmostEqual(mine.cold_factor(40), 0.8)
+        self.assertAlmostEqual(mine.cold_factor(40, resistance=50), 1.0)
+
+
+class LearnWithPingTest(unittest.TestCase):
+    def test_ping_is_taken_out(self):
+        install(MineWorld(box_world()))
+        try:
+            miner = mine.Miner(Gui(), FakeEQ(), mine.PRESETS["mithril"], speed=500)
+            miner.ping = 0.1
+            for _ in range(3):
+                miner.learn("light_blue_wool", 1.5)          # 1.4 s at the server = 28 ticks
+            self.assertAlmostEqual(miner.speed, 1500 * 30 / 28, delta=1)
+            miner.boost_until = mine.time.time() + 10
+            for _ in range(3):
+                miner.learn("light_blue_wool", 0.5)          # 0.4 s = 8 ticks boosted: 5625 = x3.5
+            self.assertAlmostEqual(miner.boost_mult, 1500 * 30 / 8 / miner.speed, places=2)
+        finally:
+            restore()
+
+
+class LagWorld(MineWorld):
+    """The client sees a break `lag` seconds after the server does it (the block-update packet's trip)."""
+    def __init__(self, blocks, lag=0.15, **kw):
+        super().__init__(blocks, **kw)
+        self.view = dict(self.blocks)
+        self.lag = lag
+        self.server_breaks = 0
+
+    def step(self, dt):
+        before = len(self.mined)
+        super().step(dt)
+        for name, p in self.mined[before:]:
+            self.server_breaks += 1
+            self.events.append((self.t + self.lag, lambda p=p: self.view.__setitem__(p, "minecraft:bedrock")))
+
+    def targeted(self):
+        saved = self.blocks
+        self.blocks = self.view
+        try:
+            return super().targeted()
+        finally:
+            self.blocks = saved
+
+
+def install_lag(w):
+    install(w)
+    M.getblock = lambda x, y, z: w.view.get((x, y, z), "minecraft:air")
+
+    class R(Region):
+        def get_block(self, x, y, z):
+            b = self.w.view.get((x, y, z), "minecraft:air")
+            return None if mine.bid(b) in ("air", "cave_air", "void_air") else b
+    M.get_block_region = lambda lo, hi: R(w, lo, hi)
+
+
+def wall_vein():
+    b = box_world({(1, 101, z): "minecraft:light_blue_wool" for z in range(0, 4)})
+    b.update({(-1, 101, z): "minecraft:light_blue_wool" for z in range(0, 4)})
+    b.update({(1, 100, z): "minecraft:gray_wool" for z in range(0, 4)})
+    return b
+
+
+class TickGlideTest(unittest.TestCase):
+    def setUp(self):
+        random.seed(11)
+        bzauto._GCD.update(read=True, v=0.15)
+
+    def tearDown(self):
+        restore()
+        mine.GLIDE = True
+
+    def run_lag(self, glide):
+        mine.GLIDE = glide
+        w = LagWorld(wall_vein(), lag=0.15, speed=700)
+        install_lag(w)
+        old = mine.NO_BLOCKS_STOP
+        mine.NO_BLOCKS_STOP = 3.0
+        try:
+            miner = mine.Miner(Gui(), w.eq, mine.PRESETS["mithril"], speed=700, minutes=2)
+            t0 = w.t
+            miner.run()
+        finally:
+            mine.NO_BLOCKS_STOP = old
+        busy = (w.t - t0) - 3.0                              # minus the idle wait at the end
+        return miner, w, busy
+
+    def test_glide_is_faster_and_loses_nothing(self):
+        slow_m, slow_w, slow_t = self.run_lag(False)
+        fast_m, fast_w, fast_t = self.run_lag(True)
+        self.assertEqual(len(fast_w.mined), 12)
+        self.assertEqual(len(slow_w.mined), 12)
+        self.assertEqual(sum(fast_m.ok.values()), 12)        # every glided block counted once it showed
+        self.assertGreater(fast_m.glide_log.count(True), 5)
+        self.assertNotIn(False, fast_m.glide_log)
+        self.assertLess(fast_t, slow_t - 0.8, (fast_t, slow_t))
+
+    def test_a_speed_guess_too_high_turns_glide_off(self):
+        mine.GLIDE = True
+        w = LagWorld(wall_vein(), lag=0.1, speed=350)
+        install_lag(w)
+        old = mine.NO_BLOCKS_STOP
+        mine.NO_BLOCKS_STOP = 3.0
+        try:
+            miner = mine.Miner(Gui(), w.eq, mine.PRESETS["mithril"], speed=900, minutes=3)   # told 900, really 350
+            miner.run()
+        finally:
+            mine.NO_BLOCKS_STOP = old
+        self.assertIn(False, miner.glide_log)
+        self.assertGreaterEqual(len(w.mined), 10)            # it still mines (slower estimate / glide off)
+
+
+class V5FailsafeTest(unittest.TestCase):
+    def setUp(self):
+        random.seed(5)
+        bzauto._GCD.update(read=True, v=0.15)
+
+    def tearDown(self):
+        restore()
+        M.players = lambda **kw: []
+
+    def miner(self, w):
+        install(w)
+        return mine.Miner(Gui(), w.eq, mine.PRESETS["mithril"], speed=300, minutes=1)
+
+    def test_player_inside_you_alarms(self):
+        w = MineWorld(vein(), speed=300)
+        miner = self.miner(w)
+        M.players = lambda **kw: [types.SimpleNamespace(name="Staffer", uuid="12345678-1234-4234-8234-123456789abc",
+                                                        position=tuple(w.pos), local=False)]
+        with self.assertRaises(bzauto.Interrupt) as cm:
+            miner.run()
+        self.assertIn("inside you", cm.exception.reason)
+
+    def test_npcs_are_not_players(self):
+        M.players = lambda **kw: [types.SimpleNamespace(name="Emissary", uuid="12345678-1234-2234-8234-123456789abc",
+                                                        position=(0.5, 100, 0.5), local=False)]
+        self.assertEqual(mine.other_players(), [])
+
+    def test_push_without_a_hit_alarms_but_a_hit_doesnt(self):
+        w = MineWorld(vein(), speed=300)
+        w.events.append((w.t + 2.0, lambda: w.pos.__setitem__(0, 1.9)))     # 1.4 blocks, slower than a teleport
+        with self.assertRaises(bzauto.Interrupt) as cm:
+            self.miner(w).run()
+        self.assertIn("velocity", cm.exception.reason)
+        w = MineWorld(vein(), speed=300)
+        miner = self.miner(w)
+
+        def hit_then_push():
+            miner.hurt_at = w.t
+            w.pos[0] = 1.9
+        w.events.append((w.t + 2.0, hit_then_push))
+        miner.run()                                           # no alarm: the knockback came with a hit
+
+    def test_null_teleport(self):
+        w = MineWorld(vein(), speed=300)
+        w.events.append((w.t + 2.0, lambda: w.pos.__setitem__(slice(None), [0.0, 0.0, 0.0])))
+        with self.assertRaises(bzauto.Interrupt) as cm:
+            self.miner(w).run()
+        self.assertIn("0,0,0", cm.exception.reason)
+
+    def test_own_warp_teleport_is_fine(self):
+        w = MineWorld(vein(), speed=300)
+        miner = self.miner(w)
+        miner.pump()
+        chat(w, "Warping...")
+        miner.pump()
+        miner.last_pos = tuple(w.pos)
+        w.pos[0] = 40.0
+        miner.check()                                         # no Interrupt inside the grace window
+
+
+class TabAbilityTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+        mine.tab_lines = lambda: []
+
+    def test_widget_drives_the_ability(self):
+        w = MineWorld(vein(), speed=300)
+        install(w)
+        mine.tab_lines = lambda: ["Pickaxe Ability:", " Mining Speed Boost: 1m 12s"]
+        miner = mine.Miner(Gui(), w.eq, mine.PRESETS["mithril"], speed=300)
+        miner.refresh_tab()
+        miner.maybe_ability()
+        self.assertEqual(w.uses, 0)
+        mine.tab_lines = lambda: ["Pickaxe Ability:", " Mining Speed Boost: Available"]
+        miner.tab_ability_at = 0
+        miner.attack(True)
+        miner.refresh_tab()
+        miner.maybe_ability()
+        self.assertEqual(w.uses, 1)
+        self.assertFalse(w.attack)                            # let go of left click first (V5)
+
+
+class ClaimTest(unittest.TestCase):
+    def test_claims_only_completed(self):
+        clicks = []
+        slots = [bzgui.Slot(index=11, name="Royal Mines Mithril", count=1, sb_id="", lore=["Progress", "COMPLETED"]),
+                 bzgui.Slot(index=12, name="Goblin Slayer", count=1, sb_id="", lore=["Progress: 40%"]),
+                 bzgui.Slot(index=40, name="Close", count=1, sb_id="", lore=["COMPLETED"])]
+        state = {"open": True}
+
+        class G(Gui):
+            def screen(self):
+                if not state["open"]:
+                    return None
+                return bzgui.Screen(kind="container", cls="Container", title="Commissions",
+                                    slots=[s for s in slots if s.index not in clicks])
+
+            def click(self, i, button=0, shift=False):
+                clicks.append(i)
+
+            def close(self):
+                state["open"] = False
+        w = MineWorld(box_world())
+        install(w)
+        try:
+            mac = mine.CommissionMacro(G(), w.eq)
+            self.assertTrue(mac.claim_in_menu(mac.gui.screen()))
+        finally:
+            restore()
+        self.assertEqual(clicks, [11])
+        self.assertIn("Royal Mines Mithril", mac.just_claimed)
+
+    def test_commission_chat_stops_mining_here(self):
+        w = MineWorld(box_world())
+        install(w)
+        try:
+            mac = mine.CommissionMacro(Gui(), w.eq)
+            mac.current = "Royal Mines Mithril"
+            mac._comm_check = mine.time.time()
+            self.assertIsNone(mac.stop_here())
+            chat(w, "ROYAL MINES MITHRIL Commission Complete! Visit the King to claim your rewards!")
+            mac.pump()
+            self.assertEqual(mac.stop_here(), "commission complete")
+            chat(w, "Inventory full? Don't forget to check out your Storage inside the SkyBlock Menu!")
+            mac.pump()
+            self.assertEqual(mac.chat_stop(), "inventory full")
+        finally:
+            restore()
+
+
+
+class CommissionLoopTest(unittest.TestCase):
+    """Choose -> travel -> mine -> 'Commission Complete' -> claim -> the next one, with walking and claiming stubbed."""
+    def setUp(self):
+        random.seed(2)
+        bzauto._GCD.update(read=True, v=0.15)
+        self.saved = (mine.COMMISSION_DATA, mine.tab_lines, mine.BREAK_EVERY_MIN)
+        mine.COMMISSION_DATA = [
+            {"names": ("Royal Mines Mithril",), "type": "MINING", "cost": 5, "waypoints": [(0, 99, 0)]},
+            {"names": ("Upper Mines Titanium",), "type": "MINING", "cost": 15, "waypoints": [(50, 99, 50)]},
+            {"names": ("Goblin Slayer",), "type": "SLAYER", "cost": 30, "waypoints": [(9, 9, 9)]}]
+
+    def tearDown(self):
+        mine.COMMISSION_DATA, mine.tab_lines, mine.BREAK_EVERY_MIN = self.saved
+        restore()
+
+    def test_one_full_cycle(self):
+        w = MineWorld(vein(), speed=600, respawn=2.0)
+        w.pos = [30.5, 100.0, 30.5]                           # somewhere else in the mines
+        install(w)
+        M.execute = lambda cmd: None
+        state = {"progress": 0.0, "done": False, "claims": 0, "walks": []}
+
+        def tab():
+            p = "DONE" if state["done"] else f"{state['progress'] * 100:.0f}%"
+            return ["Area: Dwarven Mines", "Commissions:", f" Royal Mines Mithril: {p}", " Goblin Slayer: 10%", "",
+                    "Pickaxe Ability:", ""]
+        mine.tab_lines = tab
+        mac = mine.CommissionMacro(Gui(), w.eq, hours=60 / 3600)
+
+        def travel(wps, radius=2.0):
+            state["walks"].append(wps[0])
+            x, y, z = wps[0]
+            w.pos = [x + 0.5, y + 1.0, z + 0.5]
+            mac.last_pos = None
+            return True
+        mac.travel = travel
+        mined_before = [0]
+
+        def watch_mining():                                   # 4 blocks = the commission is done
+            if not state["done"] and len(w.mined) - mined_before[0] >= 4:
+                state["done"] = True
+                chat(w, "ROYAL MINES MITHRIL Commission Complete! Visit the King to claim your rewards!")
+            w.events.append((w.t + 0.2, watch_mining))
+        w.events.append((w.t + 0.2, watch_mining))
+
+        def claim():
+            state["claims"] += 1
+            state["done"] = False
+            mac.just_claimed["Royal Mines Mithril"] = mine.time.time()
+            mined_before[0] = len(w.mined)
+            return True
+        mac.claim = claim
+        mac.run_comms()
+        self.assertGreaterEqual(state["claims"], 2)
+        self.assertEqual(state["walks"][0], (0, 99, 0))       # the cheapest area's vein
+        self.assertNotIn((9, 9, 9), state["walks"])           # never the slayer one
+        self.assertFalse(w.attack)
+
+    def test_only_slayer_left_stops(self):
+        w = MineWorld(box_world())
+        install(w)
+        mine.tab_lines = lambda: ["Area: Dwarven Mines", "Commissions:", " Goblin Slayer: 10%", ""]
+        mac = mine.CommissionMacro(Gui(), w.eq)
+        mac.travel = lambda *a, **k: self.fail("shouldn't walk")
+        mac.run_comms()                                       # returns (says to do them by hand)
+
+    def test_not_in_the_mines_warps(self):
+        w = MineWorld(box_world())
+        install(w)
+        sent = []
+        where = {"area": "Hub"}
+        M.execute = lambda cmd: (sent.append(cmd), where.update(area="Dwarven Mines"))
+        mine.tab_lines = lambda: [f"Area: {where['area']}"]
+        mac = mine.CommissionMacro(Gui(), w.eq)
+        self.assertTrue(mac.warp_to_mines())
+        self.assertEqual(sent, ["/warpforge"])
+
+
+    def test_walking_to_the_next_vein_isnt_leaving(self):
+        w = MineWorld(box_world())
+        install(w)
+        mac = mine.CommissionMacro(Gui(), w.eq)
+        mac.start_pos = tuple(w.pos)                          # mined at the last vein
+
+        def walk(goals, radius=2.0, max_secs=None):
+            w.pos = [60.5, 100.0, 60.5]
+            return True
+        mac.walker.go = walk
+        self.assertTrue(mac.travel([(60, 99, 60)]))           # no "blocks from where it started" alarm
+        mac.sleep(0.5)
 
 
 if __name__ == "__main__":

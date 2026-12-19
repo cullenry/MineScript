@@ -10,6 +10,9 @@ Each entry records the date, what changed, decisions made, and what's next.
       stop-key + `finally` pattern in `templates/python_script.py`.
 - [ ] The SkyBlock Enhanced profile's `emanAimbot.py` differs from the main profile's copy. It is saved as `archive/emanAimbot_sbe.py`.
       Reconcile the two.
+- [ ] Test the V5 ports in-game (2026-12-19 night entry): `\mine path X Y Z` first (the walker), then `\mine comm`, tick
+      glide on `\mine here`, and `\farm`'s plot-by-plot pest hunt / Sprayonator / pest-junk selling. Check mining/mine.log
+      and farming/farm.log afterwards.
 
 ## Script inventory (scripts/)
 | Script | Purpose (inferred) |
@@ -22,11 +25,42 @@ Each entry records the date, what changed, decisions made, and what's next.
 | visitors.py | Garden visitors: tp to barn, open each offer, decide on cost vs rewards, /gfs + Bazaar instant buy, accept; called by \farm |
 | ahflip.py | Auction House flipper: scan (bz/ahflip.py) / buy (via ahshop) / sell (Create BIN Auction) / claim / run loop |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
-| mine.py | block miner: mines target blocks in reach (mithril/titanium/gems), learns your Mining Speed; `comms` / `probe` diagnostics (docs/mining.md) |
+| mine.py | block miner (`here`) + commission macro (`comm`, V5's, ported) + `path X Y Z`; learns Mining Speed, ping-aware tick glide; `comms` / `probe` diagnostics (docs/mining.md) |
+| pathing.py | library: A* over the real blocks (BlockWorld from get_block_region) + a human-looking Walker (one turn per leg, hops, repaths). Used by \mine comm |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-19 (late night): V5's logic ported into \mine, \farm and \visitors (+ a pathfinder)
+The user asked to bring our scripts up to V5's level ("reference that code 1 to 1, keep where we're better"). V5 is
+GPL-3.0; the ported code is credited in the docstrings and stays in this private repo.
+- **New `scripts/pathing.py`.** V5's pathfinder is native C++ in its loader, so this is ours: block classes (air / solid / slab /
+  fence / water / lava ...), weighted A* (8 directions, no corner cutting, step 0.6, jump 1.25 with headroom, drops to 3),
+  string-pulled into straight legs, and a Walker that turns once per leg with a per-trip pitch/slop, hops steps, repaths when
+  stuck or off the line. 180-block rough route: 0.01 s.
+- **`\mine`** (docs/mining.md "Ported from V5"): Jasper = pink glass (was magenta); Glacite blocks + presets; V5's commission
+  table and costs; ping taken out of learned breaks; boost multiplier learned; Cold factor; **tick glide** with confirmation
+  (misses slow the estimate, 3 misses turn it off); `block_update` events for instant break detection; ability from the tab
+  widget, left click released before the right click; failsafes: player inside you, push with no hit (velocity check), 0,0,0
+  teleport, players within 3 blocks warned; chat stops: inventory full / fuel / tool broke / death / Limbo.
+- **`\mine comm [hours H]`**: V5's CommissionMacro as a loop: /warpforge when not in the Mines, pick by V5 cost, skip veins
+  with a player within 10 blocks, walk there, mine until "Commission Complete" (or the tab says DONE), claim via Royal Pigeon
+  or the nearest Emissary (King fallback), dry veins rotate to the back, `/hub` + `/warpforge` when all veins are taken or
+  3 walks fail. Slayer commissions are left to you. **`\mine path X Y Z`** walks to a block (to test the walker).
+- **`\farm`**: tab Pests widget (count, infested plots) and the scoreboard's current plot; `/tptoplot` to each infested plot
+  (30 s each); Silverfish/Bat entities as pests; V5's kill rule (in range: stop, hold right click, turn only at 45+ deg off),
+  range per vacuum id; Sprayonator on "Spray: None"; pest junk sold to /trades under 14 free slots.
+- **`\visitors`**: V5's blacklist (Vinyl Collector, Gold Forger, Rhys) is refused; "Click to give!" + items carried = accept
+  in the same menu (our test lore always has that line, so it also checks the inventory itself).
+- Kept ours where better: failsafes stop with the alarm (V5 only alerts); curved, mouse-step-snapped turns; the trader handoff
+  instead of V5's "Sell Inventory Now"; our VeinForge-style vein scoring at each spot.
+- Not ported: particle-based features (Precision Miner aim, vacuum particle trail: Minescript has no particle events), ESP.
+- Bugs caught by the new tests: knockback from a hit re-anchors the drift check (it alarmed once the grace ran out); after a
+  pest hunt on another plot the farm alarmed "101 blocks from the farm" before warping back; walking to the next vein tripped
+  the "left the mining spot" check.
+- Tests: new bazaar/test_pathing.py (12), test_mine +29, test_farm_sim +8, test_visitors +2; all 13 test modules pass.
+  Deployed. **Nothing here has run in-game yet** (see open tasks).
 
 ## 2026-12-19 (night): inspected a friend's "ChatTriggers" folder (Downloads\ChatTriggers): it's V5, not usable as-is
 - It is the public **V5** SkyBlock macro client (GPL-3.0, Zurviq/rdbt/EpsilonPhoenix; github.com/V5-Client/V5), a

@@ -210,5 +210,33 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(b.clicks, [])
 
 
+    def test_carried_items_accept_on_the_spot(self):
+        """V5's quick path: 'Click to give!' and the items are on you -> accept in the same menu, no /gfs."""
+        b = Barn()
+        b.inv["ENCHANTED_CARROT"] = 64
+        v = install(b)
+        self.assertEqual(v.serve(), 1)
+        self.assertTrue(b.accepted)
+        self.assertFalse(any(c.startswith("/gfs") for c in b.commands))
+        self.assertEqual(b.clicks, [29])
+
+    def test_blacklisted_visitor_is_refused(self):
+        b = Barn()
+        real = b.scan
+
+        def scan(radius):
+            out = real(radius)
+            for e in out:
+                if getattr(e, "custom", "") == "Leatherworker Liam":
+                    e.custom = "Rhys"
+            return out
+        b.scan = scan
+        v = install(b)
+        v.scan = scan
+        self.assertEqual(v.serve(), 0)
+        self.assertFalse(b.accepted)
+        self.assertEqual(b.clicks, [33], "Refuse Offer")
+
+
 if __name__ == "__main__":
     unittest.main()

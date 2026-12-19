@@ -82,6 +82,16 @@ When the scoreboard shows `PEST_KILL_AT` (3) pests, one below the 4-pest fortune
    it holds right click until the pest is gone. It moves on to the next pest and climbs 3 blocks if it gets stuck;
 5. switches back to the hoe, `/warp garden`s to the farm start, stops flying, lands and farms on.
 
+**Ported from V5 (2026-12-19):** the tab list's Pests widget (`Alive: N`, `Plots: 3, 7`) sets the count and says
+which plots have pests. With none in sight it `/tptoplot`s to the next infested plot (30 s each, `PLOT_TIMEOUT`).
+Pests are also found as their Silverfish / Bat entity (what V5 aims at). In vacuum range it stops and holds right
+click, and turns only once the pest is 45+ degrees off (`PEST_TURN`). The range comes from the vacuum's item id
+(`VACUUM_RANGES`: SkyMart 5, Turbo 7.5, Hyper 10, InfiniVacuum 12.5, Hooverius 15); if a pest survives 3 s in
+"range" it closes in. Between segments: a Sprayonator in the hotbar is right-clicked when the tab says
+`Spray: None` (`SPRAY`), and with fewer than 14 free slots the pest drops (V5's list, `PEST_JUNK`) are sold to
+`/trades` (`JUNK_SELL`). `\visitors` refuses V5's blacklist (Vinyl Collector, Gold Forger, Rhys) and accepts on the
+spot when the offer says "Click to give!" and the items are already in your inventory.
+
 It gives up a pest after 25 s and the whole hunt after 150 s. If it killed none, it waits 5 minutes before
 trying again. If flight isn't allowed it waits 30 minutes. If hunting hits an unexpected error, it switches
 hunting off for that run and keeps farming. The watchdog stays on while it flies (with a looser teleport
@@ -112,7 +122,7 @@ are stable):
 Garden XP per level: 70 / 70 / 140 / 240 / 600 / 1,500 / 2,000 / 2,500 / 3,000, then 10,000 each to 15.
 Garden XP comes from crop milestones (farming does this) and visitors. **Pests** start at Garden 5: from 4 pests,
 Farming Fortune drops (-5%, up to -75% at 8), and they can only be killed with a SkyMart vacuum. The farm warns at 4.
-Killing pests is not automated yet.
+Pest killing is automated (see "Pest hunting" above).
 
 ## 3. Exact shopping list (Kiwi: Farming 17, Garden 4, Wheat VII, Carrot V)
 

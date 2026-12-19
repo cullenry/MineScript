@@ -51,6 +51,9 @@ GARDEN_XP_VALUE = 1_500          # coins per Garden XP while you're below Garden
 FARMING_XP_VALUE = 0.0           # Farming XP is a bonus here; the farm itself levels you
 REFUSE_BAD = False               # True: refuse offers that fail the test (frees the slot); False: leave them waiting
 ACCEPT = ("Accept Offer",)
+GIVE_NOW = "click to give"       # Accept Offer lore when you already carry everything: accept on the spot (V5)
+BLACKLIST = ("Vinyl Collector", "Gold Forger", "Rhys")   # V5 refuses these outright (github.com/V5-Client/V5)
+REFUSE_BLACKLISTED = True        # False: leave them waiting instead
 REFUSE = ("Refuse Offer",)
 OPEN_TIMEOUT = 3.0
 # ----------------------------------------------------------------------
@@ -458,6 +461,17 @@ class Visitors:
         if not acc:
             self.close()
             return "not a visitor"
+        if any(vname.lower().startswith(b.lower()) for b in BLACKLIST) and not look_only:
+            ref = s.find(*REFUSE)
+            if REFUSE_BLACKLISTED and ref:
+                self.sleep(human(0.4, 0.9))
+                self.gui.click(ref.index)
+                say(f"§erefused {vname} (on the blacklist)")
+                self.sleep(human(0.5, 1.0))
+                self.close()
+                return "refused"
+            self.close()
+            return "skipped"
         items, rw = parse_offer(acc.lore)
         need, cost, unknown = [], 0.0, []
         for name, qty in items:
@@ -496,6 +510,17 @@ class Visitors:
             say(f"§eleaving it ({why})")
             self.close()
             return "skipped"
+        carried = len(need) == len(items) and all(have >= qty for _, _, qty, have, _ in need)
+        if carried and any(GIVE_NOW in clean(l).lower() for l in acc.lore):   # V5: everything's on you already
+            self.sleep(human(0.4, 0.9))
+            self.gui.click(acc.index)
+            self.sleep(human(0.8, 1.4))
+            self.close()
+            self.served += 1
+            for k in self.got:
+                self.got[k] += rw[k]
+            say(f"§aserved {vname}")
+            return "served"
         self.close()
         for pid, name, qty, have, unit in need:
             short = qty - have

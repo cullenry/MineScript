@@ -63,6 +63,7 @@ farm.FARM_DIR = _TMP
 farm.LOG_FILE = os.path.join(_TMP, "farm.log")
 farm.CONFIG_FILE = os.path.join(_TMP, "farm.json")
 farm.VISITORS = False          # visitors have their own tests (test_visitors)
+farm.tab_lines = lambda: []       # (tests that need the tab list set their own)
 
 
 class World:
@@ -984,6 +985,177 @@ class PullStockTest(unittest.TestCase):
         tr.no_trade = {"ENCHANTED_CARROT"}
         tr.spent_cycle = 0.0
         self.assertAlmostEqual(tr.committed([]), 1000.0)
+
+
+
+# ============================================================ V5 ports (2026-12-19 night)
+
+class RangedProbe(FakeProbe):
+    """Only what's within the probe radius of you (the real probe's behaviour), plus V5's Silverfish entities."""
+    def stands(self, radius):
+        e = (self.w.pos[0], self.w.pos[1], self.w.pos[2])
+        return [st for st in super().stands(radius) if math.dist(st["pos"], e) <= radius]
+
+    def mobs(self, radius):
+        e = (self.w.pos[0], self.w.pos[1], self.w.pos[2])
+        return [(p[0], p[1] + 1.25, p[2], 0.3) for p in self.w.pests if math.dist(p, e) <= radius]
+
+
+class V5PestTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+        farm.tab_lines = lambda: []
+
+    def test_tab_and_scoreboard_parsing(self):
+        tab = ["Pests:", " Alive: 3", " Plots: 4, 7, 12", " Cooldown: 1m 30s", "Pest Traps: 1/3", "Spray: None"]
+        self.assertEqual(farm.parse_pests_tab(tab), {"alive": 3, "plots": ["4", "7", "12"], "cooldown": 90,
+                                                     "spray": "None"})
+        self.assertEqual(farm.parse_pests_tab(["Pests:", " Alive: 0", " Plots: None", " Cooldown: READY"]),
+                         {"alive": 0, "plots": [], "cooldown": 0, "spray": None})
+        self.assertIsNone(farm.parse_pests_tab(["Skills:", " Farming 50"])["alive"])
+        self.assertEqual(farm.parse_plot_line(["The Garden \u0d60 x5", "Plot - 7 \u0d60 x2"]), ("7", 2))
+        self.assertEqual(farm.parse_plot_line(["Plot - 12"]), ("12", 0))
+        self.assertEqual(farm.parse_plot_line(["The Garden"]), (None, None))
+
+    def test_vacuum_range_by_item(self):
+        w = World("drop", lanes=2)
+        install(w)
+        f = make_farmer(w, vacuum=True)
+        self.assertEqual(f.vacuum_range(), 5.0)
+        f.gui.inventory = lambda: [types.SimpleNamespace(index=2, sb_id="INFINI_VACUUM_HOOVERIUS", count=1, name="")]
+        self.assertEqual(f.vacuum_range(), 15.0)
+
+    def test_silverfish_entities_are_found_and_preferred(self):
+        w = World("drop", lanes=2)
+        install(w)
+        w.pests = [[w.pos[0] + 6, 99.0, 4.0]]
+        f = farm.Farmer(FakeGui(), FakeEQ(), {"crop": "carrot", "start": list(w.start), "end": list(w.end), "yaw": 0.0,
+                                              "pitch": 30.0, "slot": 0}, None, probe=RangedProbe(w))
+        pts = f.find_pests()
+        self.assertEqual(len(pts), 1, "the rig's stands and the Silverfish are one pest")
+        self.assertAlmostEqual(pts[0][1], 99.0 + 1.25 + 0.15)
+
+    def test_hops_to_the_infested_plot_from_the_tab_list(self):
+        w = World("drop", lanes=4)
+        install(w)
+        far = [[150.0, 99.0, 150.0], [158.0, 100.0, 146.0]]
+        w.pests = [list(p) for p in far]
+        farm.tab_lines = lambda: (["Pests:", f" Alive: {len(w.pests)}", " Plots: 7" if w.pests else " Plots: None"])
+        on7 = lambda: math.hypot(w.pos[0] - 150, w.pos[2] - 150) < 60
+
+        def board():
+            n = len(w.pests)
+            plot = "7" if on7() else "1"
+            here = n if plot == "7" else 0
+            return ["The Garden" + (f" \u0d60 x{n}" if n else ""), f"Plot - {plot}" + (f" \u0d60 x{here}" if here else "")]
+        bzauto.scoreboard_lines = board
+        sent = []
+        real = M.execute
+
+        def execute(cmd):
+            sent.append(cmd)
+            if cmd == "/tptoplot 7":
+                w.pos[:] = [140.0, 100.0, 140.0]
+                w.flying = True                           # (the sim's lane farm clamps walking to its own x range)
+            else:
+                real(cmd)
+        M.execute = execute
+        f = farm.Farmer(FakeGui(), FakeEQ(), {"crop": "carrot", "start": list(w.start), "end": list(w.end), "yaw": 0.0,
+                                              "pitch": 30.0, "slot": 0}, None, probe=RangedProbe(w))
+        f.gui.vacuum = True
+        f.check_pests(board())
+        self.assertEqual(f.pests, 2)
+        self.assertEqual(f.pest_plots, ["7"])
+        f.hunt()
+        self.assertIn("/tptoplot 7", sent)
+        self.assertEqual(w.pests, [])
+        self.assertEqual(f.killed, 2)
+        self.assertLess(farm.xz_dist(w.pos, w.start), 1.0, "warped back to the farm afterwards")
+        self.assertFalse(any(w.keys.values()))
+
+    def test_in_range_it_turns_only_when_far_off(self):
+        """V5's kill rule: in range, a pest that's moved a little doesn't make it turn again."""
+        w = World("drop", lanes=2)
+        install(w)
+        w.pests = [[w.pos[0], 99.0, 3.5]]
+        f = make_farmer(w, vacuum=True)
+        turns = []
+        real = f.look
+        f.look = lambda y, p: (turns.append((y, p)), real(y, p))
+        f.pests = 1
+        f.chase(f.find_pests()[0])
+        self.assertLessEqual(len(turns), 2)
+
+
+class SprayJunkTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+        farm.tab_lines = lambda: []
+
+    def test_sprays_when_the_plot_has_none(self):
+        w = World("drop", lanes=2)
+        install(w)
+        farm.tab_lines = lambda: ["Area: Garden", "Spray: None"]
+        f = make_farmer(w)
+        f.gui.inventory = lambda: [types.SimpleNamespace(index=3, sb_id="SPRAYONATOR", count=1, name="Sprayonator")]
+        uses = []
+        M.player_press_use = lambda on: uses.append((on, w.slot))
+        f.maybe_spray()
+        self.assertEqual([u for u in uses if u[0]], [(True, 3)])
+        self.assertEqual(uses[-1], (False, 3))
+        self.assertEqual(w.slot, 0)
+        self.assertEqual(f.slot, 0)
+        uses.clear()
+        f.maybe_spray()
+        self.assertFalse(any(u[0] for u in uses), "checks again only after SPRAY_CHECK_SECS")
+        farm.tab_lines = lambda: ["Spray: Fine Flour (3m)"]
+        f.spray_at = 0
+        f.maybe_spray()
+        self.assertFalse(any(u[0] for u in uses))
+
+    def test_not_enough_material_turns_it_off(self):
+        w = World("drop", lanes=2)
+        install(w)
+        f = make_farmer(w)
+        f.spray_used = farm.time.time()
+        f.events.q.put(types.SimpleNamespace(type="chat", message="You don't have enough Compost!"))
+        f.pump()
+        self.assertTrue(f.spray_off)
+
+    def test_sells_pest_drops_to_trades(self):
+        w = World("drop", lanes=2)
+        install(w)
+        import bzgui
+        f = make_farmer(w)
+        inv = [types.SimpleNamespace(index=i, sb_id="ENCHANTED_CARROT", count=64, name="Enchanted Carrot")
+               for i in range(9, 33)]
+        inv += [types.SimpleNamespace(index=33, sb_id="BEADY_EYES", count=3, name="Beady Eyes"),
+                types.SimpleNamespace(index=34, sb_id="ATMOSPHERIC_FILTER", count=1, name="Atmospheric Filter"),
+                types.SimpleNamespace(index=35, sb_id="SQUEAKY_TOY", count=1, name="Squeaky Toy")]
+        f.gui.inventory = lambda: inv
+        state = {"open": False, "clicked": []}
+
+        def execute(cmd):
+            state["open"] = cmd == "/trades"
+        M.execute = execute
+
+        def screen():
+            if not state["open"]:
+                return None
+            slots = [bzgui.Slot(index=10, name="Rune", count=1, sb_id="")]            # an NPC offer: not ours
+            for it in inv:
+                mi = 54 + (it.index - 9)
+                if mi not in state["clicked"]:
+                    slots.append(bzgui.Slot(index=mi, name=it.name, count=it.count, sb_id=it.sb_id))
+            return bzgui.Screen(kind="container", cls="Container", title="Trades", slots=slots, size=54)
+        f.gui.screen = screen
+        f.gui.wait_for = lambda pred, timeout=5.0: screen() if pred(screen()) else None
+        f.gui.click = lambda i, button=0, shift=False: state["clicked"].append(i)
+        f.gui.close = lambda: state.update(open=False)
+        f.maybe_sell_junk()
+        self.assertEqual(sorted(state["clicked"]), [78, 79, 80])
+        self.assertFalse(state["open"])
+        self.assertEqual(f.junk_sold, 3)
 
 
 if __name__ == "__main__":

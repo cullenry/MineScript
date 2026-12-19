@@ -36,6 +36,10 @@ What you need (see docs/farming.md):
 Pests (Garden 5+): at PEST_KILL_AT pests on the scoreboard it stops farming, takes the vacuum from your hotbar,
 flies (double-tap jump), finds the pests (invisible armour stands wearing a "..._CREATURE" head), flies to each, aims
 and holds right click until it's gone, then warps back to the farm start, lands and carries on.
+From V5 (github.com/V5-Client/V5): the tab list's Pests widget gives the count and the infested plots, it
+/tptoplot's to each one in turn (30 s per plot), Silverfish/Bat entities count as pests too, in vacuum range it
+only turns when the pest is 45+ degrees off (range by vacuum: 5 SkyMart ... 15 Hooverius), a Sprayonator in the
+hotbar is used when the tab says "Spray: None", and pest drops are sold to /trades when under 14 slots are free.
 Selling: before each Bazaar cycle it pulls the crop's enchanted items out of your sacks (/gfs) into the
 inventory, books them in the trader's ledger at the instant-sell price, and bzauto lists them with a sell offer
 (best offer -0.1, never below instant-sell + margin). One sell offer per item; the sack holds the rest until it sells.
@@ -136,6 +140,20 @@ COAST = (1.2, 2.4)             # flying: let go of W this many blocks early and 
 PLOT_SIZE = 96                 # Garden plots are 96 x 96, centred on multiples of 96 (the barn is at 0, 0)
 PEST_NAMES = ("beetle", "cricket", "dragonfly", "earthworm", "field mouse", "firefly", "fly", "locust", "moth",
               "mite", "mosquito", "praying mantis", "rat", "slug", "mouse")
+# From V5 (github.com/V5-Client/V5, GPL-3.0): its PestKiller / PestESP / AutoSell / Sprayonator, ported
+PEST_MOBS = ("Silverfish", "Bat")  # a pest is also a real Silverfish / Bat entity inside its rig (V5 aims at that)
+PEST_TURN = 45.0               # in vacuum range: turn to the pest only once it's this many degrees off your aim (V5)
+VACUUM_RANGES = {"SKYMART_VACUUM": 5.0, "SKYMART_TURBO_VACUUM": 7.5, "SKYMART_HYPER_VACUUM": 10.0,
+                 "INFINI_VACUUM": 12.5, "INFINI_VACUUM_HOOVERIUS": 15.0}   # by item id; others: VACUUM_RANGE
+PEST_TAB = True                # read the tab list's Pests widget: alive count and which plots have them (V5)
+PLOT_TIMEOUT = 30.0            # seconds on one infested plot (after /tptoplot) before trying the next (V5)
+SPRAY = True                   # right click a Sprayonator from the hotbar when the tab list says "Spray: None" (V5)
+SPRAY_CHECK_SECS = 30.0
+JUNK_SELL = True               # sell pest drops to /trades when fewer than JUNK_FREE_SLOTS are free (V5 AutoSell)
+JUNK_FREE_SLOTS = 14
+PEST_JUNK = ("Atmospheric Filter", "Squeaky Toy", "Beady Eyes", "Clipped Wings", "Overclocker", "Mantid Claw",
+             "Flowering Bouquet", "Bookworm", "Chirping Stereo", "Firefly", "Capsule", "Vinyl", "Wriggling Larva",
+             "Quickdraw", "Rarefinder", "Chum", "Rune")
 
 # Crops: what lands in the sack (raw) and what the compactor makes (sell, best first). Item ids from the NEU recipes.
 CROPS = {
@@ -369,6 +387,23 @@ def stands(radius):
           cn = e.getCustomName().getString()
         parts.append(str(e.getX()) + FS + str(e.getY()) + FS + str(e.getZ()) + FS + sid + FS + hname + FS + cn + FS + str(e.isInvisible()))
   return RS.join(parts)
+
+def mobs(radius):
+  mc = Minecraft.getInstance()
+  p = mc.player
+  px = p.getX()
+  py = p.getY()
+  pz = p.getZ()
+  parts = []
+  for e in mc.level.entitiesForRendering():
+    n = e.getClass().getSimpleName()
+    if (n == "Silverfish" or n == "Bat") and e.isAlive():
+      dx = e.getX() - px
+      dy = e.getY() - py
+      dz = e.getZ() - pz
+      if dx * dx + dy * dy + dz * dz <= radius * radius:
+        parts.append(str(e.getX()) + FS + str(e.getY()) + FS + str(e.getZ()) + FS + n + FS + str(e.getBbHeight()))
+  return RS.join(parts)
 '''
 
 
@@ -379,6 +414,7 @@ class Probe:
         script = java.eval_pyjinn_script(_PROBE)
         self._state = script.get("player_state")
         self._stands = script.get("stands")
+        self._mobs = script.get("mobs")
 
     def player_state(self):
         try:
@@ -398,6 +434,16 @@ class Probe:
                         "head": bzgui.clean(f[4]), "name": bzgui.clean(f[5]), "invisible": f[6].lower() == "true"})
         return out
 
+    def mobs(self, radius):
+        """Silverfish / Bat entities near you: [(x, y, z, height)] (V5's pest detection)."""
+        out = []
+        raw = str(self._mobs(float(radius)) or "")
+        for rec in raw.split(bzgui.RS) if raw else []:
+            f = rec.split(bzgui.FS)
+            if len(f) >= 5:
+                out.append((float(f[0]), float(f[1]), float(f[2]), float(f[4])))
+        return out
+
 
 def is_pest(st):
     """A pest's body is an invisible armour stand wearing a '<NAME>_CREATURE' head (NEU mobs/pest_*.json); its name
@@ -408,6 +454,56 @@ def is_pest(st):
     if "\u0d60" in text or (st["name"] and any(re.search(rf"\b{n}\b", text) for n in PEST_NAMES)):
         return "tag"
     return None
+
+
+def tab_lines():
+    """The tab list, sorted like the screen (mine.py's reader). [] if unreadable."""
+    try:
+        import mine
+        return mine.tab_lines()
+    except Exception as e:
+        log(f"tab list unreadable: {e}")
+        return []
+
+
+def parse_pests_tab(lines):
+    """The tab list's Pests widget (V5 TabListUtils.readPests / getPestCooldown, hasNoSpray) ->
+    {"alive": int|None, "plots": [str], "cooldown": secs|None, "spray": str|None}. alive None = no widget."""
+    out = {"alive": None, "plots": [], "cooldown": None, "spray": None}
+    start = next((i for i, l in enumerate(lines) if l.strip().startswith("Pests:")), None)
+    body = lines[start + 1:] if start is not None else lines
+    for raw in body:
+        t = raw.strip()
+        if start is not None and (t.startswith("Pest Traps:") or (t.endswith(":") and not t.startswith(("Alive", "Plots",
+                                                                                                         "Cooldown")))):
+            break
+        g = re.match(r"Alive:\s*(\d+)", t)
+        if g:
+            out["alive"] = int(g.group(1))
+        g = re.match(r"Plots:\s*(.*)", t)
+        if g:
+            out["plots"] = [p.strip() for p in g.group(1).split(",") if p.strip() and p.strip().lower() != "none"]
+        g = re.match(r"Cooldown:\s*(?:(\d+)m\s*)?(?:(\d+)s)?\s*$", t)
+        if g and (g.group(1) or g.group(2)):
+            out["cooldown"] = int(g.group(1) or 0) * 60 + int(g.group(2) or 0)
+        elif re.match(r"Cooldown:\s*(READY|Ready|None)", t):
+            out["cooldown"] = 0
+    for raw in lines:
+        g = re.search(r"\bSpray:\s*(.+)$", raw.strip())
+        if g:
+            out["spray"] = g.group(1).strip()
+    if out["alive"] is None and out["plots"]:
+        out["alive"] = len(out["plots"])
+    return out
+
+
+def parse_plot_line(lines):
+    """Scoreboard: 'Plot - 7 \u0d60 x2' -> ("7", 2); ("7", 0) with no pests; (None, None) off a plot (V5)."""
+    for l in lines:
+        g = re.search(r"\bPlot\s*-\s*([^\u0d60]+?)(?:\s+\u0d60\s*x\s*(\d+))?\s*$", l.strip())
+        if g:
+            return g.group(1).strip(), int(g.group(2) or 0)
+    return None, None
 
 
 def selected_slot():
@@ -468,7 +564,14 @@ class Farmer:
             except Exception as e:             # no pest hunting, but farming still works
                 log(f"pest probe unavailable: {e}")
         self.hoe_slot = self.slot
-        self.pests = 0                     # from the scoreboard
+        self.pests = 0                     # from the scoreboard (or the tab list's Pests widget)
+        self.pest_plots = []               # infested plots per the tab list (V5)
+        self.plot_name, self.plot_pests = None, None    # the plot you're on, per the scoreboard
+        self.spray = None                  # the tab list's "Spray:" for this plot
+        self.spray_at = 0.0
+        self.spray_off = False
+        self.spray_used = 0.0
+        self.junk_sold = 0
         self.hunting = False
         self.hunt_after = 0.0
         self.visit_after = time.time() + random.uniform(*VISIT_FIRST_MIN) * 60
@@ -514,6 +617,9 @@ class Farmer:
                     self.user("key" if ev.type == EventType.KEY else "mouse button")
                 if ev.type == EventType.CHAT:
                     text = bzgui.clean(ev.message)
+                    if text.startswith("You don't have enough ") and time.time() - self.spray_used < 5:
+                        self.spray_off = True              # V5: out of spray material
+                        say("§eThe Sprayonator needs material you don't have: not spraying this run.")
                     if "[farm]" not in text:            # (our own status lines)
                         self.chat.route_chat(text)
         except queue.Empty:
@@ -604,6 +710,13 @@ class Farmer:
             g = re.search(r"ൠ\s*x?\s*(\d+)", l) or re.search(r"pests?\W*(\d+)", l, re.I)
             if g:
                 n = max(n, int(g.group(1)))
+        self.plot_name, self.plot_pests = parse_plot_line(lines)
+        if PEST_TAB:
+            tab = parse_pests_tab(tab_lines())
+            if tab["alive"] is not None:
+                n = tab["alive"]
+            self.pest_plots = tab["plots"]
+            self.spray = tab["spray"]
         self.pests = n
         hunts = PEST_KILL and self.probe is not None and self.vacuum_slot() is not None
         if n >= PEST_WARN and not hunts and time.time() - self.pest_said > 600:
@@ -1139,6 +1252,13 @@ class Farmer:
         except Exception:
             return None
 
+    def vacuum_range(self):
+        try:
+            sid = next((sl.sb_id for sl in self.gui.inventory() if sl.index <= 8 and "VACUUM" in (sl.sb_id or "")), "")
+        except Exception:
+            sid = ""
+        return VACUUM_RANGES.get(sid, VACUUM_RANGE)
+
     def hunt_due(self):
         if not PEST_KILL or self.probe is None or self.pests < PEST_KILL_AT or time.time() < self.hunt_after:
             return False
@@ -1165,6 +1285,13 @@ class Farmer:
             elif kind == "tag":
                 tags.append((x, y, z))
         pts = bodies + [t for t in tags if all(math.dist(t, b) > 2.5 for b in bodies)]
+        mobs_fn = getattr(self.probe, "mobs", None)
+        if mobs_fn is not None:                            # V5: the Silverfish / Bat inside the rig is the real target
+            try:
+                mobs = [(x, y + h * 0.5, z) for x, y, z, h in mobs_fn(PEST_SCAN)]
+            except Exception:
+                mobs = []
+            pts = mobs + [q for q in pts if all(math.dist(q, b) > 2.5 for b in mobs)]
         e = self.eye()
         return sorted(pts, key=lambda q: math.dist(q, e))
 
@@ -1264,6 +1391,7 @@ class Farmer:
         prev = time.time()
         best = (time.time(), math.dist(self.eye(), first))
         sucking = 0.0
+        reach = self.vacuum_range()
         self.start_trip()
         while time.time() - t0 < CHASE_SECS:
             self.pump()
@@ -1273,18 +1401,30 @@ class Farmer:
             prev = now
             pts = [q for q in self.find_pests() if math.dist(q, last) < 6.0]
             if not pts:
-                return sucking > 0.2 or math.dist(self.eye(), last) <= VACUUM_RANGE + 1   # gone (killed)
+                return sucking > 0.2 or math.dist(self.eye(), last) <= reach + 1   # gone (killed)
             cur = min(pts, key=lambda q: math.dist(q, last))
             last = cur
-            d = math.dist(self.eye(), cur)
-            if self.move_toward(cur, VACUUM_RANGE * 0.8, dt, aim=True) or d <= VACUUM_RANGE:
+            e = self.eye()
+            d = math.dist(e, cur)
+            if d <= reach:
+                # V5: in range, stop and hold right click; turn only when the pest is PEST_TURN degrees off the aim
+                for press in (m.player_press_forward, m.player_press_jump, m.player_press_sneak):
+                    press(False)
+                want = (-math.degrees(math.atan2(cur[0] - e[0], cur[2] - e[2])),
+                        -math.degrees(math.atan2(cur[1] - e[1], math.hypot(cur[0] - e[0], cur[2] - e[2]))))
+                y0, p0 = m.player_orientation()
+                if math.hypot(ang_diff(y0, want[0]), p0 - want[1]) >= PEST_TURN or not sucking:
+                    self.look(want[0] + random.gauss(0.0, 1.5), want[1] + random.gauss(0.0, 1.5))
                 m.player_press_use(True)
                 sucking += dt
+                if sucking > 3.0 and reach > 3.0:          # still alive: the range guess is too long, close in
+                    reach, sucking = reach * 0.7, 0.01
             else:
                 m.player_press_use(False)
+                self.move_toward(cur, reach * 0.8, dt, aim=d < reach + 3)
             if d < best[1] - 0.5:
                 best = (now, d)
-            elif now - best[0] > 2.5 and d > VACUUM_RANGE:      # not getting closer: something's in the way
+            elif now - best[0] > 2.5 and d > reach:      # not getting closer: something's in the way
                 m.player_press_use(False)
                 m.player_press_forward(False)
                 self.climb(m.player().position[1] + 3, 1.5)
@@ -1368,8 +1508,31 @@ class Farmer:
         if self.slot is not None and selected_slot() != self.slot:
             m.player_inventory_select_slot(self.slot)
 
-    def plot_centre(self):
-        return tuple(round(v / PLOT_SIZE) * PLOT_SIZE for v in (self.start[0], self.start[2]))
+    def plot_centre(self, pos=None):
+        p = pos if pos is not None else self.start
+        return tuple(round(v / PLOT_SIZE) * PLOT_SIZE for v in (p[0], p[2]))
+
+    def tp_plot(self, plot):
+        """/tptoplot <plot> (V5 PestKiller.findNewPlot). True once you've moved there."""
+        release_all()
+        before = tuple(m.player().position)
+        self.warping = True
+        try:
+            log(f"/tptoplot {plot}")
+            m.execute(f"/tptoplot {plot}")
+            end = time.time() + WARP_TIMEOUT
+            moved = False
+            while time.time() < end:
+                self.sleep_plain(0.2)
+                if xz_dist(m.player().position, before) > 8:
+                    moved = True
+                    break
+            self.sleep_plain(human(0.4, 0.8))
+        finally:
+            self.warping = False
+            self.last_pos = tuple(m.player().position)
+            self.expect = tuple(m.player_orientation())
+        return moved
 
     def hunt(self):
         vac = self.vacuum_slot()
@@ -1390,13 +1553,30 @@ class Farmer:
             end = time.time() + HUNT_MAX_SECS
             misses = 0
             looked = False
+            tried = set()                          # infested plots already teleported to (V5 visitedPlots)
+            plot_until = 0.0
             while time.time() < end and misses < 3:
                 pests = self.find_pests()
+                if pests and time.time() > plot_until and plot_until and self.pest_plots:
+                    pests = []                     # V5: PLOT_TIMEOUT on one plot, then the next
                 if not pests:
+                    self.check_pests(bzauto.scoreboard_lines())
+                    if self.pests == 0:
+                        break
+                    nxt = next((p for p in self.pest_plots if p not in tried and p != self.plot_name), None)
+                    if nxt is not None:
+                        tried.add(nxt)
+                        if self.tp_plot(nxt):
+                            self.fly(True)
+                            self.climb(m.player().position[1] + HUNT_HEIGHT)
+                            top = m.player().position[1]
+                            plot_until = time.time() + PLOT_TIMEOUT
+                            looked = False
+                        continue
                     if looked:
                         break
                     looked = True                  # look again from above the plot's middle
-                    cx, cz = self.plot_centre()
+                    cx, cz = self.plot_centre(m.player().position if tried else None)
                     self.fly_to_point((cx, top + 1.62 + 6, cz), near=4.0)
                     continue
                 if self.chase(pests[0]):
@@ -1415,7 +1595,84 @@ class Farmer:
         self.killed += killed
         self.hunt_after = time.time() + (HUNT_AGAIN_SECS if killed else HUNT_RETRY_SECS)
         say(f"§7Pests: killed {killed}" + ("" if killed else " (none found; it tries again in a few minutes)") + ".")
-        self.rewarp("after pests")
+        self.hunting = True                        # (maybe on another plot: far from the farm until the warp lands)
+        try:
+            self.rewarp("after pests")
+        finally:
+            self.hunting = False
+
+    # ---------------- V5's Sprayonator and AutoSell
+    def hotbar_slot(self, id_part):
+        try:
+            return next((sl.index for sl in self.gui.inventory() if sl.index <= 8 and id_part in (sl.sb_id or "")), None)
+        except Exception:
+            return None
+
+    def maybe_spray(self):
+        """V5 trySprayonator: the plot you farm has no spray -> Sprayonator out, right click, back to the hoe."""
+        if not SPRAY or self.spray_off or time.time() - self.spray_at < SPRAY_CHECK_SECS:
+            return
+        self.spray_at = time.time()
+        if PEST_TAB:
+            self.spray = parse_pests_tab(tab_lines())["spray"]
+        if not self.spray or self.spray.lower() != "none":
+            return
+        slot = self.hotbar_slot("SPRAYONATOR")
+        if slot is None:
+            return
+        release_all()
+        log("Sprayonator: this plot has no spray")
+        m.player_inventory_select_slot(slot)
+        self.slot = slot
+        self.sleep_plain(human(0.1, 0.2))
+        self.spray_used = time.time()
+        m.player_press_use(True)
+        self.sleep_plain(human(0.06, 0.12))
+        m.player_press_use(False)
+        self.sleep_plain(human(0.1, 0.2))
+        if self.hoe_slot is not None:
+            m.player_inventory_select_slot(self.hoe_slot)
+        self.slot = self.hoe_slot
+        self.sleep_plain(human(0.25, 0.5))
+
+    def junk_slots(self, inv=None):
+        inv = self.gui.inventory() if inv is None else inv
+        return [sl for sl in inv if any(j.lower() in bzgui.clean(sl.name).lower() for j in PEST_JUNK)]
+
+    def maybe_sell_junk(self):
+        """V5 AutoSell: fewer than JUNK_FREE_SLOTS free -> /trades and click each pest drop to sell it to the NPC.
+        (V5 then sells the whole inventory at the Bazaar; here the trader sells crops at its own prices.)"""
+        if not JUNK_SELL:
+            return
+        inv = self.gui.inventory()
+        if 36 - len(inv) >= JUNK_FREE_SLOTS or not self.junk_slots(inv):
+            return
+        release_all()
+        log("/trades: selling pest drops")
+        m.execute("/trades")
+        s = self.gui.wait_for(lambda x: x is not None and x.kind == "container" and "trade" in x.title.lower(), 4.0)
+        if s is None:
+            log("/trades didn't open")
+            return
+        sold = 0
+        end = time.time() + 15
+        while time.time() < end:
+            s = self.gui.screen()
+            if s is None:
+                break
+            junk = [sl for sl in s.slots if sl.index >= s.size
+                    and any(j.lower() in bzgui.clean(sl.name).lower() for j in PEST_JUNK)]
+            if not junk:
+                break
+            self.gui.click(junk[0].index)
+            sold += 1
+            self.sleep_plain(human(0.25, 0.55))
+        if self.gui.screen() is not None:
+            self.gui.close()
+            self.sleep_plain(human(0.2, 0.4))
+        self.junk_sold += sold
+        if sold:
+            say(f"§7Sold {sold} stack{'s' if sold > 1 else ''} of pest drops to /trades.")
 
     # ---------------- inventory, selling
     def inventory_full(self):
@@ -1610,6 +1867,23 @@ class Farmer:
             if why == "hours":
                 say("§aTime's up.")
                 break
+            for extra in (self.maybe_spray, self.maybe_sell_junk):
+                try:
+                    extra()
+                except UserActive:
+                    self.wait_until_quiet()
+                except (Stop, Interrupt):
+                    raise
+                except Exception as e:             # an extra mustn't stop the farm
+                    release_all()
+                    log(traceback.format_exc())
+                    say(f"§c{extra.__name__} failed ({e}); see farming/farm.log.")
+                    if self.gui.screen() is not None:
+                        self.gui.close()
+                    self.expect = None
+                    if self.hoe_slot is not None:
+                        m.player_inventory_select_slot(self.hoe_slot)
+                        self.slot = self.hoe_slot
             if VISITORS and time.time() >= self.visit_after:
                 try:
                     self.visit()

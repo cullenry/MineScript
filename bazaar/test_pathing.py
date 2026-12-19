@@ -1,0 +1,272 @@
+"""Offline tests for scripts/pathing.py: block classes, A*, smoothing, and the walker on a small physics sim
+(walk speed, step-ups only with a jump, falling, walls stop you).
+Run from bazaar/:  python -m unittest -v test_pathing
+"""
+import math
+import os
+import random
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+
+fake_m = types.ModuleType("minescript")
+fake_m.EventType = types.SimpleNamespace(KEY="key", CHAT="chat", MOUSE="mouse")
+fake_m.echo = lambda *a: None
+sys.modules.setdefault("minescript", fake_m)
+sys.modules.setdefault("java", types.ModuleType("java"))
+sys.path.insert(0, SCRIPTS)
+import pathing  # noqa: E402
+
+M = sys.modules["minescript"]
+P = pathing
+
+
+def floor(x0, x1, z0, z1, y=99, block="minecraft:stone"):
+    return {(x, y, z): block for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)}
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_kinds(self):
+        self.assertEqual(P.classify(None), P.AIR)
+        self.assertEqual(P.classify("minecraft:stone"), P.SOLID)
+        self.assertEqual(P.classify("minecraft:torch"), P.AIR)
+        self.assertEqual(P.classify("minecraft:wall_torch[facing=north]"), P.AIR)
+        self.assertEqual(P.classify("minecraft:oak_sign[rotation=0]"), P.AIR)
+        self.assertEqual(P.classify("minecraft:stone_slab[type=bottom,waterlogged=false]"), P.HALF)
+        self.assertEqual(P.classify("minecraft:stone_slab[type=top,waterlogged=false]"), P.SOLID)
+        self.assertEqual(P.classify("minecraft:stone_brick_stairs[facing=east,half=bottom,shape=straight]"), P.HALF)
+        self.assertEqual(P.classify("minecraft:cobblestone_wall[up=true]"), P.TALL)
+        self.assertEqual(P.classify("minecraft:oak_fence"), P.TALL)
+        self.assertEqual(P.classify("minecraft:lava[level=0]"), P.DANGER)
+        self.assertEqual(P.classify("minecraft:water[level=0]"), P.WATER)
+        self.assertEqual(P.classify("minecraft:light_blue_stained_glass_pane"), P.TALL)
+        self.assertEqual(P.classify("minecraft:gray_wool"), P.SOLID)
+        self.assertEqual(P.classify("minecraft:barrier"), P.SOLID)
+
+    def test_block_world_reads_cubes_once(self):
+        calls = []
+
+        class Reg:
+            def __init__(self, lo, hi):
+                n = P.CUBE ** 3
+                self.blocks = tuple("minecraft:stone" if (i // (P.CUBE * P.CUBE)) % P.CUBE == 3 else None
+                                    for i in range(n))
+                self.min_pos, self.max_pos = lo, hi
+
+        def get(lo, hi):
+            calls.append(lo)
+            return Reg(lo, hi)
+        w = P.BlockWorld(get)
+        self.assertEqual(w.kind(5, 3, 7), P.SOLID)
+        self.assertEqual(w.kind(5, 4, 7), P.AIR)
+        self.assertEqual(w.kind(-1, 3, -1), P.SOLID)        # another cube (negative coords)
+        self.assertEqual(len(calls), 2)
+        w.kind(6, 3, 8)
+        self.assertEqual(len(calls), 2)
+
+
+class AStarTest(unittest.TestCase):
+    def test_straight_and_around_a_wall(self):
+        b = floor(-2, 12, -6, 6)
+        for z in range(-3, 4):                               # wall across x=5, 2 high, open at |z| > 3
+            b[(5, 100, z)] = b[(5, 101, z)] = "minecraft:stone"
+        w = P.DictWorld(b)
+        path = P.find_path(w, (0, 100, 0), [(10, 100, 0)], radius=0.5)
+        self.assertIsNotNone(path)
+        self.assertTrue(all((p[0], p[2]) not in {(5, z) for z in range(-3, 4)} for p in path))
+        self.assertEqual(path[-1][:3], (10, 100, 0))
+        legs = P.smooth(w, path)
+        self.assertLessEqual(len(legs), 4, legs)             # a few straight legs, not 20 nodes
+
+    def test_step_up_needs_a_jump_and_drops_are_fine(self):
+        b = floor(0, 10, -1, 1)
+        b.update(floor(5, 10, -1, 1, y=100))                 # a 1-block step at x=5
+        w = P.DictWorld(b)
+        path = P.find_path(w, (0, 100, 0), [(9, 101, 0)], radius=0.5)
+        self.assertIsNotNone(path)
+        jumps = [p for p in path if p[4]]
+        self.assertEqual(len(jumps), 1)
+        self.assertEqual(jumps[0][0], 5)
+        back = P.find_path(w, (9, 101, 0), [(0, 100, 0)], radius=0.5)
+        self.assertIsNotNone(back)
+        self.assertFalse(any(p[4] for p in back))           # walking off: no jump
+
+    def test_two_high_wall_blocks_and_no_headroom_no_jump(self):
+        b = floor(0, 10, -1, 1)
+        b.update(floor(5, 10, -1, 1, y=100))
+        b.update(floor(5, 10, -1, 1, y=101))                 # 2 high: can't climb
+        w = P.DictWorld(b)
+        self.assertIsNone(P.find_path(w, (0, 100, 0), [(9, 102, 0)], radius=0.5))
+        b2 = floor(0, 10, -1, 1)
+        b2.update(floor(5, 10, -1, 1, y=100))
+        b2.update(floor(0, 4, -1, 1, y=102))                 # a ceiling over you: no room to jump
+        self.assertIsNone(P.find_path(P.DictWorld(b2), (0, 100, 0), [(9, 101, 0)], radius=0.5))
+
+    def test_slab_steps_need_no_jump(self):
+        b = floor(0, 10, -1, 1)
+        b[(4, 100, 0)] = b[(4, 100, -1)] = b[(4, 100, 1)] = "minecraft:stone_slab[type=bottom]"
+        b.update(floor(5, 10, -1, 1, y=100))
+        w = P.DictWorld(b)
+        path = P.find_path(w, (0, 100, 0), [(9, 101, 0)], radius=0.5)
+        self.assertIsNotNone(path)
+        self.assertFalse(any(p[4] for p in path))
+
+    def test_no_corner_cutting_and_lava_kept_away(self):
+        b = floor(0, 6, 0, 6)
+        b[(3, 100, 2)] = b[(3, 101, 2)] = "minecraft:stone"
+        w = P.DictWorld(b)
+        path = P.find_path(w, (2, 100, 2), [(4, 100, 3)], radius=0.1)
+        for a, c in zip(path, path[1:]):
+            if a[0] != c[0] and a[2] != c[2]:
+                self.assertTrue(P.passable(w.kind(c[0], 100, a[2])) and P.passable(w.kind(a[0], 100, c[2])))
+        b = floor(0, 12, -2, 2)
+        for x in range(4, 9):
+            b[(x, 99, 0)] = "minecraft:lava"
+        path = P.find_path(P.DictWorld(b), (0, 100, 0), [(11, 100, 0)], radius=0.5)
+        self.assertTrue(all(not (4 <= p[0] <= 8 and p[2] == 0) for p in path))
+
+    def test_several_goals_nearest_reachable(self):
+        b = floor(0, 20, -1, 1)
+        w = P.DictWorld(b)
+        path = P.find_path(w, (0, 100, 0), [(18, 100, 0), (5, 100, 0), (40, 100, 0)], radius=1)
+        self.assertLessEqual(path[-1][0], 6)
+
+    def test_from_floor(self):
+        self.assertEqual(P.from_floor([(141, 151, 24)]), [(141, 152, 24)])
+
+
+# ============================================================ walker sim
+
+class Body:
+    """Kinematics only: walk/sprint along the yaw while W is held; a 1-block step needs a jump; fall to the floor."""
+    def __init__(self, world, pos, yaw=0.0):
+        self.w = world
+        self.pos = list(pos)
+        self.rot = [yaw, 10.0]
+        self.keys = set()
+        self.t = 0.0
+        self.air = 0.0
+        self.sets = 0
+
+    def solid_at(self, x, y, z):
+        return not P.passable(self.w.kind(math.floor(x), math.floor(y), math.floor(z)))
+
+    def step(self, dt):
+        while dt > 1e-9:
+            d = min(dt, 0.01)
+            dt -= d
+            self.t += d
+            if "jump" in self.keys and self.air <= 0 and self.on_ground():
+                self.air = 0.45
+            if "forward" in self.keys:
+                spd = 5.6 if "sprint" in self.keys else 4.3
+                yaw = math.radians(self.rot[0])
+                nx = self.pos[0] - math.sin(yaw) * spd * d
+                nz = self.pos[2] + math.cos(yaw) * spd * d
+                lift = 1.2 if self.air > 0 else 0.6
+                y = self.pos[1]
+                for tx, tz in ((nx, nz), (nx, self.pos[2]), (self.pos[0], nz)):
+                    feet = self.floor_under(tx, y + lift, tz)
+                    if feet is not None and feet <= y + lift and not self.solid_at(tx, feet + 0.1, tz) \
+                            and not self.solid_at(tx, feet + 1.1, tz):
+                        self.pos[0], self.pos[2] = tx, tz
+                        if feet > y:
+                            self.pos[1] = feet
+                        break
+            if self.air > 0:
+                self.air -= d
+            f = self.floor_under(self.pos[0], self.pos[1] + 0.01, self.pos[2])
+            if f is not None and f < self.pos[1] and self.air <= 0:
+                self.pos[1] = max(f, self.pos[1] - 12 * d)
+
+    def floor_under(self, x, y, z):
+        for yy in range(math.floor(y), math.floor(y) - 6, -1):
+            k = self.w.kind(math.floor(x), yy, math.floor(z))
+            if k == P.HALF:
+                return yy + 0.5
+            if not P.passable(k):
+                return yy + 1.0
+        return None
+
+    def on_ground(self):
+        f = self.floor_under(self.pos[0], self.pos[1] + 0.01, self.pos[2])
+        return f is not None and abs(f - self.pos[1]) < 0.05
+
+
+def install(body):
+    M.player = lambda: types.SimpleNamespace(position=tuple(body.pos))
+    M.player_orientation = lambda: tuple(body.rot)
+
+    def setter(name):
+        def f(on):
+            (body.keys.add if on else body.keys.discard)(name)
+        return f
+    for k in ("forward", "sprint", "jump", "sneak", "backward", "left", "right"):
+        setattr(M, f"player_press_{k}", setter(k))
+
+
+def make_walker(world, body, turns):
+    def look(yaw, pitch, pace):
+        turns.append((yaw, pitch))
+        body.step(0.25 * pace)                               # a turn takes a moment (keys stay held)
+        body.rot[:] = [yaw, pitch]
+
+    return P.Walker(world, look=look, sleep=body.step, rng=random.Random(4))
+
+
+class WalkerTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = {k: getattr(M, k, None) for k in ("player", "player_orientation")}
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def sim_clock(self, body):
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+
+    def test_walks_an_l_shaped_corridor_in_a_few_turns(self):
+        b = floor(-1, 14, -1, 14)
+        for x in range(-1, 15):                              # walls: corridor along z at x 0..1, then along x at z 12..13
+            for z in range(-1, 15):
+                inside = (0 <= x <= 1 and 0 <= z <= 13) or (0 <= x <= 13 and 12 <= z <= 13)
+                if not inside:
+                    b[(x, 100, z)] = b[(x, 101, z)] = "minecraft:stone"
+        w = P.DictWorld(b)
+        body = Body(w, (0.5, 100.0, 0.5))
+        install(body)
+        self.sim_clock(body)
+        turns = []
+        ok = make_walker(w, body, turns).go([(12, 100, 12)], radius=1.0)
+        self.assertTrue(ok, body.pos)
+        self.assertLess(math.hypot(body.pos[0] - 12.5, body.pos[2] - 12.5), 1.6)
+        self.assertLessEqual(len(turns), 6, turns)             # one per leg (plus small corrections), not per frame
+        self.assertFalse(body.keys)                           # keys released
+        self.assertLess(body.t, 15)
+
+    def test_hops_up_a_step(self):
+        b = floor(0, 12, -1, 1)
+        b.update(floor(6, 12, -1, 1, y=100))
+        w = P.DictWorld(b)
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+        install(body)
+        self.sim_clock(body)
+        ok = make_walker(w, body, []).go([(11, 101, 0)], radius=1.0)
+        self.assertTrue(ok, body.pos)
+        self.assertGreaterEqual(body.pos[1], 101.0)
+
+    def test_no_route_returns_false(self):
+        b = floor(0, 5, -1, 1)
+        w = P.DictWorld(b)
+        body = Body(w, (0.5, 100.0, 0.5))
+        install(body)
+        self.sim_clock(body)
+        self.assertFalse(make_walker(w, body, []).go([(40, 100, 0)], radius=1.0))
+        self.assertFalse(body.keys)
+
+
+if __name__ == "__main__":
+    unittest.main()
