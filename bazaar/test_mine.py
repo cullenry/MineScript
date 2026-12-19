@@ -186,6 +186,33 @@ class CommissionTest(unittest.TestCase):
         self.assertAlmostEqual(c[0]["progress"], 0.2)
         self.assertTrue(c[3]["done"])
 
+    def test_empty_widget_off_the_mines(self):
+        """2026-12-19 on the Private Island: the widget was empty and "Pet:" (the next widget) came out as a commission."""
+        tab = ["Area: Private Island", "Commissions:", "Pet:", " [Lvl 100] Golden Dragon", "Skills: Mining 35"]
+        self.assertEqual(mine.parse_commissions(tab), [])
+        tab = ["Commissions:", " Mithril Miner: 10%", "Pet:", " [Lvl 100] Golden Dragon"]
+        self.assertEqual([c["name"] for c in mine.parse_commissions(tab)], ["Mithril Miner"])
+
+    def test_real_scrambled_tab_from_the_dwarven_mines(self):
+        """2026-12-19 10:26: the game's entries arrive unordered (this is the real dump, trimmed): the heading and its
+        line were far apart. The fallback still finds the commission and ignores the Goblin Raid event."""
+        tab = ["[381] Inhaere", "1) EMPTY", "Players (18)", "Mithril: 2,903", "Powders:", "Area: Dwarven Mines",
+               "Goblin Raid: 0%", "Breeze: in 8m", "Gemstone: 0", "Royal Mines Mithril: 2%", "2) EMPTY",
+               "[Lvl 97] Guardian", "3) LOCKED", "Commissions:", "6) LOCKED", "Fairy Souls: 0/15", "Pickaxe Ability:"]
+        self.assertEqual(mine.parse_commissions(tab), [])
+        c = mine.find_commissions(tab)
+        self.assertEqual([x["name"] for x in c], ["Royal Mines Mithril"])
+        self.assertAlmostEqual(c[0]["progress"], 0.02)
+
+    def test_sort_tab_like_the_screen(self):
+        """Higher list order first, then team, then profile name ignoring case (Hypixel's "!A-a"... names)."""
+        fs = "~f~"
+        recs = [f"0{fs}{fs}!B-a{fs}Pet:", f"0{fs}{fs}!A-c{fs} Royal Mines Mithril: 2%",
+                f"0{fs}{fs}!a-A{fs}Area: Dwarven Mines", f"0{fs}{fs}!A-B{fs}Commissions:", f"5{fs}{fs}~zz{fs}first"]
+        self.assertEqual(mine.sort_tab(recs), ["first", "Area: Dwarven Mines", "Commissions:",
+                                               " Royal Mines Mithril: 2%", "Pet:"])
+        self.assertEqual([c["name"] for c in mine.parse_commissions(mine.sort_tab(recs))], ["Royal Mines Mithril"])
+
     def test_pick_done_first_then_titanium(self):
         c = mine.parse_commissions(self.TAB)
         self.assertEqual(mine.pick_commission(c)["name"], "Lava Springs Titanium")

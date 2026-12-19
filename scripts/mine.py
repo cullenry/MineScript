@@ -127,8 +127,36 @@ PASSABLE = {"air", "cave_air", "void_air", "light", "torch", "wall_torch", "soul
 
 FACES = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
 
+# The tab list's entries come from the game unordered; the screen sorts them (PlayerTabOverlay's comparator: list order
+# descending, then team name, then profile name). Hypixel lays its columns out through those names ("!A-a", ...), so
+# each entry is sent with its sort keys and sorted in Python. 2026-12-19: unsorted, "Commissions:" and its lines were
+# scattered and \mine comms found nothing in the Dwarven Mines.
 _TAB_PYJ = r'''
 Minecraft = JavaClass("net.minecraft.client.Minecraft")
+FS = "~f~"
+def keys(p):
+    order = 0
+    try:
+        order = p.getTabListOrder()
+    except Exception as e:
+        order = 0
+    team = ""
+    try:
+        t = p.getTeam()
+        if t is not None:
+            team = t.getName()
+    except Exception as e:
+        team = ""
+    name = ""
+    try:
+        name = p.getProfile().name()
+    except Exception as e:
+        try:
+            name = p.getProfile().getName()
+        except Exception as e2:
+            name = ""
+    return str(order) + FS + str(team) + FS + str(name)
+
 def tab_lines():
     mc = Minecraft.getInstance()
     conn = mc.getConnection()
@@ -138,7 +166,7 @@ def tab_lines():
     for p in conn.getListedOnlinePlayers():
         c = p.getTabListDisplayName()
         if c is not None:
-            out.append(c.getString())
+            out.append(keys(p) + FS + c.getString())
     return "\n".join(out)
 '''
 
@@ -394,8 +422,28 @@ def parse_commissions(lines):
         rest = rest.strip()
         done = "DONE" in rest.upper() or "COMPLETE" in rest.upper()
         g = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%", rest)
-        prog = 1.0 if done else (min(1.0, float(g.group(1)) / 100) if g else 0.0)
+        if not (done or g):
+            break                  # the next widget's heading ("Pet:", "Skills: ..."): an empty Commissions widget
+        prog = 1.0 if done else min(1.0, float(g.group(1)) / 100)
         out.append({"name": name.strip(), "progress": prog, "done": done})
+    return out
+
+
+_COMM_LINE = re.compile(r"^([A-Z][A-Za-z' ]+?):\s*(DONE|\d{1,3}(?:\.\d+)?\s*%)$")
+_COMM_WORDS = re.compile(r"Mithril|Titanium|Slayer|Miner|Puncher|Hunter|Collector|Gemstone|Glacite|Corpse|Lava|Golden")
+
+
+def find_commissions(lines):
+    """parse_commissions, or (if the tab order is off) any 'Name: N%' / 'Name: DONE' line that names a commission."""
+    out = parse_commissions(lines)
+    if out:
+        return out
+    for raw in lines:
+        g = _COMM_LINE.match(bzgui.clean(raw).strip())
+        if g and _COMM_WORDS.search(g.group(1)) and g.group(1) != "Goblin Raid":   # (the event widget)
+            done = g.group(2).upper() == "DONE"
+            out.append({"name": g.group(1), "done": done,
+                        "progress": 1.0 if done else min(1.0, float(g.group(2).rstrip("% ")) / 100)})
     return out
 
 
@@ -442,12 +490,30 @@ def parse_mining_speed(lines):
 _TAB = {"fn": None}
 
 
+def sort_tab(records):
+    """'order~f~team~f~name~f~text' records -> the texts in on-screen order (see _TAB_PYJ)."""
+    rows = []
+    for r in records:
+        f = r.split(bzgui.FS, 3)
+        if len(f) < 4:
+            rows.append((0, "", "", r))
+            continue
+        try:
+            order = int(f[0])
+        except ValueError:
+            order = 0
+        rows.append((-order, f[1], f[2].lower(), f[3]))
+    rows.sort(key=lambda t: t[:3])
+    return [t[3] for t in rows]
+
+
 def tab_lines():
     try:
         if _TAB["fn"] is None:
             import java
             _TAB["fn"] = java.eval_pyjinn_script(_TAB_PYJ).get("tab_lines")
-        return str(_TAB["fn"]() or "").split("\n")
+        raw = str(_TAB["fn"]() or "")
+        return sort_tab(raw.split("\n")) if raw else []
     except Exception as e:
         log(f"tab list unreadable: {e}")
         return []
@@ -944,11 +1010,11 @@ def cmd_here(args):
 
 def cmd_comms():
     lines = tab_lines()
-    comms = parse_commissions(lines)
+    log("TAB\n" + "\n".join(bzgui.clean(l) for l in lines))
+    comms = find_commissions(lines)
     if not comms:
-        say("§eNo \"Commissions:\" section in the tab list. Are you in the Dwarven Mines, with the Commissions "
-            "widget on (/tab)? Tab list dumped to mining/mine.log.")
-        log("TAB\n" + "\n".join(bzgui.clean(l) for l in lines))
+        say("§eNo commissions in the tab list. They only show in the Dwarven Mines (§f/warp mines§e), with the "
+            "Commissions widget on (/tab). Tab list written to mining/mine.log.")
         return
     for c in comms:
         what = comm_targets(c["name"])

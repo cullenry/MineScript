@@ -28,6 +28,18 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (later still): \mine comms fixes from the first in-game try
+- 10:26 in the Dwarven Mines: "no Commissions section". The tab list from getListedOnlinePlayers() is UNORDERED; the
+  screen sorts it (list order desc, team, profile name case-insensitive). Hypixel lays out its columns through those
+  names, so "Commissions:" and "Royal Mines Mithril: 2%" were far apart. Fix: the Pyjinn sends each entry's sort keys and
+  Python sorts (sort_tab); find_commissions also falls back to any "Name: N%/DONE" line that names a commission (not the
+  "Goblin Raid: 0%" event widget). Method names getTabListOrder / getProfile().name() are unverified on 26.4 (each has
+  a fallback); the next \mine comms writes the sorted tab list to mining/mine.log to check.
+- 10:38 on the Private Island: an empty Commissions widget made the next heading "Pet:" a commission. Now a line counts
+  only with a % or DONE.
+- Seen in the dump: Mithril powder 2,903, Gemstone 0, a "Pickaxe Ability:" widget (could replace the chat-driven
+  ability state later). Tests 30 OK. Deployed.
+
 ## 2026-12-19 (later): \mine phase 1 (block miner) built; curve_turn snaps to mouse counts, can catch mid-turn moves
 - **New scripts/mine.py** (docs/mining.md). `\mine here [mithril|titanium|gems|<gem>|<block>] [speed N] [minutes M]`:
   it stands still and mines target blocks in reach. Scan with get_block_region, then a line-of-sight voxel walk to points on
