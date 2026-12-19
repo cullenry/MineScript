@@ -236,12 +236,50 @@ def menu_wait(rng):
     return human(rng[0] * MENU_SPEED, rng[1] * MENU_SPEED)
 
 
-def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False):
+_GCD = {"read": False, "v": None}
+_SENS_PYJ = r'''
+Minecraft = JavaClass("net.minecraft.client.Minecraft")
+def sens():
+  return Minecraft.getInstance().options.sensitivity().get()
+'''
+
+
+def mouse_step(sens):
+    """The smallest camera turn (degrees) a real mouse can make at this sensitivity (0..1, the options slider / 200%).
+    Vanilla MouseHandler turns by whole mouse counts x 0.15 x 8 x f^3, f = sens * 0.6 + 0.2, so every rotation a person
+    makes is a multiple of this. A turn that isn't (e.g. 0.0731 deg) is something no mouse could have done."""
+    f = max(0.0, min(1.0, float(sens))) * 0.6 + 0.2
+    return 1.2 * f * f * f
+
+
+def mouse_gcd():
+    """mouse_step() of the game's own sensitivity setting, read once. None if it can't be read (then turns aren't
+    snapped, as before)."""
+    if not _GCD["read"]:
+        _GCD["read"] = True
+        try:
+            import java
+            _GCD["v"] = mouse_step(float(str(java.eval_pyjinn_script(_SENS_PYJ).get("sens")())))
+            log(f"mouse step {_GCD['v']:.5f} deg (from the game's sensitivity)")
+        except Exception as e:
+            log(f"mouse sensitivity unreadable, turns not snapped: {e}")
+    return _GCD["v"]
+
+
+def snap(delta, step):
+    """A camera change rounded to whole mouse counts (see mouse_step)."""
+    return round(delta / step) * step if step else delta
+
+
+def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False, pace=1.0, watch=False):
     """Turn the camera to (yaw1, pitch1) along a smooth curve, like a wrist moving a mouse: a cubic Bezier bowed
     slightly to one side, minimum-jerk easing (slow start, fast middle, gentle landing), driven by the clock with one
     update per game frame. Duration grows with the angle and varies each time; bigger turns sometimes overshoot a
     little and correct. No random shake. `wait` is used for the pause between an overshoot and its correction.
-    Shared by Trader.turn_to and \\farm."""
+    Every step is a whole number of mouse counts away from where the turn started (mouse_gcd), like a real mouse.
+    pace < 1 = quicker (\\mine's short block-to-block flicks). Shared by Trader.turn_to, \\farm and \\mine.
+    watch=True: if the camera isn't where the last frame put it (someone else turned it mid-turn), raise
+    TurnDisturbed instead of carrying on and quietly overwriting their move (a staff camera check)."""
     yaw0, pitch0 = m.player_orientation()
     dyaw = (yaw1 - yaw0 + 180) % 360 - 180
     dpitch = pitch1 - pitch0
@@ -250,11 +288,13 @@ def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False):
         return
     if not correcting and dist > 20 and random.random() < 0.35:
         k = 1 + random.uniform(0.03, 0.08)
-        curve_turn(yaw0 + dyaw * k, max(-90.0, min(90.0, pitch0 + dpitch * k)), wait, correcting=True)
+        curve_turn(yaw0 + dyaw * k, max(-90.0, min(90.0, pitch0 + dpitch * k)), wait, correcting=True, pace=pace,
+                   watch=watch)
         wait(human(0.06, 0.18))
-        curve_turn(yaw1, pitch1, wait, correcting=True)
+        curve_turn(yaw1, pitch1, wait, correcting=True, pace=pace, watch=watch)
         return
-    dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12)
+    step = mouse_gcd()
+    dur = min(0.95, 0.28 + dist / 260) * random.uniform(0.9, 1.12) * pace
     nx, ny = -dpitch / dist, dyaw / dist                  # unit vector perpendicular to the straight path
     bend = dist * random.uniform(0.05, 0.12) * random.choice((-1, 1))
     c1 = (dyaw / 3 + nx * bend, dpitch / 3 + ny * bend)
@@ -265,11 +305,18 @@ def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False):
         return (b * c1[0] + c * c2[0] + d * dyaw, b * c1[1] + c * c2[1] + d * dpitch)
 
     t0 = time.time()
+    last = (yaw0, pitch0)
     while True:
         u = min(1.0, (time.time() - t0) / dur)
         e = u * u * u * (10 - 15 * u + 6 * u * u)          # minimum-jerk easing
         ox, oy = point(e)
-        m.player_set_orientation(yaw0 + ox, max(-90.0, min(90.0, pitch0 + oy)))
+        if watch:
+            cy, cp = m.player_orientation()
+            off = max(abs((cy - last[0] + 180) % 360 - 180), abs(cp - last[1]))
+            if off > TURN_WATCH:
+                raise TurnDisturbed(off)
+        last = (yaw0 + snap(ox, step), max(-90.0, min(90.0, pitch0 + snap(oy, step))))
+        m.player_set_orientation(*last)
         if u >= 1.0:
             break
         time.sleep(0.004)                                  # the call itself waits for the next frame
@@ -277,6 +324,16 @@ def curve_turn(yaw1, pitch1, wait=time.sleep, correcting=False):
 
 class Stop(Exception):
     pass
+
+
+TURN_WATCH = 4.0               # degrees: the camera moved this far between two frames of a turn = not us
+
+
+class TurnDisturbed(Exception):
+    """curve_turn(watch=True): the camera moved mid-turn by something other than the turn (you, or a macro check)."""
+    def __init__(self, off):
+        super().__init__(f"camera moved {off:.0f} degrees during a turn")
+        self.off = off
 
 
 class UserActive(Exception):

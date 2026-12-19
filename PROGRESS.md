@@ -22,10 +22,75 @@ Each entry records the date, what changed, decisions made, and what's next.
 | visitors.py | Garden visitors: tp to barn, open each offer, decide on cost vs rewards, /gfs + Bazaar instant buy, accept; called by \farm |
 | ahflip.py | Auction House flipper: scan (bz/ahflip.py) / buy (via ahshop) / sell (Create BIN Auction) / claim / run loop |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
+| mine.py | block miner: mines target blocks in reach (mithril/titanium/gems), learns your Mining Speed; `comms` / `probe` diagnostics (docs/mining.md) |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-19 (later): \mine phase 1 (block miner) built; curve_turn snaps to mouse counts, can catch mid-turn moves
+- **New scripts/mine.py** (docs/mining.md). `\mine here [mithril|titanium|gems|<gem>|<block>] [speed N] [minutes M]`:
+  it stands still and mines target blocks in reach. Scan with get_block_region, then a line-of-sight voxel walk to points on
+  open faces, then score = value / (break + turn + reaction) and pick the best (sometimes a near-equal second). Then a
+  curve_turn flick (pace 0.55-0.85), a crosshair check, hold attack until the block changes, and a log-normal reaction delay.
+  The other pieces:
+  - Break time follows the wiki formula (round(strength*30/speed), instant under half a tick, else at least 4 ticks).
+  - Mining Speed is learned from breaks (median of 15) and saved to mining/mine.json.
+  - Mining Speed Boost is driven by its chat lines (off after 3 presses with no answer).
+  - A kind that won't break (breaking power) is dropped after 3 timeouts. It never mines the block under your feet.
+  - Watchdog as in \farm: pause on your input; alarm on a camera turn, a teleport, more than 5 blocks from the start, a menu,
+    a hotbar change, DMs or staff.
+  - `\mine comms` parses the tab-list Commissions and picks one the VeinForge way. `\mine probe` reports what it sees.
+  - Untested in-game. The user hasn't yet given HOTM level, tool/speed, /warp forge or Royal Pigeon (the code doesn't need them).
+- **bzauto.curve_turn**: every frame's offset from the start is snapped to the mouse step 1.2*f^3 (f = sens*0.6+0.2;
+  the sensitivity is read once from the game through Pyjinn, and turns aren't snapped if that fails). farm.micro_turn snaps too.
+  New `pace=` (quicker turns) and `watch=True`. The sim showed that a camera move landing during a turn was silently
+  overwritten, because curve_turn sets an absolute angle every frame. That is exactly what a staff rotation check looks
+  like. With watch=True it raises TurnDisturbed; \mine turns that into a pause if the cursor moved (you) or the alarm
+  otherwise. **\farm and \bzauto still turn without watch**: worth switching them over once \mine has proved it in-game.
+- JellyLabScripts (the user's link): MightyMiner (the original that VeinForge ports; archived Feb 2026, 1.8.9),
+  FarmHelper (archived; its README warns that discord.gg/jellylab is a stolen, malicious server). Its ideas: recorded
+  human reactions replayed during staff checks (movrec files), a lower-average-BPS failsafe, and "the admin rotated you
+  back: DO NOT react". MineTrainer/NeuralTrainer: behavioural cloning from 160x90 screen frames (EfficientNet + keys/
+  mouse bins), no dataset or model published. Nothing there beats VeinForge as the reference; no code taken.
+- Tests: bazaar/test_mine.py, 27 OK. Every module passes on its own. Running all modules in ONE process gives 11 errors in
+  test_bzauto_sim (shared fake minescript); that's already the case without today's changes. Deployed bzauto.py, farm.py,
+  mine.py (a running \bzauto keeps its old code until restarted).
+- Next: the user tests `\mine comms`, `\mine probe` and `\mine here minutes 2` in the Dwarven Mines (docs/mining.md has
+  the steps), then phase 2 (claiming at an Emissary, mining for the picked commission).
+
+## 2026-12-19: research: github.com/topics/skyblock-macro (18 repos). Nothing built yet
+- **7 are malware lures. Never open their pages:** venkatrice-tech/oringo-*, abouday8/polar-*, aldior-co/polar-*,
+  sachinpatil3803-lgtm/polar-*, adarshmaurya61634-rgb/taunahi-*, Fizza20/taunahi-*, shard62/prism-launcher-*. They share one
+  pattern: a "PowerShell Install Button" pointing at a GitHub Pages site whose index.html XOR-decrypts an obfuscated payload,
+  a random-named file under .github that an obfuscated workflow touches with fake commits every few hours, crypto
+  "buy me a coffee" addresses, and botted stars. The two most-starred repos on the topic are lures.
+- **GrishMahat/VeinForge** (LGPL-3, Mojang mappings, 1.21.11, MightyMiner port). The only working feature is the
+  **Commission Macro**, and it's what we want for the HOTM grind. How it works:
+  - It reads commissions from the tab-list "Commissions" widget and picks one by score: Titanium 5 < Mithril 10 < Mithril Miner 15
+    < Glacite 20 < Goblin 30, plus a (1 - progress) x 6 penalty. A chat line "COMMISSION COMPLETE" with no ':' triggers an
+    immediate claim.
+  - It travels by /warp forge (when the forge is closer to the target than the player is), then walks a recorded
+    144-node / 330-edge waypoint graph of the Dwarven Mines (resources/veinforge/Commission Macro.json) with A*.
+    On 3 path failures it changes lobby via hub -> forge.
+  - It claims at the nearest of 5 Emissaries (coordinates in CommissionUtil) or with a Royal Pigeon.
+  - BlockMiner looks at blocks within 4 blocks of reach from each standable spot around the player. It keeps only blocks
+    with a visible face and scores each as (strength / speed x k1 + angle change x k2 + dist^2 x k3) / priority.
+    It then turns with an eased Bezier curve (300-600 ms), holds attack, and moves on when the block changes, after a
+    500 ms look-away timeout, or when mining takes longer than the expected time + 40 ticks.
+    Block map: mithril = gray wool / cyan terracotta (500), prismarine (800), light-blue wool (1500); titanium =
+    polished diorite (2000); gemstone = stained glass (Ruby 2300, Amber/Sapphire/Jade/Amethyst/Opal 3000, Topaz 3800,
+    Jasper 4800, Onyx/Aquamarine/Citrine/Peridot 5200).
+  - Its RouteMiner (gem routes with etherwarp between nodes) reuses the same BlockMiner.
+- **tiger3123/AutoVoidgloom, AutoRevenant, AutoZealotFarm** (26.2 Fabric). All pushed within minutes on 2026-12-13 with
+  keyword-stuffed READMEs; the code looks AI-generated. The source has no network code, but the release JARs are
+  unverifiable, so never run them. One idea worth taking: HumanAimEngine snaps each rotation step to the mouse-sensitivity GCD
+  (1.2*f^3, f = sens*0.6 + 0.2, as vanilla MouseHandler does). Our curve_turn doesn't do this yet.
+- Not useful: KoreForge (a 1.8.9 Forge cheat client with a license server), GardenEase (a lane/S-shape farm macro, which
+  \farm already covers), CoinCartel MKB (2020 macro-mod Bazaar scripts that bzauto surpasses), CF-Handler (a restarter
+  for a paid AH bot), Polinex/Nebula (closed source; only their .github orgs are public).
+- **Recommendation:** build `\mine`, a Minescript version of VeinForge's Commission Macro for the HOTM grind. Make its block
+  miner the shared core that gem-route mining reuses later. Add GCD snapping to curve_turn as part of the work.
 
 ## 2026-12-18 23:55: day review; the 16:06 stop (server hop after a reboot) fixed
 - Run 09:20-16:06 (restarted 11:15, 12:02 and 12:18 to pick up deploys). Bazaar realised 155.5m -> 177.9m (+22.4m,

@@ -292,11 +292,12 @@ def micro_turn(yaw, pitch):
     if abs(dy) <= 0.05 and abs(dp) <= 0.05:
         return
     dur = human(0.1, 0.3)
+    step = bzauto.mouse_gcd()                             # whole mouse counts, like curve_turn
     t0 = time.time()
     while True:
         u = min(1.0, (time.time() - t0) / dur)
         e = u * u * (3 - 2 * u)
-        m.player_set_orientation(y0 + dy * e, p0 + dp * e)
+        m.player_set_orientation(y0 + bzauto.snap(dy * e, step), p0 + bzauto.snap(dp * e, step))
         if u >= 1.0:
             break
         time.sleep(0.004)

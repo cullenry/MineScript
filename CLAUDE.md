@@ -47,10 +47,12 @@ docs/
   human-like-input.md       what the server sees, rules for camera/timing/sessions, ABCurves verdict
   bazaar-how-it-works.md    Bazaar mechanics, API field meanings (the sides are inverted!), tax, limits, traps
   farming.md                \farm (Garden macro + bzauto handoff): setup, crops, gear plan with prices
+  mining.md                 \mine (block miner, phase 1 of HOTM -> gemstones): how it works, wiki mining facts, plan
 scripts/                    the user's Minescript scripts (deployable; flat; file name = in-game command)
 templates/                  starting points for new scripts (python + pyjinn)
 archive/                    old variants and backups; NOT deployed
 farming/                    \farm's saved farm (farm.json) and log (farm.log, git-ignored)
+mining/                     \mine's learned Mining Speed (mine.json) and log (mine.log, git-ignored)
 bazaar/                     standalone read-only Hypixel Bazaar planner (plain Python, NOT Minescript): plan/grow/trend/item/flips/crafts/execution. See bazaar/README.md
 tools/deploy.ps1            copy scripts/ → game minescript folder (won't overwrite newer game copies unless -Force)
 tools/pull.ps1              copy game minescript folder → scripts/ (pick up scripts edited in-game)
