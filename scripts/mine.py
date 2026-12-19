@@ -108,6 +108,10 @@ PING_EVERY = 5.0               # seconds between reads of your ping (tab list la
 # Safety (it never moves, so any of these was someone else)
 WATCH_LOOK = 6.0               # degrees the camera turned that it didn't turn
 WATCH_MOVE = 2.5               # blocks moved within one check (~0.1 s) = teleported/knocked
+WALK_MAX_SPEED = 25.0          # walking (\mine comm / path): blocks/s allowed on top (SkyBlock Speed 400+ sprints ~20)
+AOTV = True                    # walking: use an Aspect of the Void / End from the hotbar on long straight stretches
+AOTV_NAMES = ("Aspect of the Void", "Aspect of the End")
+AOTV_PITCH = (-6.0, -1.5)      # look this far UP while teleporting (level or down runs into the floor)
 LEAVE = 5.0                    # blocks from where it started = pushed away: stop
 DRIFT = 1.2                    # V5 VelocityFailsafe: pushed this far while standing still, with no hit = alarm
 HURT_GRACE = 1.5               # seconds after you were hit in which a push is the hit's knockback
@@ -838,6 +842,7 @@ class Miner:
         self.slot = None
         self.expect = None                  # the rotation it last set
         self.last_pos = None
+        self.last_pos_t = 0.0
         self.mouse = None
         self.user_at = 0.0
         self.last_check = 0.0
@@ -959,6 +964,8 @@ class Miner:
                 self.tp_ok_until = time.time() + TP_GRACE
             if "you haven't unlocked this fast travel destination" in low:
                 self.note("warp locked")
+            if "not enough mana" in low:
+                self.note("mana")
         bzauto.note_server_chat(text)
         bzauto.Trader.check_chat(self, text)            # DMs, staff, your name + macro/AFK words -> alarm
 
@@ -1006,7 +1013,10 @@ class Miner:
                 if now - self.user_at < USER_RECENT:
                     raise UserActive()
                 raise Interrupt(f"camera moved {off:.0f} degrees by someone else")
-        if self.last_pos is not None and math.dist(pos, self.last_pos) > WATCH_MOVE and not tp_ok:
+        limit = WATCH_MOVE
+        if self.travelling and self.last_pos_t:
+            limit += WALK_MAX_SPEED * max(0.0, now - self.last_pos_t)   # (a turn can take 0.4 s at 20 blocks/s)
+        if self.last_pos is not None and math.dist(pos, self.last_pos) > limit and not tp_ok:
             if abs(pos[0]) < 1 and abs(pos[1]) < 1 and abs(pos[2]) < 1:
                 raise Interrupt("teleported to 0,0,0: a null-position packet, a macro check. Don't react to it")
             raise Interrupt(f"moved {math.dist(pos, self.last_pos):.1f} blocks at once (teleport/knockback)")
@@ -1022,6 +1032,7 @@ class Miner:
                                     f"(a velocity check)")
                 self.start_pos = pos                 # knocked back by a hit / a player: mine from here now
         self.last_pos = pos
+        self.last_pos_t = now
         if now - self.last_player_check > 1.0:
             self.last_player_check = now
             for name, p, _ in other_players():
@@ -1414,7 +1425,10 @@ class CommissionMacro(Miner):
         super().__init__(gui, events, PRESETS["mithril"], rng=rng, idle_stop=SPOT_IDLE)
         self.hours = hours
         self.world = pathing.BlockWorld()
-        self.walker = pathing.Walker(self.world, look=self.walk_look, sleep=self.sleep, log=log, rng=rng)
+        self.walker = pathing.Walker(self.world, look=self.walk_look, sleep=self.sleep, log=log, rng=rng,
+                                     tp=self.aotv if AOTV else None)
+        self.aotv_slot = None
+        self.aotv_checked = 0.0
         self.path_fails = 0
         self.claimed = 0
         self.king_only = False
@@ -1483,6 +1497,44 @@ class CommissionMacro(Miner):
                 c["progress"] = 0.0
         return out
 
+    # ---- Aspect of the Void (the walker calls this on long straight stretches)
+    def aotv(self, target):
+        """Right click the Aspect of the Void toward target. -> blocks teleported (0 = it didn't: no item, low mana)."""
+        now = time.time()
+        if self.seen("mana", 12):
+            return 0.0
+        if self.aotv_slot is None and now - self.aotv_checked > 30:
+            self.aotv_checked = now
+            self.aotv_slot = hotbar_find(self.gui, *AOTV_NAMES)
+            if self.aotv_slot is not None:
+                log(f"Aspect of the Void in hotbar slot {self.aotv_slot}")
+        if self.aotv_slot is None:
+            return 0.0
+        if selected_slot() != self.aotv_slot:
+            m.player_inventory_select_slot(self.aotv_slot)
+            self.slot = self.aotv_slot
+            self.sleep_plain(human(0.08, 0.18))
+        pos = tuple(m.player().position)
+        yaw = pathing.yaw_to(pos, target) + self.rng.gauss(0.0, 1.0)
+        rot = tuple(m.player_orientation())
+        if ang_diff(rot[0], yaw) > 4 or not (AOTV_PITCH[0] - 1 <= rot[1] <= AOTV_PITCH[1] + 1):
+            self.look(yaw, self.rng.uniform(*AOTV_PITCH), self.rng.uniform(0.75, 0.95))
+        self.tp_ok_until = time.time() + 1.0 + self.ping       # our own teleport
+        before = tuple(m.player().position)
+        m.player_press_use(True)
+        self.sleep_plain(human(0.04, 0.08))
+        m.player_press_use(False)
+        end = time.time() + 0.35 + self.ping
+        prev = before
+        while time.time() < end:
+            self.sleep_plain(0.03)
+            cur = tuple(m.player().position)
+            if math.hypot(cur[0] - prev[0], cur[2] - prev[2]) > 2.5:      # a jump between two samples, not running
+                self.last_pos = None
+                return math.hypot(cur[0] - before[0], cur[2] - before[2])
+            prev = cur
+        return 0.0
+
     # ---- travel
     def travel(self, waypoints, radius=2.0):
         """Walk to the nearest reachable waypoint (V5 Pathfinder.findPath with several goals)."""
@@ -1490,8 +1542,18 @@ class CommissionMacro(Miner):
         self.attack(False)
         self.start_pos = None               # mining starts afresh wherever it ends up (run() sets it again)
         self.travelling = True
+        ok = False
         try:
-            ok = self.walker.go(goals, radius=radius)
+            for attempt in range(5):
+                try:
+                    ok = self.walker.go(goals, radius=radius)
+                    break
+                except UserActive:                       # you touched the game: wait, then walk on from there
+                    release_all()
+                    self.travelling = False
+                    self.wait_until_quiet()
+                    self.travelling = True
+                    self.start_pos = None
         finally:
             self.travelling = False
             release_all()

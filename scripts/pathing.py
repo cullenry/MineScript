@@ -45,6 +45,9 @@ AIM_ERROR = 1.6                # degrees (sd) of error on each turn
 STUCK_SECS = 0.9               # no progress for this long = stuck (hop, then repath)
 OFF_LINE = 2.6                 # blocks off the leg = knocked off: repath
 REPATHS = 3
+TURN_TIME = 0.35               # seconds a turn takes: at speed v, corners are started v * this early
+TP_GAP = (0.12, 0.3)           # seconds between two teleport clicks (Aspect of the Void), human-ish spam
+TP_REST = (12.0, 20.0)         # a click that didn't teleport (low mana?): just run for this long, then try again
 PARTIAL_MIN = 6.0              # a search that can't reach the goal: walk to its closest point if that's this much closer
 MAX_SEGMENTS = 15              # ...and plan again from there, at most this many times per trip
 # ----------------------------------------------------------------------------
@@ -413,12 +416,18 @@ class Walker:
     """Walks routes. look(yaw, pitch, pace) turns the camera (the caller's curve_turn wrapper, so its watchdog
     knows where the camera should be); sleep(secs) waits while the caller pumps events and checks its watchdog.
     Both may raise to abort; keys are always released."""
-    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random):
+    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random, tp=None):
         self.w = world or BlockWorld()
         self.look = look
         self.sleep = sleep or time.sleep
         self.log = log or (lambda s: None)
         self.rng = rng
+        self.tp = tp                    # tp(target) -> blocks teleported (0 = nothing happened): Aspect of the Void
+        self.tp_next = 0.0
+        self.tp_range = 8.0             # learned from real teleports (8; 12 with Tuned Transmission)
+        self.tp_misses = 0
+        self.tp_count = 0
+        self.speed = 5.6                # measured while walking (SkyBlock Speed makes this 2-4x vanilla)
         self.keys = set()
 
     def press(self, name, on):
@@ -485,8 +494,9 @@ class Walker:
                     if segments > MAX_SEGMENTS:
                         self.log("too many partial routes: giving up")
                         return False
-                    res = self.walk(legs, [end], 1.2, pitch, slop, lead, sprint, deadline)
+                    res = self.walk(legs, [end], 1.2 + self.speed * 0.15, pitch, slop, lead, sprint, deadline)
                     if res == "arrived":
+                        self.release()                    # (don't run on blind while it plans the next part)
                         self.w.forget(tuple(m.player().position))     # chunks ahead may have loaded since
                         continue
                 if res == "arrived":
@@ -521,10 +531,17 @@ class Walker:
             self.press("sprint", True)
         last_move, last_pos = time.time(), pos
         stuck_hops = 0
+        v_t, v_pos = time.time(), pos
         while True:
             if time.time() > deadline:
                 return "timeout"
             pos = tuple(m.player().position)
+            now = time.time()
+            if now - v_t >= 0.3:                          # your real speed (SkyBlock Speed stat), smoothed
+                v = math.hypot(pos[0] - v_pos[0], pos[2] - v_pos[2]) / (now - v_t)
+                if 1.0 < v < 40.0 and "forward" in self.keys:
+                    self.speed = 0.7 * self.speed + 0.3 * v
+                v_t, v_pos = now, pos
             if self.arrived(pos, goals, radius):
                 return "arrived"
             tgt = legs[i]
@@ -532,22 +549,47 @@ class Walker:
             dist = math.hypot(dx, dz)
             seg = (tgt[0] - prev[0], tgt[2] - prev[2])
             passed = seg[0] * (pos[0] - tgt[0]) + seg[1] * (pos[2] - tgt[2]) > 0
-            if i < len(legs) - 1 and (dist < lead or passed):
+            lead_v = lead + self.speed * TURN_TIME * 0.6
+            if i < len(legs) - 1 and (dist < lead_v or passed):
                 prev = (tgt[0], tgt[1], tgt[2])
                 i += 1
                 continue
-            if i == len(legs) - 1 and dist < 0.4:
-                return "arrived" if self.arrived(pos, goals, radius + 0.6) else "missed the end"
+            last = i == len(legs) - 1
+            if last and (dist < max(0.4, self.speed * 0.08) or passed):
+                return "arrived" if self.arrived(pos, goals, radius + 0.6 + self.speed * 0.1) else "missed the end"
             # off the line we're walking?
             sl = math.hypot(*seg)
             if sl > 0.5:
                 off = abs(seg[0] * (pos[2] - prev[2]) - seg[1] * (pos[0] - prev[0])) / sl
-                if off > OFF_LINE:
+                if off > OFF_LINE + self.speed * 0.15:
                     return f"{off:.1f} blocks off the route"
-            if dist < 3.0 and i == len(legs) - 1:
+            if last and dist < 3.0 + self.speed * 0.3:
                 self.press("sprint", False)
+            if "forward" not in self.keys:
+                self.press("forward", True)
             want = yaw_to(pos, (tgt[0], 0, tgt[2]))
             yaw = m.player_orientation()[0]
+            # Aspect of the Void: a long straight, nearly level stretch ahead -> right click along it
+            if (self.tp is not None and now >= self.tp_next and dist >= self.tp_range + 1.0
+                    and abs(tgt[1] - pos[1]) <= 1.0 and abs(ang(want, yaw)) < 35):
+                moved = self.tp((tgt[0], tgt[1], tgt[2]))
+                if moved > 0:
+                    self.tp_count += 1
+                    self.tp_misses = 0
+                    self.tp_range = max(self.tp_range, min(12.0, moved))
+                    self.tp_next = time.time() + self.rng.uniform(*TP_GAP)
+                    last_move, last_pos = time.time(), tuple(m.player().position)
+                    v_t, v_pos = time.time(), last_pos
+                    continue
+                self.tp_misses += 1
+                if self.tp_misses >= 2:                   # two clicks, no teleport: out of mana (or blocked)
+                    rest = self.rng.uniform(*TP_REST)
+                    self.tp_next = time.time() + rest
+                    self.tp_misses = 0
+                    self.log(f"teleport did nothing twice (low mana?): running for {rest:.0f}s")
+                else:
+                    self.tp_next = time.time() + self.rng.uniform(*TP_GAP)
+                yaw = m.player_orientation()[0]
             if abs(ang(want, yaw)) > slop:
                 big = abs(ang(want, yaw)) > 100
                 if big:

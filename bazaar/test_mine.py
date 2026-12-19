@@ -935,5 +935,53 @@ class LoadingScreenTest(unittest.TestCase):
         self.assertGreater(mac.tp_ok_until, mine.time.time())
 
 
+
+class WalkingWatchTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+
+    def test_sprinting_through_a_turn_isnt_a_teleport(self):
+        w = MineWorld(box_world())
+        install(w)
+        mac = mine.CommissionMacro(Gui(), w.eq)
+        mac.travelling = True
+        mac.check()
+        w.t += 0.45                                           # a camera turn while running at ~20 blocks/s
+        w.pos[0] += 8.8
+        mac.last_check = 0
+        mac.check()                                           # fine while walking
+        mac.travelling = False
+        w.t += 0.45
+        w.pos[0] += 8.8
+        mac.last_check = 0
+        with self.assertRaises(bzauto.Interrupt):
+            mac.check()                                       # standing still: that's a teleport
+
+    def test_aotv_click_teleports_and_counts(self):
+        w = MineWorld(box_world())
+        install(w)
+        inv = [types.SimpleNamespace(index=2, name="Aspect of the Void", sb_id="ASPECT_OF_THE_VOID", count=1, lore=[])]
+
+        class G(Gui):
+            def inventory(self):
+                return inv
+        mac = mine.CommissionMacro(G(), w.eq)
+        sel = {"slot": 0}
+        M.player_inventory_select_slot = lambda n: sel.update(slot=n)
+        mine.selected_slot = lambda: sel["slot"]
+
+        def use(on):
+            if on and sel["slot"] == 2:
+                w.events.append((w.t + 0.06, lambda: w.pos.__setitem__(0, w.pos[0] + 8.0)))
+        M.player_press_use = use
+        try:
+            d = mac.aotv((w.pos[0] + 30, w.pos[1], w.pos[2]))
+        finally:
+            del mine.selected_slot
+        self.assertAlmostEqual(d, 8.0, delta=0.2)
+        self.assertEqual(mac.slot, 2, "the watchdog knows it switched")
+        self.assertLess(M.player_orientation()[1], 0, "looks a little up to teleport")
+
+
 if __name__ == "__main__":
     unittest.main()

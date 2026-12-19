@@ -71,6 +71,12 @@ The friend's "ChatTriggers" folder is V5 (github.com/V5-Client/V5, GPL-3.0). Its
   player within 10 blocks is skipped (V5 avoidance); all veins taken / 3 failed walks → `/hub` then `/warpforge`
   (a new lobby). Slayer commissions are left to you.
 
+**Walking (ours, 2026-12-19):** the movement check allows for SkyBlock Speed while walking (up to 25 blocks/s
+between two checks), the walker measures your speed and starts corners earlier when fast, and with an **Aspect of the
+Void / End** in the hotbar it right-clicks along long, nearly level straights (looking 1.5-6 deg up so it doesn't hit the
+floor), 0.12-0.3 s between clicks. Two clicks without a teleport (or a "not enough mana" line) = run for 12-20 s, then
+try again. `AOTV = False` turns it off. After walking, mining switches back to the pickaxe.
+
 Not ported: V5's Precision Miner particle aim and its vacuum particle trail (Minescript has no particle events), its
 native pathfinder, ESP/rendering, and its websocket/backend parts.
 

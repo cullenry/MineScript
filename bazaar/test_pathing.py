@@ -142,7 +142,8 @@ class AStarTest(unittest.TestCase):
 
 class Body:
     """Kinematics only: walk/sprint along the yaw while W is held; a 1-block step needs a jump; fall to the floor."""
-    def __init__(self, world, pos, yaw=0.0):
+    def __init__(self, world, pos, yaw=0.0, mult=1.0):
+        self.mult = mult                                     # SkyBlock Speed: 2-4x vanilla
         self.w = world
         self.pos = list(pos)
         self.rot = [yaw, 10.0]
@@ -162,7 +163,7 @@ class Body:
             if "jump" in self.keys and self.air <= 0 and self.on_ground():
                 self.air = 0.45
             if "forward" in self.keys:
-                spd = 5.6 if "sprint" in self.keys else 4.3
+                spd = (5.6 if "sprint" in self.keys else 4.3) * self.mult
                 yaw = math.radians(self.rot[0])
                 nx = self.pos[0] - math.sin(yaw) * spd * d
                 nz = self.pos[2] + math.cos(yaw) * spd * d
@@ -320,6 +321,78 @@ class FixesTest(unittest.TestCase):
         self.assertTrue(walker.go([(100, 100, 0)], radius=1.5), "\n".join(logs))
         self.assertGreater(body.pos[0], 98)
         self.assertTrue(any("partial" in l for l in logs))
+
+
+
+def corridor():
+    b = floor(-1, 40, -1, 40)
+    for x in range(-1, 41):
+        for z in range(-1, 41):
+            inside = (0 <= x <= 1 and 0 <= z <= 39) or (0 <= x <= 39 and 38 <= z <= 39)
+            if not inside:
+                b[(x, 100, z)] = b[(x, 101, z)] = "minecraft:stone"
+    return P.DictWorld(b)
+
+
+class SpeedAndTeleportTest(unittest.TestCase):
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def test_fast_player_takes_the_corner_without_overshooting(self):
+        w = corridor()
+        body = Body(w, (0.5, 100.0, 0.5), mult=3.2)          # ~18 blocks/s sprinting
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.35 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(3))
+        self.assertTrue(walker.go([(38, 100, 38)], radius=1.2), "\n".join(logs))
+        self.assertFalse(any("off the route" in l or "repath" in l for l in logs), "\n".join(logs))
+        self.assertGreater(walker.speed, 12)
+
+    def test_aotv_on_long_straights_then_runs_when_mana_is_out(self):
+        b = floor(-2, 120, -2, 2)
+        w = P.DictWorld(b)
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        state = {"mana": 5, "clicks": 0}
+
+        def tp(target):
+            state["clicks"] += 1
+            body.step(0.08)
+            if state["mana"] <= 0:
+                body.step(0.3)
+                return 0.0
+            state["mana"] -= 1
+            yaw = math.radians(body.rot[0])
+            d = min(8.0, 118 - body.pos[0])
+            body.pos[0] -= math.sin(yaw) * d
+            body.pos[2] += math.cos(yaw) * d
+            return d
+        logs = []
+        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.25), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(5), tp=tp)
+        t0 = body.t
+        self.assertTrue(walker.go([(115, 100, 0)], radius=1.5), "\n".join(logs))
+        self.assertEqual(walker.tp_count, 5)
+        self.assertTrue(any("low mana" in l for l in logs))
+        self.assertLess(body.t - t0, 22)                      # 40 blocks by teleport, the rest running
+
+    def test_no_teleports_near_the_end_or_uphill(self):
+        b = floor(-2, 6, -2, 2)
+        w = P.DictWorld(b)
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        calls = []
+        walker = P.Walker(w, look=lambda y, p, pace: body.rot.__setitem__(slice(None), [y, p]), sleep=body.step,
+                          rng=random.Random(1), tp=lambda t: calls.append(t) or 0.0)
+        self.assertTrue(walker.go([(5, 100, 0)], radius=1.0))
+        self.assertEqual(calls, [], "5 blocks: shorter than one teleport")
 
 
 if __name__ == "__main__":

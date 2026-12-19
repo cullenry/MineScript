@@ -32,6 +32,19 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (late night, later still): fast walking isn't a teleport; Aspect of the Void while walking
+- User: sprinting was treated as teleporting. Log: "moved 8.8 blocks at once" while walking. With SkyBlock Speed you run
+  ~20 blocks/s, and a camera turn (no watchdog checks during it) takes ~0.4 s. While walking, the allowed jump now grows
+  with the time since the last check (`WALK_MAX_SPEED` 25 b/s). Keys are released while it plans the next partial route.
+- The walker measures your speed: corners start `speed * 0.21` blocks earlier, the off-route and arrival tolerances grow
+  with speed. (An "let go of W early" idea undershot in the sim and was dropped.)
+- A key press during `\mine path` crashed it (UserActive escaped travel). Now it pauses and walks on from where you are.
+- New (user request): **Aspect of the Void** while walking: on a straight, nearly level stretch longer than one teleport,
+  it holds the AOTV/AOTE, looks slightly up along the route and right-clicks every 0.12-0.3 s. A click that doesn't move
+  you twice, or a "not enough mana" line, means low mana: it runs for 12-20 s, then tries again. Teleport range is
+  learned (8, up to 12 tuned). Our own clicks open a 1 s teleport grace for the watchdog.
+- Tests: test_pathing +3 (18 b/s corner, AOTV with mana running out, no teleport on short legs), test_mine +2.
+
 ## 2026-12-19 (late night, later): first in-game tries of \mine comm / \mine path: three fixes
 From mining/mine.log:
 - `\mine path` crashed (IndexError in Walker.walk) when the start already counted as arrived (route with no legs).
