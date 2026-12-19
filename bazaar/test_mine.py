@@ -61,6 +61,7 @@ bzauto.LOG_FILE = os.path.join(_TMP, "trader.log")
 mine.MINE_DIR = _TMP
 mine.LOG_FILE = os.path.join(_TMP, "mine.log")
 mine.LEARN_FILE = os.path.join(_TMP, "mine.json")
+mine.LOCK_FILE = os.path.join(_TMP, "mine.lock")
 mine.tab_lines = lambda: []
 mine.BREAK_EVERY_MIN = None
 
@@ -173,6 +174,18 @@ class SightTest(unittest.TestCase):
         self.assertEqual(mine.under_feet((0.5, 100.0, 0.5)), {(0, 99, 0)})
         self.assertEqual(mine.under_feet((0.9, 100.0, 0.5)), {(0, 99, 0), (1, 99, 0)})
         self.assertEqual(mine.under_feet((0.5, 100.5, 0.5)), {(0, 100, 0)})
+
+
+class LockTest(unittest.TestCase):
+    def test_only_one_miner(self):
+        with open(mine.LOCK_FILE, "w") as f:
+            f.write(str(os.getppid()))         # another live process holds it
+        self.assertFalse(mine.take_lock())
+        with open(mine.LOCK_FILE, "w") as f:
+            f.write("999999")                  # a dead one: taken over
+        self.assertTrue(mine.take_lock())
+        mine.drop_lock()
+        self.assertFalse(os.path.exists(mine.LOCK_FILE))
 
 
 class CommissionTest(unittest.TestCase):
@@ -295,7 +308,9 @@ class Region:
         self.w, self.min_pos, self.max_pos = w, lo, hi
 
     def get_block(self, x, y, z):
-        return self.w.blocks.get((x, y, z), "minecraft:air")
+        # like the real BlockRegionReader: air isn't written, the entry stays None
+        b = self.w.blocks.get((x, y, z), "minecraft:air")
+        return None if mine.bid(b) in ("air", "cave_air", "void_air") else b
 
 
 class Clock:

@@ -28,6 +28,17 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (evening): \mine never mined: air read as walls (fixed); one \mine at a time
+- In-game 11:01-11:03 (Dwarven Mines): `\mine comms` now works (sorted tab: "Royal Mines Mithril: 2%" picked). But every
+  `\mine probe` said "74-112 in reach, 0 visible", and `\mine here` only waited for respawns.
+- Cause, from Minescript 5.1's bytecode (javap on BlockRegionReader.readBlocks): get_block_region **skips air**
+  (BlockState.isAir) and leaves those entries None. Grid read None as "outside the box" = a wall, so every block was
+  buried. Fix: inside the box, None = air. The sim's fake region returned "minecraft:air", which is why the tests passed;
+  it now returns None like the real one (the old code fails 9 sim tests against it). **Any future get_block_region user:
+  None means air.**
+- The user started a second `\mine here` while the first was running; both ran. Added mining/mine.lock (pid, like
+  bzauto's trader.lock). Tests 31 OK. Deployed.
+
 ## 2026-12-19 (evening): mining gear check (profile + items API + live AH)
 - The user unlocked the Forge warp; the command is **/warpforge** (use that in phase 3).
 - Kiwi owns NO usable mining tool (only the Dungeonbreaker, which works in Dungeons only). Purse 247m. Hard Stone collection 0, so

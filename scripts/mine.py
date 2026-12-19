@@ -51,6 +51,7 @@ REPO = os.path.dirname(bzauto.WORKSPACE)
 MINE_DIR = os.path.join(REPO, "mining")
 LEARN_FILE = os.path.join(MINE_DIR, "mine.json")     # learned Mining Speed (kept between runs)
 LOG_FILE = os.path.join(MINE_DIR, "mine.log")
+LOCK_FILE = os.path.join(MINE_DIR, "mine.lock")      # one \mine here at a time
 
 # Reach and scanning
 REACH = 4.4                    # blocks from your eyes to the point it aims at (vanilla block reach is 4.5)
@@ -260,7 +261,10 @@ class Grid:
             return bid(self.blocks.get((x, y, z), "air"))
         if not (self.lo[0] <= x <= self.hi[0] and self.lo[1] <= y <= self.hi[1] and self.lo[2] <= z <= self.hi[2]):
             return None
-        return bid(self.region.get_block(x, y, z))
+        # Minescript's BlockRegionReader skips air (BlockState.isAir) and leaves those entries None. 2026-12-19:
+        # read as a wall, so every block looked buried ("0 visible") and \mine here never mined anything.
+        b = self.region.get_block(x, y, z)
+        return bid(b) if b else "air"
 
 
 def passable(name) -> bool:
@@ -561,6 +565,32 @@ def release_all():
 
 def ang_diff(a, b):
     return abs((a - b + 180) % 360 - 180)
+
+
+def take_lock() -> bool:
+    """False if another \\mine here is still running (2026-12-19: a second one started while the first ran, and both
+    fought over the camera)."""
+    try:
+        with open(LOCK_FILE, encoding="utf-8") as f:
+            other = int(f.read().strip() or 0)
+        if other and other != os.getpid() and bzauto._pid_alive(other):
+            return False
+    except (OSError, ValueError):
+        pass
+    os.makedirs(MINE_DIR, exist_ok=True)
+    with open(LOCK_FILE, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def drop_lock():
+    try:
+        with open(LOCK_FILE, encoding="utf-8") as f:
+            ours = int(f.read().strip() or 0) == os.getpid()
+        if ours:
+            os.remove(LOCK_FILE)
+    except (OSError, ValueError):
+        pass
 
 
 def load_learned():
@@ -976,6 +1006,9 @@ def cmd_here(args):
         words.append(low[i])
         i += 1
     targets = targets_from(words)
+    if not take_lock():
+        m.echo(f"{TAG} §c\\mine is already running. Stop it first (END, or §f\\killjob -1§c).")
+        return
     gui = bzgui.Gui()
     interrupted = None
     miner = None
@@ -1003,6 +1036,7 @@ def cmd_here(args):
                 say("stopped.")
     finally:
         release_all()
+        drop_lock()
     if interrupted:
         log(f"ALERT {interrupted}")
         bzauto.alarm(gui, interrupted)
