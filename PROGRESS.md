@@ -32,6 +32,22 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (late night, even later): safer walking: mobs, walls, no 10 s thinking pauses
+User: "runs into enemies (could die), runs into walls and blocks". From the log: every long route spent the full
+10 s search budget (the goal area wasn't loaded), corners were cut 3-4 blocks early at SkyBlock speed (into walls),
+and a 10 deg heading slop drifted it into tunnel sides.
+- `pathing`: UNKNOWN block kind for unloaded chunks (`void_air`, plus `BlockWorld(loaded=...)`, fed by a Pyjinn
+  `hasChunk` check in 8x8 batches); the search returns a route to the loaded edge soon after reaching it.
+  `MAX_SECS` 10 -> 4.
+- Mobs: `mine.hostile_mobs()` = armour-stand tags with ❤ health + vanilla hostile types. `BlockWorld.set_avoid` adds
+  up to 6 cost per block within 4.5 blocks; smoothing may not cut closer to a mob than the raw route (the first
+  version straightened the detour right back through the mob, caught by the test). While walking, a mob within 3
+  blocks of the next 10 blocks of route = stop and replan (max 8 per trip).
+- Walls: pure-pursuit steering (aim 2.5 + v x 0.25 ahead on the line), heading slop 3.5-6.5 deg, early corner turns
+  only if `_clear_line` (body-width) says the cut is clear, `WALL_COST` 0.18 -> 0.45, walls at feet height count too.
+- Tests: test_pathing +5 (mob detour, mob stepping onto the route, unloaded goal, unloaded chunk blanking, 1-wide
+  zigzag at 3x speed with no stuck/repath), test_mine +1. All 13 modules pass.
+
 ## 2026-12-19 (late night, later still): fast walking isn't a teleport; Aspect of the Void while walking
 - User: sprinting was treated as teleporting. Log: "moved 8.8 blocks at once" while walking. With SkyBlock Speed you run
   ~20 blocks/s, and a camera turn (no watchdog checks during it) takes ~0.4 s. While walking, the allowed jump now grows

@@ -27,17 +27,23 @@ import minescript as m
 # --- CONFIG -----------------------------------------------------------------
 CUBE = 32                      # blocks fetched per get_block_region call: CUBE^3
 MAX_EXPAND = 120_000           # A* node budget
-MAX_SECS = 10.0                # ...and time budget
+MAX_SECS = 4.0                 # ...and time budget (standing still while it thinks looks odd)
+FRONTIER_EXTRA = 4000          # the goal is in chunks not loaded yet: after reaching their edge, look this much more
 HEURISTIC_W = 1.6              # >1 = greedier (much faster, paths a little longer)
 DROP_MAX = 3                   # blocks it will walk off (Hypixel: no fall damage up to ~3)
-WALL_COST = 0.18               # per solid block beside you: keeps paths off the walls, like a person
+WALL_COST = 0.45               # per solid block beside you: keeps paths in the middle of tunnels, like a person
+MOB_RADIUS = 4.5               # routes keep this far from hostile mobs where they can...
+MOB_COST = 6.0                 # ...at up to this extra cost per block (scaled by how close)
+MOB_AHEAD = 3.0                # walking: a mob this close to the next stretch of route -> plan around it
+MOB_REPLANS = 8
 JUMP_COST = 1.4
 WATER_COST = 2.5
 SMOOTH_LOOK = 40               # string pulling looks this many nodes ahead
 
 # Walker habits (picked per trip)
 WALK_PITCH = (4.0, 16.0)       # degrees down while walking
-HEADING_SLOP = (5.0, 10.0)     # heading error it lives with before turning
+HEADING_SLOP = (3.5, 6.5)      # heading error it lives with before turning
+PURSUIT = 2.5                  # steer at a point this far ahead on the route line (+ speed * 0.25): fixes drift
 LEAD = (0.7, 1.5)              # blocks before a corner it starts the next turn
 SPRINT_CHANCE = 0.85
 TURN_PACE = (0.55, 0.85)       # curve_turn pace for turns while walking
@@ -52,10 +58,10 @@ PARTIAL_MIN = 6.0              # a search that can't reach the goal: walk to its
 MAX_SEGMENTS = 15              # ...and plan again from there, at most this many times per trip
 # ----------------------------------------------------------------------------
 
-AIR, SOLID, HALF, TALL, WATER, DANGER, SLOW = range(7)
+AIR, SOLID, HALF, TALL, WATER, DANGER, SLOW, UNKNOWN = range(8)   # UNKNOWN: chunk not loaded
 
 _PASS_EXACT = {
-    "air", "cave_air", "void_air", "light", "structure_void", "torch", "soul_torch", "redstone_torch",
+    "air", "cave_air", "light", "structure_void", "torch", "soul_torch", "redstone_torch",
     "short_grass", "grass", "tall_grass", "fern", "large_fern", "dead_bush", "snow", "rail", "powered_rail",
     "detector_rail", "activator_rail", "redstone_wire", "tripwire", "string", "lever", "vine", "ladder",
     "glow_lichen", "sculk_vein", "hanging_roots", "cave_vines", "cave_vines_plant", "spore_blossom",
@@ -95,7 +101,9 @@ def classify(raw) -> int:
         return k
     n = bid(raw)
     state = str(raw)
-    if n in _PASS_EXACT or (n.endswith(_PASS_SUFFIX) and not n.endswith("_wall")):
+    if n == "void_air":                                   # what an unloaded chunk reads as
+        k = UNKNOWN
+    elif n in _PASS_EXACT or (n.endswith(_PASS_SUFFIX) and not n.endswith("_wall")):
         k = AIR
     elif n in _WATER:
         k = WATER
@@ -130,10 +138,31 @@ def passable(k) -> bool:
 class BlockWorld:
     """Block kinds around the player, fetched from the game in CUBE^3 pieces as the search reaches them.
     get_region(lo, hi) -> object with .blocks (tuple, x fastest, then z, then y), .min_pos, .max_pos."""
-    def __init__(self, get_region=None):
+    def __init__(self, get_region=None, loaded=None):
         self.get_region = get_region or (lambda lo, hi: m.get_block_region(lo, hi))
+        self.loaded = loaded            # loaded(chunk_x, chunk_z) -> bool; unloaded chunks become UNKNOWN
         self.cubes = {}
         self.fetches = 0
+        self.mob_pen = {}               # (x, z) -> [(y, penalty)] near hostile mobs
+
+    def set_avoid(self, points, radius=MOB_RADIUS, cost=MOB_COST):
+        """Hostile mobs at points [(x, y, z)]: blocks within radius cost more to walk through (more, the closer)."""
+        pen = {}
+        r = int(math.ceil(radius))
+        for px, py, pz in points:
+            bx, bz = math.floor(px), math.floor(pz)
+            for dx in range(-r, r + 1):
+                for dz in range(-r, r + 1):
+                    d = math.hypot(dx, dz)
+                    if d <= radius:
+                        pen.setdefault((bx + dx, bz + dz), []).append((py, cost * (1.0 - d / (radius + 0.5))))
+        self.mob_pen = pen
+
+    def mob_cost(self, x, y, z):
+        lst = self.mob_pen.get((x, z))
+        if not lst:
+            return 0.0
+        return max((c for my, c in lst if abs(my - y) < 3.5), default=0.0)
 
     def _cube(self, cx, cy, cz):
         key = (cx, cy, cz)
@@ -143,9 +172,22 @@ class BlockWorld:
             hi = (lo[0] + CUBE - 1, lo[1] + CUBE - 1, lo[2] + CUBE - 1)
             try:
                 reg = self.get_region(lo, hi)
-                c = bytes(classify(b) for b in reg.blocks)
+                c = bytearray(classify(b) for b in reg.blocks)
             except Exception:
-                c = bytes(CUBE ** 3)                      # unreadable (unloaded): all air = nothing to stand on
+                c = bytearray([UNKNOWN]) * (CUBE ** 3)    # unreadable: unknown
+            if self.loaded is not None:                   # blank out chunks the game hasn't loaded (they read as air)
+                for qx in range(CUBE // 16):
+                    for qz in range(CUBE // 16):
+                        try:
+                            ok = self.loaded(cx * (CUBE // 16) + qx, cz * (CUBE // 16) + qz)
+                        except Exception:
+                            ok = True
+                        if not ok:
+                            for y in range(CUBE):
+                                for z in range(qz * 16, qz * 16 + 16):
+                                    base = y * CUBE * CUBE + z * CUBE + qx * 16
+                                    c[base:base + 16] = bytes([UNKNOWN]) * 16
+            c = bytes(c)
             self.cubes[key] = c
             self.fetches += 1
         return c
@@ -261,7 +303,10 @@ def neighbours(w, node, h1):
             if w.kind(x2, y2, z2) == SLOW:
                 c += 6.0
             walls = sum(1 for ax, az in ((1, 0), (-1, 0), (0, 1), (0, -1))
-                        if w.kind(x2 + ax, y2 + 1, z2 + az) in (SOLID, TALL))
+                        if w.kind(x2 + ax, y2 + 1, z2 + az) in (SOLID, TALL)
+                        or w.kind(x2 + ax, y2, z2 + az) in (SOLID, TALL))
+            if w.mob_pen:
+                c += w.mob_cost(x2, y2, z2)
             danger = any(w.kind(x2 + ax, yy, z2 + az) == DANGER
                          for ax, az in ((1, 0), (-1, 0), (0, 1), (0, -1)) for yy in (y2 - 1, y2))
             c += walls * WALL_COST + (4.0 if danger else 0.0)
@@ -311,6 +356,8 @@ def search(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS
     best = {start: 0.0}
     came = {start: (None, h0, False)}
     closest, closest_h = start, heur(start)
+    h_start = heur(start)
+    frontier, frontier_h, frontier_n = None, math.inf, 0
     n = 0
     why = "no way through"
     while openq:
@@ -322,6 +369,16 @@ def search(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS
         hn = heur(node)
         if hn < closest_h:
             closest, closest_h = node, hn
+        if hn < frontier_h and hn < h_start - PARTIAL_MIN * HEURISTIC_W and any(
+                w.kind(node[0] + ax, yy, node[2] + az) == UNKNOWN
+                for ax, az in ((2, 0), (-2, 0), (0, 2), (0, -2)) for yy in (node[1], node[1] - 1)):
+            if frontier is None:
+                frontier_n = n
+            frontier, frontier_h = node, hn               # the edge of the loaded world, toward the goal
+        if frontier is not None and n - frontier_n > FRONTIER_EXTRA:
+            gain = (h_start - frontier_h) / HEURISTIC_W
+            return trace(frontier), False, (f"goal not loaded yet: to the loaded edge {frontier}, "
+                                             f"{frontier_h / HEURISTIC_W:.0f} from the goal ({gain:.0f} closer)")
         n += 1
         if n > max_expand or (n % 512 == 0 and clock() > t_end):
             why = "search budget used up"
@@ -333,6 +390,9 @@ def search(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS
                 best[nxt] = g2
                 came[nxt] = (node, h2, jump)
                 heapq.heappush(openq, (g2 + heur(nxt), g2, nxt))
+    if frontier is not None:                              # (the loaded world ran out before the goal)
+        closest, closest_h = frontier, frontier_h
+        why = "goal not loaded yet"
     gain = (heur(start) - closest_h) / HEURISTIC_W
     info = (f"{why} after {n} expanded; closest {closest}, {closest_h / HEURISTIC_W:.0f} from the goal "
             f"({gain:.0f} closer than the start)")
@@ -343,7 +403,7 @@ def search(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS
 
 # ============================================================ smoothing
 
-def _clear_line(w, a, b):
+def _clear_line(w, a, b, mob_allow=math.inf):
     """Can you walk the straight line a -> b (nodes with floor heights) without a jump or a drop over a block,
     your 0.6-wide body clear of walls the whole way?"""
     ax, az, bx, bz = a[0] + 0.5, a[2] + 0.5, b[0] + 0.5, b[2] + 0.5
@@ -366,6 +426,8 @@ def _clear_line(w, a, b):
         if best is None:
             return False
         y, sh = best
+        if w.mob_pen and w.mob_cost(cell_x, y, cell_z) > mob_allow + 0.5:
+            return False                                  # the shortcut would pass closer to a mob than the route
         if sh - h > 0.6 or sh - h < -1.01:
             return False
         for sx, sz in ((cx + px, cz + pz), (cx - px, cz - pz)):
@@ -393,7 +455,8 @@ def smooth(w, path):
     while i < n - 1:
         j = min(n - 1, i + SMOOTH_LOOK)
         while j > i + 1:
-            if not any(p[4] for p in path[i + 1:j + 1]) and _clear_line(w, path[i], path[j]):
+            allow = max((w.mob_cost(q[0], q[1], q[2]) for q in path[i:j + 1]), default=0.0) if w.mob_pen else 0.0
+            if not any(p[4] for p in path[i + 1:j + 1]) and _clear_line(w, path[i], path[j], allow):
                 break
             j -= 1
         p = path[j]
@@ -416,13 +479,15 @@ class Walker:
     """Walks routes. look(yaw, pitch, pace) turns the camera (the caller's curve_turn wrapper, so its watchdog
     knows where the camera should be); sleep(secs) waits while the caller pumps events and checks its watchdog.
     Both may raise to abort; keys are always released."""
-    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random, tp=None):
+    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random, tp=None, threats=None):
         self.w = world or BlockWorld()
         self.look = look
         self.sleep = sleep or time.sleep
         self.log = log or (lambda s: None)
         self.rng = rng
         self.tp = tp                    # tp(target) -> blocks teleported (0 = nothing happened): Aspect of the Void
+        self.threats = threats          # threats() -> [(x, y, z)] of hostile mobs near you
+        self.mob_replans = 0
         self.tp_next = 0.0
         self.tp_range = 8.0             # learned from real teleports (8; 12 with Tuned Transmission)
         self.tp_misses = 0
@@ -478,10 +543,17 @@ class Walker:
         deadline = time.time() + max_secs
         repaths = 0
         segments = 0
+        self.mob_replans = 0
         try:
             while repaths <= REPATHS:
                 if self.arrived(tuple(m.player().position), goals, radius):
                     return True
+                if self.threats is not None:
+                    try:
+                        mobs = self.threats()
+                    except Exception:
+                        mobs = []
+                    self.w.set_avoid(mobs)
                 legs, done, end = self.plan(goals, radius)
                 if legs is None:
                     return False
@@ -503,6 +575,11 @@ class Walker:
                     return True
                 if res == "timeout":
                     return False
+                if res == "mob ahead":
+                    self.mob_replans += 1
+                    self.log(f"mob on the route ahead: planning around it ({self.mob_replans}/{MOB_REPLANS})")
+                    self.release()                        # stop a moment (a person would too), don't run blind
+                    continue
                 repaths += 1
                 self.log(f"repath ({res}), {repaths}/{REPATHS}")
                 self.release()
@@ -532,6 +609,8 @@ class Walker:
         last_move, last_pos = time.time(), pos
         stuck_hops = 0
         v_t, v_pos = time.time(), pos
+        shortcut = {}                                     # leg index -> (checked at, clear?)
+        mob_t = time.time()
         while True:
             if time.time() > deadline:
                 return "timeout"
@@ -550,10 +629,23 @@ class Walker:
             seg = (tgt[0] - prev[0], tgt[2] - prev[2])
             passed = seg[0] * (pos[0] - tgt[0]) + seg[1] * (pos[2] - tgt[2]) > 0
             lead_v = lead + self.speed * TURN_TIME * 0.6
-            if i < len(legs) - 1 and (dist < lead_v or passed):
+            if i < len(legs) - 1 and (passed or dist < 0.6):
                 prev = (tgt[0], tgt[1], tgt[2])
                 i += 1
                 continue
+            if i < len(legs) - 1 and dist < lead_v:
+                # start the next turn early only if the cut across the corner is clear for your whole body
+                ck = shortcut.get(i)
+                if ck is None or now - ck[0] > 0.15:
+                    nxt = legs[i + 1]
+                    a = (math.floor(pos[0]), math.floor(pos[1] + 0.01), math.floor(pos[2]), pos[1])
+                    b = (math.floor(nxt[0]), math.floor(nxt[1]), math.floor(nxt[2]), nxt[1])
+                    allow = max(self.w.mob_cost(a[0], a[1], a[2]), self.w.mob_cost(b[0], b[1], b[2]))
+                    ck = shortcut[i] = (now, _clear_line(self.w, a, b, allow))
+                if ck[1]:
+                    prev = (tgt[0], tgt[1], tgt[2])
+                    i += 1
+                    continue
             last = i == len(legs) - 1
             if last and (dist < max(0.4, self.speed * 0.08) or passed):
                 return "arrived" if self.arrived(pos, goals, radius + 0.6 + self.speed * 0.1) else "missed the end"
@@ -567,8 +659,26 @@ class Walker:
                 self.press("sprint", False)
             if "forward" not in self.keys:
                 self.press("forward", True)
-            want = yaw_to(pos, (tgt[0], 0, tgt[2]))
+            # steer at a point a little ahead on the route line (pure pursuit): drift gets corrected as you go
+            sl = math.hypot(*seg)
+            if sl > 0.5:
+                ux, uz = seg[0] / sl, seg[1] / sl
+                along = (pos[0] - prev[0]) * ux + (pos[2] - prev[2]) * uz
+                ahead = min(sl, max(0.0, along) + PURSUIT + self.speed * 0.25)
+                aim = (prev[0] + ux * ahead, 0, prev[2] + uz * ahead)
+            else:
+                aim = (tgt[0], 0, tgt[2])
+            want = yaw_to(pos, aim)
             yaw = m.player_orientation()[0]
+            # a mob stepping onto the route ahead: plan around it (V5's PathFinder avoids mobs too)
+            if self.threats is not None and now - mob_t > 0.4 and self.mob_replans < MOB_REPLANS:
+                mob_t = now
+                try:
+                    mobs = self.threats()
+                except Exception:
+                    mobs = []
+                if mobs and self.mob_on_route(pos, legs, i, mobs):
+                    return "mob ahead"
             # Aspect of the Void: a long straight, nearly level stretch ahead -> right click along it
             if (self.tp is not None and now >= self.tp_next and dist >= self.tp_range + 1.0
                     and abs(tgt[1] - pos[1]) <= 1.0 and abs(ang(want, yaw)) < 35):
@@ -613,6 +723,29 @@ class Walker:
                 self.hop()
                 last_move = time.time()
             self.sleep(0.05)
+
+    def mob_on_route(self, pos, legs, i, mobs, reach=10.0):
+        """Any mob within MOB_AHEAD of the next `reach` blocks of route (in front of you)?"""
+        pts = []
+        cur = (pos[0], pos[2])
+        left = reach
+        for leg in legs[i:]:
+            d = math.hypot(leg[0] - cur[0], leg[2] - cur[1])
+            n = max(1, int(min(d, left) / 1.0))
+            for k in range(1, n + 1):
+                t = min(d, left) * k / n / max(d, 1e-6)
+                pts.append((cur[0] + (leg[0] - cur[0]) * t, leg[1], cur[1] + (leg[2] - cur[1]) * t))
+            left -= d
+            if left <= 0:
+                break
+            cur = (leg[0], leg[2])
+        for mx, my, mz in mobs:
+            if math.hypot(mx - pos[0], mz - pos[2]) < 1.2:
+                continue                                  # already on you: re-planning won't help, run on
+            for qx, qy, qz in pts:
+                if math.hypot(mx - qx, mz - qz) < MOB_AHEAD and abs(my - qy) < 3.0:
+                    return True
+        return False
 
     def step_ahead(self, pos):
         """A one-block step right in front of you (walking won't climb it)."""

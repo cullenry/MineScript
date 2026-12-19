@@ -983,5 +983,23 @@ class WalkingWatchTest(unittest.TestCase):
         self.assertLess(M.player_orientation()[1], 0, "looks a little up to teleport")
 
 
+
+class HostileMobsTest(unittest.TestCase):
+    def tearDown(self):
+        M.entities = lambda **kw: []
+
+    def test_health_tags_and_hostile_types_only(self):
+        E = types.SimpleNamespace
+        M.entities = lambda **kw: [
+            E(type="minecraft:armor_stand", name="\u00a78[\u00a77Lv10\u00a78] \u00a7cGoblin \u00a7a250\u00a7f/\u00a7a250\u00a7c\u2764",
+              position=(10.0, 102.0, 5.0)),
+            E(type="minecraft:armor_stand", name="Emissary Ceanna", position=(0.0, 102.0, 0.0)),     # an NPC's tag
+            E(type="minecraft:armor_stand", name="[Lv100] me's Pet", position=(1.0, 101.0, 0.0)),
+            E(type="minecraft:player", name="Emissary Ceanna", position=(0.0, 100.0, 0.0)),
+            E(type="minecraft:zombie", name="Zombie", position=(20.0, 100.0, 3.0)),
+            E(type="minecraft:item", name="Mithril", position=(2.0, 100.0, 2.0))]
+        self.assertEqual(mine.hostile_mobs(), [(10.0, 100.0, 5.0), (20.0, 100.0, 3.0)])
+
+
 if __name__ == "__main__":
     unittest.main()

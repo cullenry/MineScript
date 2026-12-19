@@ -244,6 +244,20 @@ def tab_lines():
             out.append(keys(p) + FS + c.getString())
     return "\n".join(out)
 
+def loaded_area(cx0, cz0, n):
+  mc = Minecraft.getInstance()
+  if mc.level is None:
+    return ""
+  src = mc.level.getChunkSource()
+  out = ""
+  for i in range(n):
+    for j in range(n):
+      if src.hasChunk(cx0 + i, cz0 + j):
+        out = out + "1"
+      else:
+        out = out + "0"
+  return out
+
 def ping():
     mc = Minecraft.getInstance()
     conn = mc.getConnection()
@@ -673,7 +687,7 @@ def _tab_script():
     if _TAB["fn"] is None:
         import java
         s = java.eval_pyjinn_script(_TAB_PYJ)
-        _TAB["fn"], _TAB["ping"] = s.get("tab_lines"), s.get("ping")
+        _TAB["fn"], _TAB["ping"], _TAB["loaded"] = s.get("tab_lines"), s.get("ping"), s.get("loaded_area")
     return _TAB
 
 
@@ -684,6 +698,49 @@ def tab_lines():
     except Exception as e:
         log(f"tab list unreadable: {e}")
         return []
+
+
+_CHUNKS = {}                       # (cx, cz) -> (loaded?, read at)
+HOSTILE_TYPES = {"zombie", "zombie_villager", "husk", "skeleton", "stray", "spider", "cave_spider", "creeper",
+                 "silverfish", "endermite", "enderman", "slime", "magma_cube", "blaze", "witch", "vindicator",
+                 "pillager", "wolf", "ghast", "wither_skeleton", "zombified_piglin", "drowned", "phantom"}
+
+
+def chunk_loaded(cx, cz):
+    """Is chunk (cx, cz) loaded in the client? Read 8x8 chunks at a time, kept 3 s. True if it can't tell."""
+    now = time.time()
+    v = _CHUNKS.get((cx, cz))
+    if v is not None and now - v[1] < 3.0:
+        return v[0]
+    x0, z0 = (cx // 8) * 8, (cz // 8) * 8
+    try:
+        bits = str(_tab_script()["loaded"](x0, z0, 8) or "")
+    except Exception:
+        bits = ""
+    if len(bits) != 64:
+        return True
+    for i in range(8):
+        for j in range(8):
+            _CHUNKS[(x0 + i, z0 + j)] = (bits[i * 8 + j] == "1", now)
+    return _CHUNKS[(cx, cz)][0]
+
+
+def hostile_mobs(radius=40.0):
+    """Where hostile mobs are: SkyBlock mobs by their name tag (an armour stand showing health, e.g.
+    "[Lv10] Goblin 250/250\u2764"), plus vanilla hostile types. Positions roughly at the mob's feet."""
+    out = []
+    try:
+        for e in m.entities(max_distance=radius):
+            t = str(getattr(e, "type", "") or "").split(":")[-1]
+            if t == "armor_stand":
+                if "\u2764" in bzgui.clean(str(getattr(e, "name", "") or "")):
+                    x, y, z = e.position
+                    out.append((x, y - 2.0, z))           # the tag floats above the mob
+            elif t in HOSTILE_TYPES:
+                out.append(tuple(e.position))
+    except Exception:
+        pass
+    return out
 
 
 def read_ping():
@@ -1424,9 +1481,9 @@ class CommissionMacro(Miner):
     def __init__(self, gui, events, hours=None, rng=random):
         super().__init__(gui, events, PRESETS["mithril"], rng=rng, idle_stop=SPOT_IDLE)
         self.hours = hours
-        self.world = pathing.BlockWorld()
+        self.world = pathing.BlockWorld(loaded=chunk_loaded)
         self.walker = pathing.Walker(self.world, look=self.walk_look, sleep=self.sleep, log=log, rng=rng,
-                                     tp=self.aotv if AOTV else None)
+                                     tp=self.aotv if AOTV else None, threats=hostile_mobs)
         self.aotv_slot = None
         self.aotv_checked = 0.0
         self.path_fails = 0

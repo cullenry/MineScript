@@ -395,5 +395,102 @@ class SpeedAndTeleportTest(unittest.TestCase):
         self.assertEqual(calls, [], "5 blocks: shorter than one teleport")
 
 
+
+def zigzag():
+    """A 1-wide tunnel: 12 east, 8 south, 12 east, 8 north, 12 east (walls 2 high, ceiling over it)."""
+    cells = set()
+    x, z = 0, 0
+    for dx, dz, n in ((1, 0, 12), (0, 1, 8), (1, 0, 12), (0, -1, 8), (1, 0, 12)):
+        for _ in range(n):
+            cells.add((x, z))
+            x, z = x + dx, z + dz
+    cells.add((x, z))
+    b = {}
+    for cx in range(-2, x + 3):
+        for cz in range(-3, 12):
+            b[(cx, 99, cz)] = "minecraft:stone"
+            b[(cx, 102, cz)] = "minecraft:stone"
+            if (cx, cz) not in cells:
+                b[(cx, 100, cz)] = b[(cx, 101, cz)] = "minecraft:stone"
+    return P.DictWorld(b), (x, 100, z)
+
+
+class SaferRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def test_routes_go_around_a_mob(self):
+        w = P.DictWorld(floor(-2, 30, -10, 10))
+        straight = P.find_path(w, (0, 100, 0), [(28, 100, 0)], radius=0.5)
+        self.assertTrue(any(abs(p[2]) < 1 and 12 <= p[0] <= 16 for p in straight))
+        w.set_avoid([(14.5, 100.0, 0.5)])
+        path = P.find_path(w, (0, 100, 0), [(28, 100, 0)], radius=0.5)
+        closest = min(math.hypot(p[0] + 0.5 - 14.5, p[2] + 0.5 - 0.5) for p in path)
+        self.assertGreater(closest, 3.0, path)
+
+    def test_a_mob_stepping_onto_the_route_gets_walked_around(self):
+        w = P.DictWorld(floor(-2, 40, -10, 10))
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        mob = []
+        t0 = body.t
+        body_ref = body
+
+        def threats():
+            if body_ref.t - t0 > 1.0 and not mob:
+                mob.append((24.5, 100.0, 0.5))           # walks out onto the line ahead of you
+            return list(mob)
+        logs, near = [], []
+        real_step = body.step
+
+        def step(dt):
+            real_step(dt)
+            if mob:
+                near.append(math.hypot(body.pos[0] - mob[0][0], body.pos[2] - mob[0][2]))
+        body.step = step
+        walker = P.Walker(w, look=lambda y, p, pace: (step(0.25), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=step, log=logs.append, rng=random.Random(4), threats=threats)
+        self.assertTrue(walker.go([(38, 100, 0)], radius=1.2), "\n".join(logs))
+        self.assertTrue(any("mob on the route" in l for l in logs), "\n".join(logs))
+        self.assertGreater(min(near), 2.5, "kept away from it")
+
+    def test_goal_in_unloaded_chunks_stops_at_the_edge_quickly(self):
+        b = floor(-2, 80, -3, 3)
+        for x in range(31, 81):
+            for z in range(-3, 4):
+                for y in range(98, 104):
+                    b[(x, y, z)] = "minecraft:void_air"
+        w = P.DictWorld(b)
+        clock = [0.0]
+        path, done, info = P.search(w, (0, 100, 0), [(75, 100, 0)])
+        self.assertFalse(done)
+        self.assertIn("not loaded", info)
+        self.assertGreaterEqual(path[-1][0], 27)
+
+    def test_block_world_blanks_unloaded_chunks(self):
+        class Reg:
+            def __init__(self):
+                self.blocks = tuple("minecraft:stone" for _ in range(P.CUBE ** 3))
+        w = P.BlockWorld(lambda lo, hi: Reg(), loaded=lambda cx, cz: cx != 1)
+        self.assertEqual(w.kind(3, 3, 3), P.SOLID)
+        self.assertEqual(w.kind(20, 3, 3), P.UNKNOWN)          # chunk x=1
+        self.assertFalse(P.passable(P.UNKNOWN))
+
+    def test_fast_through_a_one_wide_zigzag_without_hitting_walls(self):
+        w, goal = zigzag()
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0, mult=3.0)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.35 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(7))
+        self.assertTrue(walker.go([goal], radius=1.0), "\n".join(logs))
+        self.assertFalse(any("stuck" in l or "repath" in l for l in logs), "\n".join(logs))
+
+
 if __name__ == "__main__":
     unittest.main()

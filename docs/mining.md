@@ -77,6 +77,13 @@ Void / End** in the hotbar it right-clicks along long, nearly level straights (l
 floor), 0.12-0.3 s between clicks. Two clicks without a teleport (or a "not enough mana" line) = run for 12-20 s, then
 try again. `AOTV = False` turns it off. After walking, mining switches back to the pickaxe.
 
+**Safer routes (2026-12-19):** hostile mobs (any armour-stand name tag showing ❤ health, plus vanilla hostile types)
+make routes keep up to 4.5 blocks away, and a mob stepping onto the next 10 blocks of route makes it stop and plan around
+it (up to 8 times per trip). Straightened legs may not pass closer to a mob than the route they replace. Steering aims at a
+point 2.5 + speed x 0.25 blocks ahead on the route line (fixes drift), corners are cut early only when the cut is clear
+for the whole body, and routes keep off walls (`WALL_COST` 0.45). Chunks the game hasn't loaded count as unknown: a far
+goal gets a route to the loaded edge (well under a second, it used to search 10 s), then it plans again from there.
+
 Not ported: V5's Precision Miner particle aim and its vacuum particle trail (Minescript has no particle events), its
 native pathfinder, ESP/rendering, and its websocket/backend parts.
 
