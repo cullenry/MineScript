@@ -917,5 +917,23 @@ class CommissionLoopTest(unittest.TestCase):
         mac.sleep(0.5)
 
 
+
+class LoadingScreenTest(unittest.TestCase):
+    def tearDown(self):
+        restore()
+
+    def test_world_loading_screen_after_a_warp_is_not_a_menu(self):
+        w = MineWorld(box_world())
+        install(w)
+        loading = bzgui.Screen(kind="other", cls="net.minecraft.client.gui.screens.LevelLoadingScreen", title="")
+
+        class G(Gui):
+            def screen(self):
+                return loading
+        mac = mine.CommissionMacro(G(), w.eq)
+        mac.check()                                           # no Interrupt
+        self.assertGreater(mac.tp_ok_until, mine.time.time())
+
+
 if __name__ == "__main__":
     unittest.main()

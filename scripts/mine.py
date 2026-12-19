@@ -983,7 +983,15 @@ class Miner:
             if moved:
                 self.user("mouse moved")
         scr = self.gui.screen()
-        if scr is not None:
+        tp_ok = now < self.tp_ok_until or bzauto.hop_pending() or bzauto.reboot_pending()
+        loading = scr is not None and scr.kind != "container" and any(
+            k in scr.cls for k in ("LevelLoading", "ReceivingLevel", "Connect", "Progress", "DownloadingTerrain",
+                                   "GenericMessage"))
+        if loading:
+            self.tp_ok_until = max(self.tp_ok_until, now + 5)   # a server change / warp in progress
+            self.last_pos = None
+            return
+        if scr is not None and not (tp_ok and scr.kind != "container"):
             if any(k in scr.cls for k in ("ChatScreen", "PauseScreen", "Inventory")):
                 self.user(f"{scr.cls} open")
             raise Interrupt(f"a menu opened while mining: {scr.title or scr.cls}")
@@ -998,7 +1006,6 @@ class Miner:
                 if now - self.user_at < USER_RECENT:
                     raise UserActive()
                 raise Interrupt(f"camera moved {off:.0f} degrees by someone else")
-        tp_ok = now < self.tp_ok_until or bzauto.hop_pending() or bzauto.reboot_pending()
         if self.last_pos is not None and math.dist(pos, self.last_pos) > WATCH_MOVE and not tp_ok:
             if abs(pos[0]) < 1 and abs(pos[1]) < 1 and abs(pos[2]) < 1:
                 raise Interrupt("teleported to 0,0,0: a null-position packet, a macro check. Don't react to it")
@@ -1789,6 +1796,7 @@ def cmd_path(args):
         mac = CommissionMacro(gui, events)
 
         def walk():
+            log(f"\\mine path {x} {y} {z} from {tuple(round(v, 1) for v in m.player().position)}")
             ok = mac.travel([(x, y, z)], radius=1.5)
             say("§aArrived." if ok else "§eCouldn't find or walk a route there (see mining/mine.log).")
         return mac, walk

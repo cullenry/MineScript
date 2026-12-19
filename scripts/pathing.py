@@ -45,6 +45,8 @@ AIM_ERROR = 1.6                # degrees (sd) of error on each turn
 STUCK_SECS = 0.9               # no progress for this long = stuck (hop, then repath)
 OFF_LINE = 2.6                 # blocks off the leg = knocked off: repath
 REPATHS = 3
+PARTIAL_MIN = 6.0              # a search that can't reach the goal: walk to its closest point if that's this much closer
+MAX_SEGMENTS = 15              # ...and plan again from there, at most this many times per trip
 # ----------------------------------------------------------------------------
 
 AIR, SOLID, HALF, TALL, WATER, DANGER, SLOW = range(7)
@@ -274,9 +276,16 @@ def _near_goal(node, goals, radius):
 
 def find_path(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS, clock=time.time):
     """A* from start (a feet node) to within radius of any goal. [(x, y, z, floor_h, jump)] or None."""
+    path, done, _ = search(w, start, goals, radius, max_expand, max_secs, clock)
+    return path if done else None
+
+
+def search(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_SECS, clock=time.time):
+    """A* as find_path, but when the goal can't be reached (too far, not loaded yet, out of budget) it returns the
+    path to the node that got closest instead (Baritone's "best so far"). -> (path or None, reached goal?, info)."""
     goals = [tuple(g) for g in goals]
     if not goals:
-        return None
+        return None, False, "no goals"
     h0 = stand_h(w, *start)
     if h0 is None:
         h0 = float(start[1])
@@ -285,26 +294,35 @@ def find_path(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_S
         return min(max(abs(n[0] - g[0]), abs(n[2] - g[2])) + 0.41 * min(abs(n[0] - g[0]), abs(n[2] - g[2]))
                    + 0.5 * abs(n[1] - g[1]) for g in goals) * HEURISTIC_W
 
+    def trace(node):
+        out = []
+        cur = node
+        while cur is not None:
+            parent, h, jump = came[cur]
+            out.append((cur[0], cur[1], cur[2], h, jump))
+            cur = parent
+        return out[::-1]
+
     t_end = clock() + max_secs
     openq = [(heur(start), 0.0, start)]
     best = {start: 0.0}
     came = {start: (None, h0, False)}
+    closest, closest_h = start, heur(start)
     n = 0
+    why = "no way through"
     while openq:
         f, g, node = heapq.heappop(openq)
         if g > best.get(node, math.inf) + 1e-9:
             continue
         if _near_goal(node, goals, radius):
-            out = []
-            cur = node
-            while cur is not None:
-                parent, h, jump = came[cur]
-                out.append((cur[0], cur[1], cur[2], h, jump))
-                cur = parent
-            return out[::-1]
+            return trace(node), True, f"{n} expanded"
+        hn = heur(node)
+        if hn < closest_h:
+            closest, closest_h = node, hn
         n += 1
         if n > max_expand or (n % 512 == 0 and clock() > t_end):
-            return None
+            why = "search budget used up"
+            break
         h1 = came[node][1]
         for nxt, h2, c, jump in neighbours(w, node, h1):
             g2 = g + c
@@ -312,7 +330,12 @@ def find_path(w, start, goals, radius=1.5, max_expand=MAX_EXPAND, max_secs=MAX_S
                 best[nxt] = g2
                 came[nxt] = (node, h2, jump)
                 heapq.heappush(openq, (g2 + heur(nxt), g2, nxt))
-    return None
+    gain = (heur(start) - closest_h) / HEURISTIC_W
+    info = (f"{why} after {n} expanded; closest {closest}, {closest_h / HEURISTIC_W:.0f} from the goal "
+            f"({gain:.0f} closer than the start)")
+    if closest != start and gain >= PARTIAL_MIN:
+        return trace(closest), False, info
+    return None, False, info
 
 
 # ============================================================ smoothing
@@ -422,17 +445,19 @@ class Walker:
         self.press("jump", False)
 
     def plan(self, goals, radius):
+        """-> (legs, reached goal?, end node) or (None, False, None). legs [] = already there."""
         pos = tuple(m.player().position)
         start = feet_node(self.w, pos)
         t0 = time.time()
-        path = find_path(self.w, start, goals, radius)
-        self.log(f"path from {start}: {'none' if path is None else len(path)} nodes in {time.time() - t0:.2f}s, "
-                 f"{self.w.fetches} block fetches")
+        path, done, info = search(self.w, start, goals, radius)
+        self.log(f"path from {start} to {goals[0]}{' (+%d)' % (len(goals) - 1) if len(goals) > 1 else ''}: "
+                 f"{'none' if path is None else len(path)} nodes{'' if done else ' (partial)'} in "
+                 f"{time.time() - t0:.2f}s, {self.w.fetches} block fetches; {info}")
         if path is None:
-            return None
+            return None, False, None
         legs = smooth(self.w, path)
         self.log("legs: " + " ".join(f"({x:.0f},{h:.1f},{z:.0f}{' J' if j else ''})" for x, h, z, j in legs))
-        return legs
+        return legs, done, path[-1][:3]
 
     def go(self, goals, radius=1.5, max_secs=180.0):
         """Walk to within radius of any goal (feet positions). True = arrived."""
@@ -443,12 +468,27 @@ class Walker:
         sprint = self.rng.random() < SPRINT_CHANCE
         deadline = time.time() + max_secs
         repaths = 0
+        segments = 0
         try:
             while repaths <= REPATHS:
-                legs = self.plan(goals, radius)
+                if self.arrived(tuple(m.player().position), goals, radius):
+                    return True
+                legs, done, end = self.plan(goals, radius)
                 if legs is None:
                     return False
-                res = self.walk(legs, goals, radius, pitch, slop, lead, sprint, deadline)
+                if not legs:                              # (the start already counts as there)
+                    return True
+                if done:
+                    res = self.walk(legs, goals, radius, pitch, slop, lead, sprint, deadline)
+                else:                                     # walk to the closest point, then look again from there
+                    segments += 1
+                    if segments > MAX_SEGMENTS:
+                        self.log("too many partial routes: giving up")
+                        return False
+                    res = self.walk(legs, [end], 1.2, pitch, slop, lead, sprint, deadline)
+                    if res == "arrived":
+                        self.w.forget(tuple(m.player().position))     # chunks ahead may have loaded since
+                        continue
                 if res == "arrived":
                     return True
                 if res == "timeout":
@@ -467,6 +507,8 @@ class Walker:
                    for g in goals)
 
     def walk(self, legs, goals, radius, pitch, slop, lead, sprint, deadline):
+        if not legs:
+            return "arrived"
         pos = tuple(m.player().position)
         prev = (pos[0], pos[1], pos[2])
         i = 0

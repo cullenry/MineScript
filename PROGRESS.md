@@ -32,6 +32,18 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (late night, later): first in-game tries of \mine comm / \mine path: three fixes
+From mining/mine.log:
+- `\mine path` crashed (IndexError in Walker.walk) when the start already counted as arrived (route with no legs).
+  Now "Arrived"; the target is logged.
+- `\mine comm` found no route from (13,128,42) to the Royal Mines (~130 blocks): 120k-node search used up in ~8 s, three
+  times, then a pointless lobby swap. `pathing.search` now returns the path to the closest node when the goal can't be
+  reached (Baritone's "best so far"); the walker walks it and plans again from there (chunks load as you go), up to 15
+  segments. Failures log the closest point and how far it was from the goal.
+- The `/hub` lobby swap raised the alarm: "a menu opened: LevelLoadingScreen". Loading / connecting screens are now
+  allowed (and extend the teleport grace); any non-container screen is allowed inside the teleport grace.
+- Tests: test_pathing +3 (already there, partial search, 100-block walk with 40-block "render distance"), test_mine +1.
+
 ## 2026-12-19 (late night): V5's logic ported into \mine, \farm and \visitors (+ a pathfinder)
 The user asked to bring our scripts up to V5's level ("reference that code 1 to 1, keep where we're better"). V5 is
 GPL-3.0; the ported code is credited in the docstrings and stays in this private repo.

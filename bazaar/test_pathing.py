@@ -268,5 +268,59 @@ class WalkerTest(unittest.TestCase):
         self.assertFalse(body.keys)
 
 
+
+class LoadingWorld(P.DictWorld):
+    """Only blocks within `view` of the body are loaded (the rest reads as air), like the game's render distance."""
+    def __init__(self, blocks, body_ref, view=40):
+        super().__init__(blocks)
+        self.body_ref, self.view = body_ref, view
+
+    def kind(self, x, y, z):
+        b = self.body_ref[0]
+        if b is not None and abs(x - b.pos[0]) > self.view:
+            return P.AIR
+        return super().kind(x, y, z)
+
+
+class FixesTest(unittest.TestCase):
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def test_already_there_is_arrived_not_a_crash(self):
+        w = P.DictWorld(floor(-3, 3, -3, 3))
+        body = Body(w, (0.5, 100.0, 0.5))
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        turns = []
+        self.assertTrue(make_walker(w, body, turns).go([(1, 100, 0)], radius=1.5))
+        self.assertEqual(turns, [])
+
+    def test_search_gives_the_closest_point_when_out_of_reach(self):
+        w = P.DictWorld(floor(0, 30, -1, 1))                 # the floor ends at x=30; the goal is at 80
+        self.assertIsNone(P.find_path(w, (0, 100, 0), [(80, 100, 0)]))
+        path, done, info = P.search(w, (0, 100, 0), [(80, 100, 0)])
+        self.assertFalse(done)
+        self.assertEqual(path[-1][0], 30, info)
+        path, done, _ = P.search(P.DictWorld(floor(0, 3, -1, 1)), (0, 100, 0), [(80, 100, 0)])
+        self.assertIsNone(path, "no real progress: no partial route")
+
+    def test_walks_past_the_render_distance_in_segments(self):
+        ref = [None]
+        w = LoadingWorld(floor(-2, 110, -2, 2), ref, view=40)
+        body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+        ref[0] = body
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.2), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(2))
+        self.assertTrue(walker.go([(100, 100, 0)], radius=1.5), "\n".join(logs))
+        self.assertGreater(body.pos[0], 98)
+        self.assertTrue(any("partial" in l for l in logs))
+
+
 if __name__ == "__main__":
     unittest.main()
