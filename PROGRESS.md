@@ -28,6 +28,19 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (night): inspected a friend's "ChatTriggers" folder (Downloads\ChatTriggers): it's V5, not usable as-is
+- It is the public **V5** SkyBlock macro client (GPL-3.0, Zurviq/rdbt/EpsilonPhoenix; github.com/V5-Client/V5), a
+  ChatTriggers JS module. The friend's copy is **byte-identical to upstream commit 53f8fbb (2026-09-05)**: only dev files
+  are missing. Nothing was added. The bundled Java-WebSocket-1.6.0.jar matches Maven Central (sha1 52d7f6dc...).
+- No malware. The notable behaviour (checked by hand, and it agrees with the V5-module-security-audit.md that came in the folder):
+  RatProtection posts the MC access token to Mojang only (off by default); a ban auto-uploads the mods-folder listing plus
+  V5 config to backend.rdbt.top; MusicOverlay downloads an unverified exe (opt-in); an always-on WebSocket can close the game.
+- **It can't run here:** it needs the V5Loader Fabric mod (not in the folder), which supports only MC 26.1.2/26.2/26.3
+  (we're on 26.4), plus a Discord login to rdbt's backend. The loader downloads its own V5 JS anyway.
+- **Useful as reference code** (Mojang names, same as Minescript on 26.x): MiningBot/CommissionMacro/GemstoneMacro/
+  MiningUtils for \mine phases 2-3, the failsafes/impl/* detectors, farming/rewarp/* (Visitor/Pest), and utils/player/RotationGCD.
+  Port the logic only: Swift pathfinding (JNI) and the NVG rendering are inside the loader.
+
 ## 2026-12-19 (evening, later): first real \mine run works
 - `\mine here minutes 2` at 11:08 with the Fractured Mithril Pickaxe: 55 gray mithril in 2 min (27/min), ~1.4 s a
   break plus ~0.6 s turn/react. It learned Mining Speed 450 -> ~514 (actual vs estimated break times within ~0.3 s).
