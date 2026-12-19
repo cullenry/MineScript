@@ -28,6 +28,16 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-19 (evening): mining gear check (profile + items API + live AH)
+- The user unlocked the Forge warp; the command is **/warpforge** (use that in phase 3).
+- Kiwi owns NO usable mining tool (only the Dungeonbreaker, which works in Dungeons only). Purse 247m. Hard Stone collection 0, so
+  Armor of Yog and Flamebreaker (Hard Stone 5) are locked. Goblin armour owned (10 speed / 4 fortune per piece).
+- Items API requirements (the wiki's "Pickonimbus at HOTM 0-1" is out of date: it needs HOTM 4 now): at HOTM 1 the best is the
+  Fractured Mithril Pickaxe (225 speed, BP 5, no requirement, no fuel). At HOTM 2: Mithril Drill SX-R226 (450, +15
+  fortune, needs fuel) and the Mithril equipment set. Lapis Armor (Mining 5) = 20 speed / 10 fortune per piece.
+- Recommended now: Fractured Mithril Pickaxe (~220k) + Lapis set (~1.1m). Later: SX-R226 (~10m), Mithril equipment
+  (~1.9m). There were no Royal Pigeons on the AH.
+
 ## 2026-12-19 (later still): \mine comms fixes from the first in-game try
 - 10:26 in the Dwarven Mines: "no Commissions section". The tab list from getListedOnlinePlayers() is UNORDERED; the
   screen sorts it (list order desc, team, profile name case-insensitive). Hypixel lays out its columns through those
