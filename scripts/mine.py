@@ -129,6 +129,13 @@ SPOT_IDLE = 20.0               # nothing to mine at a vein for this long = walk 
 PATH_FAILS_HOP = 3             # this many failed walks in a row = change lobby (/hub, then /warpforge)
 CLAIM_REACH = 3.0              # blocks from an Emissary to talk to it
 COMM_HOURS = None              # stop after this long (\mine comm hours 2)
+
+# Trading while mining (\mine here ... max / \mine comm max): \bzauto max's Bazaar + AH split, one cycle every few minutes
+TRADE_EVERY_MIN = (4, 8)       # minutes of mining between trader cycles
+SELL_MINED = True              # hand the ore you mine (inventory) to the trader to sell
+SELL_WORDS = ("MITHRIL", "TITANIUM", "GEM", "GLACITE", "COBBLESTONE", "HARD_STONE", "STARFALL", "TREASURITE",
+              "SULPHUR", "UMBER", "TUNGSTEN", "SAND", "GOLD", "IRON", "COAL", "DIAMOND", "EMERALD", "REDSTONE",
+              "LAPIS", "QUARTZ", "OBSIDIAN", "ICE", "NETHERRACK", "END_STONE")
 # ----------------------------------------------------------------------------
 
 # Block id (no "minecraft:") -> (kind, strength). Mithril/titanium as they look in the Dwarven Mines.
@@ -886,6 +893,10 @@ class Miner:
             speed, self.speed_src = DEFAULT_SPEED, "default guess"
         self.speed = float(speed)
         self.boost_mult = float(self.learned.get("boost_mult") or BOOST_MULT)
+        self.trader = None                  # a bzauto.Trader when run with "max"
+        self.sniper = None
+        self.next_trade = None
+        self.sold_value = 0.0
         self.boost_est = []                 # boost multiplier estimates from boosted breaks
         self.estimates = []                 # Mining Speed estimates from observed breaks
         self.samples = 0
@@ -1401,6 +1412,9 @@ class Miner:
             try:
                 self.pump()
                 self.check()
+                if self.maybe_trade():
+                    idle_since = None
+                    continue
                 self.confirm_glides()
                 now = time.time()
                 if self.minutes and now - self.t0 > self.minutes * 60:
@@ -1451,6 +1465,79 @@ class Miner:
             except UserActive:
                 self.wait_until_quiet()
                 idle_since = None
+
+    # ---------------- trading (\bzauto max, between bursts of mining)
+    def maybe_trade(self):
+        """Run one trader cycle when it's due. True if it ran."""
+        if self.trader is None:
+            return False
+        now = time.time()
+        if self.next_trade is None:
+            self.next_trade = now + self.rng.uniform(*TRADE_EVERY_MIN) * 60
+        if now < self.next_trade:
+            return False
+        self.attack(False)
+        release_all()
+        self.sleep_plain(human(0.3, 0.9))
+        t = self.trader
+        try:
+            t.anchor = t.last_pos = t.expect_rot = t.hotbar = None
+            t.mouse, t.last_watch = None, 0.0
+            t.watch()
+            t.wake = False
+            bzauto.log("===== cycle (from \\mine) =====")
+            try:
+                t.cycle()
+                if self.sniper is not None and self.sniper.hot():
+                    t.close()
+                    self.sniper.snipe_now()
+            except UserActive:
+                t.wait_until_quiet()
+            except (Stop, Interrupt):
+                raise
+            except Exception as e:
+                bzauto.log(traceback.format_exc())
+                say(f"§cTrader cycle error: {e} §7(see trader.log)")
+            t.close()
+            self.book_mined()
+        finally:
+            if self.gui.screen() is not None:
+                self.gui.close()
+                self.sleep_plain(human(0.15, 0.35))
+            self.next_trade = time.time() + self.rng.uniform(*TRADE_EVERY_MIN) * 60
+            self.expect = None
+            self.last_pos = None
+            self.mouse = None
+            self.slot = selected_slot()
+            say(f"§7Trader: realised §f{_fmt(t.ledger.realised)}§7; sold-mined so far "
+                f"§f{_fmt(self.sold_value)}§7. Back to mining.")
+        return True
+
+    def book_mined(self):
+        """Hand the mined ore in the inventory to the trader: it lists sell offers for it next cycle."""
+        t = self.trader
+        if not SELL_MINED:
+            return
+        inv = t.inventory_counts()
+        open_sell = {t.pid_of(o.name) for o in t.last_orders if o.side == "SELL" and t.is_ours(o) and not o.done}
+        booked = []
+        for pid, n in inv.items():
+            if n <= 0 or not any(w in pid for w in SELL_WORDS) or "DRILL" in pid or "PICKAXE" in pid:
+                continue
+            prod = t.products.get(pid)
+            if not prod or not prod.bid:
+                continue
+            it = t.ledger.items.get(pid)
+            if pid in open_sell or (it and (it.lot.qty > 0 or it.buy_started or it.listed)):
+                continue                       # one sell offer at a time: the rest waits for the next cycle
+            t.no_trade.add(pid)                # never flip what we're selling from mining
+            t.ledger.bought(pid, n, prod.bid)  # cost = instant-sell, so "realised" counts only the offer's extra
+            self.sold_value += n * prod.bid
+            booked.append(f"{n:,} {t.names.get(pid, pid)}")
+        if booked:
+            t.ledger.save()
+            say("§7Handing to the trader: " + ", ".join(booked))
+            self.next_trade = 0                # list them now, not in a few minutes
 
     def take_break(self):
         mins = self.rng.uniform(*BREAK_LENGTH_MIN)
@@ -1766,6 +1853,7 @@ class CommissionMacro(Miner):
             try:
                 self.pump()
                 self.check()
+                self.maybe_trade()
                 if end and time.time() > end:
                     say(f"§a{self.hours:g} h done.")
                     return
@@ -1848,21 +1936,25 @@ def cmd_here(args):
             continue
         words.append(low[i])
         i += 1
-    targets = targets_from(words)
+    targets = targets_from([w for w in words if w != "max"])
 
     def go(gui, events):
         miner = Miner(gui, events, targets, speed, minutes)
         say(f"§aMining {', '.join(sorted(targets))} (Mining Speed {miner.speed:.0f}, {miner.speed_src})"
             + (f" for {minutes:g} min" if minutes else "") + ". END stops.")
         return miner, miner.run
-    run_job(go)
+    run_job(go, trade="max" in low)
 
 
-def run_job(make):
+def run_job(make, trade=False):
     """Lock, event queue (keys, mouse, chat, block updates, damage), run, summary, alarm on an interrupt.
     make(gui, events) -> (miner, function to run)."""
     if not take_lock():
         m.echo(f"{TAG} §c\\mine is already running. Stop it first (END, or §f\\killjob -1§c).")
+        return
+    if trade and not bzauto.take_lock():
+        drop_lock()
+        m.echo(f"{TAG} §cA \\bzauto is already running. Stop it first (END, or §f\\killjob -1§c).")
         return
     gui = bzgui.Gui()
     interrupted = None
@@ -1879,6 +1971,8 @@ def run_job(make):
                     log(f"{extra}: {e}")
             try:
                 miner, fn = make(gui, events)
+                if trade:
+                    attach_trader(miner, gui, events)
                 fn()
             except Interrupt as e:
                 interrupted = e.reason
@@ -1889,15 +1983,45 @@ def run_job(make):
                 say("§cError, see mining/mine.log")
             finally:
                 release_all()
+                if miner is not None and miner.trader is not None:
+                    miner.trader.ledger.save()
                 if miner is not None:
                     miner.summary()
                 say("stopped.")
     finally:
         release_all()
         drop_lock()
+        if trade:
+            bzauto.drop_lock()
     if interrupted:
         log(f"ALERT {interrupted}")
         bzauto.alarm(gui, interrupted)
+
+
+def _fmt(v):
+    from bz import fmt
+    return fmt.fmt(v)
+
+
+def attach_trader(miner, gui, events):
+    """\\bzauto max's split (Bazaar cap + AH snipe cap) on a Trader the miner runs between bursts."""
+    caps = bzauto.max_caps()
+    if caps is None:
+        raise Interrupt("can't read your purse from the sidebar (needed for max)")
+    purse, held, ah_held, total, bz, ah = caps
+    t = bzauto.Trader(gui, events, False, bz)
+    t.compound = False
+    miner.trader = t
+    if ah > 0:
+        try:
+            import ahflip
+            miner.sniper = ahflip.Sniper(gui, events, ah)
+            t.ah = miner.sniper
+        except Exception as e:
+            log(traceback.format_exc())
+            say(f"§cAH snipes unavailable: {e}")
+    say(f"§fmax§7: Bazaar §f{_fmt(bz)}§7, AH §f{_fmt(ah)}§7; a trader cycle every "
+        f"{TRADE_EVERY_MIN[0]}-{TRADE_EVERY_MIN[1]} min" + (", mined ore gets sold" if SELL_MINED else "") + ".")
 
 
 def cmd_comm(args):
@@ -1914,7 +2038,7 @@ def cmd_comm(args):
         say("§aCommission macro on" + (f" for {hours:g} h" if hours else "") + f" (Mining Speed {mac.speed:.0f}, "
             f"{mac.speed_src}). END stops.")
         return mac, mac.run_comms
-    run_job(go)
+    run_job(go, trade="max" in low)
 
 
 def cmd_path(args):
@@ -1932,7 +2056,7 @@ def cmd_path(args):
             ok = mac.travel([(x, y, z)], radius=1.5)
             say("§aArrived." if ok else "§eCouldn't find or walk a route there (see mining/mine.log).")
         return mac, walk
-    run_job(go)
+    run_job(go, trade="max" in low)
 
 
 def cmd_comms():

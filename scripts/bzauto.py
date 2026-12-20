@@ -2867,18 +2867,28 @@ def drop_lock():
         pass
 
 
-def cmd_max(gui, args):
-    """One command: split everything you have between the Bazaar (what it can use) and the AH (the rest)."""
-    from bz import ahflip as AF, fmt, trader as T
+def max_caps():
+    """\\bzauto max's split: (purse, Bazaar stock, AH items, total, Bazaar cap, AH cap), or None without a purse."""
+    from bz import ahflip as AF, trader as T
     purse = T.parse_purse(scoreboard_lines())
     if purse is None:
-        m.echo(f"{TAG} §cCan't read your purse from the sidebar (be in SkyBlock with the scoreboard on).")
-        return
+        return None
     held = sum(it.lot.qty * it.lot.cost for it in T.Ledger().items.values())
     ah_held = AF.Ledger().tied_up()
     total = purse + held + ah_held
     bz = min(MAX_BAZAAR_CAP, total * MAX_BAZAAR_SHARE)
     ah = max(0.0, total * (1 - MAX_RESERVE) - bz)
+    return purse, held, ah_held, total, bz, ah
+
+
+def cmd_max(gui, args):
+    """One command: split everything you have between the Bazaar (what it can use) and the AH (the rest)."""
+    from bz import fmt
+    caps = max_caps()
+    if caps is None:
+        m.echo(f"{TAG} §cCan't read your purse from the sidebar (be in SkyBlock with the scoreboard on).")
+        return
+    purse, held, ah_held, total, bz, ah = caps
     say(f"§fmax§7: purse {fmt.fmt(purse)} + Bazaar stock {fmt.fmt(held)} + AH items {fmt.fmt(ah_held)} = "
         f"§f{fmt.fmt(total)}§7 -> Bazaar §f{fmt.fmt(bz)}§7, AH snipes + crafts §f{fmt.fmt(ah)}§7, "
         f"{MAX_RESERVE:.0%} kept back")

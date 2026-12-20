@@ -1525,3 +1525,6 @@ in the lobby until about 18:59 (Hypixel showed "You are AFK" at 17:29).
 - Backed up all existing game scripts into `scripts/`. Left out "email spmmaer.py", which isn't a Minescript script.
 - Added `templates/` (Python with stop key; Pyjinn with listeners), `tools/deploy.ps1` + `tools/pull.ps1`, and VS Code autocomplete settings.
 - Initialized git.
+
+## 2026-12-20: \mine ... max
+- `\mine here ... max` / `\mine comm max`: runs a bzauto trader (\bzauto max split, Bazaar + AH snipes) every 4-8 min (TRADE_EVERY_MIN), and hands mined ore in the inventory (SELL_WORDS) to the trader to sell. bzauto.max_caps() factored out of cmd_max. Untested in-game.
