@@ -34,6 +34,29 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-20 (later): slabs and stairs walked up, not hopped; routes off walls and edges; AOTV on any open line
+In-game on 26.3 with Baritone: the routes were good ("baritone success_to_goal"), but the walker spammed jumps on
+slabs and ran into corners. Causes and fixes (all in `scripts/pathing.py`):
+- **Jumped on slabs:** steps were measured against your current height, so slab + block (two half steps) looked
+  like a 1-block step. Now each step is measured against the floor just before it.
+- **Stairs were one half-height block:** stairs now have a facing (`STAIR_N/S/E/W`): front half +0.5, back half +1,
+  so a staircase is half steps all the way (`stair_rise`, `surface`). A* and the Baritone parser use the same
+  rules; Baritone's "Ascend" is no longer a jump by itself (only a real rise over 0.6 or a parkour gap is).
+- **"In the air" right after a step-up:** the on-ground check looked only under your centre and needed a small
+  height change since the last read. Now: on a block/slab height with a floor anywhere under your 0.6 x 0.6
+  feet (`support_h`). The "block right in front" check also scans the half steps on the way.
+- **Corners and edges:** a drop beside a block now costs like a wall in A*, and straightened lines keep 0.45
+  (was 0.32) each side, so routes run down the middle instead of brushing corners/edges.
+- **Aspect of the Void:** used only when the current leg was 9+ blocks, and Baritone's open-ground routes are
+  many short legs. Now `tp_target` finds the farthest route point a teleport away that a straight line reaches
+  through open air (route within 0.9 of the line, about level), across any number of legs.
+- Tests: `bazaar/mcphys.py` models stairs (slab + full back half); new `HalfStepTest` (slab and stair
+  staircases, straight / L-corner / 1-wide, speeds 1, 2 and 4: must arrive with **0 jumps**) and a teleport-line test.
+  Sweeps: rough ground 0 fails at every speed (clean runs 33/29/22/23 of 40, was 29/19/23/18); stairs/corridors
+  as before. 13/13 test suites pass. Deployed to both profiles (`minescript` and `Minescript (1)` = 26.3 + Baritone).
+- The 26.3 profile `Minescript (1)` was set up: its config.txt pointed at the Windows Store python stub (kept as
+  config.txt.orig); now the same Python 3.13 as the main profile. Deploy there with `-Profile "Minescript (1)"`.
+
 ## 2026-12-20: walker rebuilt against real Minecraft physics; Baritone as the route planner
 User: the pathing "gets stuck and can't make consecutive jumps"; human-looking movement is a must; Baritone's output
 with our movement on top is fine, and a 26.3 profile for testing is OK.

@@ -67,6 +67,15 @@ MAX_SEGMENTS = 15              # ...and plan again from there, at most this many
 # ----------------------------------------------------------------------------
 
 AIR, SOLID, HALF, TALL, WATER, DANGER, SLOW, UNKNOWN = range(8)   # UNKNOWN: chunk not loaded
+# bottom stairs, by the side their tall back is on (you climb them walking that way): low half y+0.5, back half y+1
+STAIR_N, STAIR_S, STAIR_E, STAIR_W = range(8, 12)
+STAIR_DIR = {STAIR_N: (0, -1), STAIR_S: (0, 1), STAIR_E: (1, 0), STAIR_W: (-1, 0)}
+_STAIR_OF = {"north": STAIR_N, "south": STAIR_S, "east": STAIR_E, "west": STAIR_W}
+
+
+def low(k) -> bool:
+    """A block you stand IN, half a block up: a bottom slab, bottom stairs, a closed trapdoor..."""
+    return k == HALF or k in STAIR_DIR
 
 _PASS_EXACT = {
     "air", "cave_air", "light", "structure_void", "torch", "soul_torch", "redstone_torch",
@@ -122,7 +131,11 @@ def classify(raw) -> int:
     elif n.endswith("_slab"):
         k = HALF if "type=bottom" in state else SOLID
     elif n.endswith("_stairs"):
-        k = SOLID if "half=top" in state else HALF
+        if "half=top" in state:
+            k = SOLID
+        else:
+            f = state.split("facing=", 1)[1].split(",", 1)[0].split("]", 1)[0] if "facing=" in state else ""
+            k = _STAIR_OF.get(f, HALF)
     elif n.endswith("_trapdoor"):
         k = HALF if ("half=bottom" in state and "open=false" in state) else (AIR if "open=true" in state else SOLID)
     elif n.endswith(("_bed", "_head", "_skull", "_candle")) or n in _HALF_EXACT:
@@ -229,7 +242,7 @@ class DictWorld(BlockWorld):
 def stand_h(w, x, y, z):
     """Floor height if you can stand with your feet in block (x, y, z), else None."""
     k = w.kind(x, y, z)
-    if k == HALF:                                         # in a bottom slab / stairs: standing half a block up
+    if low(k):                                            # in a bottom slab / stairs: standing half a block up
         if passable(w.kind(x, y + 1, z)) and passable(w.kind(x, y + 2, z)):
             return y + 0.5
         return None
@@ -243,6 +256,31 @@ def stand_h(w, x, y, z):
     if k == WATER and below == WATER:
         return None                                       # deep water: swimming, not walking
     return None
+
+
+def stair_rise(w, a, ha, b, hb):
+    """Height change walking from node a (floor ha) to the next node b (floor hb). Stairs are half a block at
+    the front and a full block at the back, so up a staircase each step is half a block, not a whole one."""
+    dx, dz = b[0] - a[0], b[2] - a[2]
+    ka, kb = w.kind(*a), w.kind(*b)
+    if ka in STAIR_DIR and STAIR_DIR[ka][0] * dx + STAIR_DIR[ka][1] * dz > 0:
+        ha = a[1] + 1.0                                   # leaving a stair over its back
+    if kb in STAIR_DIR and STAIR_DIR[kb][0] * dx + STAIR_DIR[kb][1] * dz < 0:
+        hb = b[1] + 1.0                                   # stepping onto a stair from behind it (going down)
+    return hb - ha
+
+
+def surface(w, x, y, z, fx, fz, h, margin=0.0):
+    """The floor under the point (fx, fz) in block (x, y, z) whose stand height is h: the back half of a stair is
+    half a block higher than its front. margin=0.3: under a 0.6-wide body centred there (it's up on the back half
+    0.3 before its centre is)."""
+    k = w.kind(x, y, z)
+    if k in STAIR_DIR:
+        ddx, ddz = STAIR_DIR[k]
+        u = (fx - x - 0.5) * ddx + (fz - z - 0.5) * ddz
+        if u >= -margin:
+            return y + 1.0
+    return h
 
 
 def feet_node(w, pos):
@@ -288,10 +326,10 @@ def neighbours(w, node, h1):
             if h2 is None:
                 if dy >= 0:
                     k = w.kind(x2, y2, z2)
-                    if dy == 0 and not passable(k) and k != HALF:
+                    if dy == 0 and not passable(k) and not low(k):
                         break                             # a wall at body height and nothing to step onto
                 continue
-            rise = h2 - h1
+            rise = stair_rise(w, node, h1, (x2, y2, z2), h2)
             if rise > 1.25 or (rise > 0.6 and (not head_clear or diag)):
                 break
             if rise < -0.01:                              # walking off: the column must be open on the way down
@@ -313,6 +351,10 @@ def neighbours(w, node, h1):
             walls = sum(1 for ax, az in ((1, 0), (-1, 0), (0, 1), (0, -1))
                         if w.kind(x2 + ax, y2 + 1, z2 + az) in (SOLID, TALL)
                         or w.kind(x2 + ax, y2, z2 + az) in (SOLID, TALL))
+            # a drop beside you (the edge of a staircase, a ledge): as bad as a wall, run wide and you fall
+            walls += sum(1 for ax, az in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                         if passable(w.kind(x2 + ax, y2, z2 + az)) and passable(w.kind(x2 + ax, y2 + 1, z2 + az))
+                         and all(passable(w.kind(x2 + ax, yy, z2 + az)) for yy in (y2 - 1, y2 - 2)))
             if w.mob_pen:
                 c += w.mob_cost(x2, y2, z2)
             danger = any(w.kind(x2 + ax, yy, z2 + az) == DANGER
@@ -419,7 +461,7 @@ def _clear_line(w, a, b, mob_allow=math.inf):
     if d < 1e-6:
         return True
     ux, uz = (bx - ax) / d, (bz - az) / d
-    px, pz = -uz * 0.32, ux * 0.32                       # half a body width to each side
+    px, pz = -uz * 0.45, ux * 0.45                       # half a body width to each side, and a bit
     h = a[3]
     steps = max(2, int(d / 0.25))
     for i in range(1, steps + 1):
@@ -429,8 +471,10 @@ def _clear_line(w, a, b, mob_allow=math.inf):
         best = None
         for y in (math.floor(h) + 1, math.floor(h), math.floor(h) - 1):
             sh = stand_h(w, cell_x, y, cell_z)
-            if sh is not None and (best is None or abs(sh - h) < abs(best[1] - h)):
-                best = (y, sh)
+            if sh is not None:
+                sh = surface(w, cell_x, y, cell_z, cx, cz, sh)        # stairs: front half, then back half
+                if best is None or abs(sh - h) < abs(best[1] - h):
+                    best = (y, sh)
         if best is None:
             return False
         y, sh = best
@@ -442,8 +486,8 @@ def _clear_line(w, a, b, mob_allow=math.inf):
             fx, fz = math.floor(sx), math.floor(sz)
             if (fx, fz) == (cell_x, cell_z):
                 continue
-            yy = math.floor(sh)
-            if not (passable(w.kind(fx, yy + 1, fz)) and (w.kind(fx, yy, fz) in (AIR, WATER, SLOW, HALF))):
+            yy = y
+            if not (passable(w.kind(fx, yy + 1, fz)) and (passable(w.kind(fx, yy, fz)) or low(w.kind(fx, yy, fz)))):
                 return False
             if w.kind(fx, yy, fz) == DANGER or w.kind(fx, yy - 1, fz) == DANGER:
                 return False
@@ -570,7 +614,7 @@ def poll(job):
     return r
 """
 _BARITONE = {"script": None, "ok": None}
-JUMP_MOVES = ("MovementAscend", "MovementParkour", "MovementPillar")
+JUMP_MOVES = ("MovementParkour",)       # gap jumps; ascents are judged by the real rise (slabs/stairs: no jump)
 
 
 def baritone_ready():
@@ -597,14 +641,22 @@ def parse_baritone(w, text):
     moves = mv_s.split(",") if mv_s else []
     nodes = []
     prev_h = None
+    prev = None
     for i, c in enumerate(pos_s.split(";")):
         x, y, z = (int(v) for v in c.split(","))
         h = stand_h(w, x, y, z)
+        if h is None and low(w.kind(x, y - 1, z)):       # Baritone's feet sit above stairs: ours are in them
+            h2 = stand_h(w, x, y - 1, z)
+            if h2 is not None:
+                y, h = y - 1, h2
         h = float(y) if h is None else h
         mv = moves[i - 1] if 0 < i <= len(moves) else ""
-        jump = i > 0 and (mv in JUMP_MOVES or (prev_h is not None and h - prev_h > 0.6))
+        node = (x, y, z)
+        # a jump only where the floor really rises more than a step (slabs and stairs are walked up)
+        rise = stair_rise(w, prev, prev_h, node, h) if prev is not None else 0.0
+        jump = i > 0 and (mv in JUMP_MOVES or rise > 0.6)
         nodes.append((x, y, z, h, jump))
-        prev_h = h
+        prev, prev_h = node, h
     return nodes, kind == "SUCCESS_TO_GOAL", f"baritone {kind.lower()}"
 
 
@@ -823,14 +875,62 @@ class Walker:
             self._narrow[key] = hit
         return hit
 
-    def floor_at(self, x, z, near):
-        """Standing height in column (x, z) closest to `near`, or None (a hole, or a wall)."""
+    def floor_at(self, x, z, near, margin=0.0):
+        """Standing height in column (x, z) closest to `near`, or None (a hole, or a wall). margin: see surface()."""
         bx, bz = math.floor(x), math.floor(z)
         y0 = math.floor(near + 0.01)
         best = None
         for y in (y0, y0 + 1, y0 - 1, y0 - 2, y0 - 3):
             h = stand_h(self.w, bx, y, bz)
-            if h is not None and (best is None or abs(h - near) < abs(best - near)):
+            if h is not None:
+                h = surface(self.w, bx, y, bz, x, z, h, margin)
+                if best is None or abs(h - near) < abs(best - near):
+                    best = h
+        return best
+
+    def tp_target(self, pts, cum, s, pos):
+        """Where an Aspect of the Void click would take you along the route: the farthest route point a teleport
+        away (or more) that a straight line reaches through open air, the route never straying from that line and
+        staying about level. None if there's no such line (bends, steps, walls) or the route ends too soon."""
+        if cum[-1] - s < self.tp_range + 1.0:
+            return None
+        fy = math.floor(pos[1] + 0.01)
+        best = None
+        d = self.tp_range
+        while d <= self.tp_range + 4.0 and s + d <= cum[-1]:
+            q, _ = self._at(pts, cum, s + d)
+            dx, dz = q[0] - pos[0], q[2] - pos[2]
+            chord = math.hypot(dx, dz)
+            if chord < self.tp_range - 0.5:
+                break                                     # the route doubles back
+            ok = True
+            t = 0.5
+            while t < d and ok:                           # the route between stays near the line, about level
+                r, _ = self._at(pts, cum, s + t)
+                u = ((r[0] - pos[0]) * dx + (r[2] - pos[2]) * dz) / chord
+                off = abs((r[0] - pos[0]) * dz - (r[2] - pos[2]) * dx) / chord
+                if off > 0.9 or u < -0.5 or not (-2.0 <= r[1] - pos[1] <= 1.0):
+                    ok = False
+                t += 0.5
+            c = 0.5
+            while c < chord and ok:                       # open air along the line at body height
+                cx, cz = math.floor(pos[0] + dx * c / chord), math.floor(pos[2] + dz * c / chord)
+                if not (passable(self.w.kind(cx, fy + 1, cz)) and passable(self.w.kind(cx, fy + 2, cz))):
+                    ok = False
+                c += 0.4
+            if not ok:
+                break
+            best = q
+            d += 1.0
+        return best
+
+    def support_h(self, x, z, y):
+        """What your 0.6 x 0.6 feet stand on at (x, y, z): the highest floor under any part of them that isn't above
+        you (step onto a block's edge and you're on it, though your centre is still over the lower block)."""
+        best = None
+        for ox, oz in ((0.0, 0.0), (-0.3, -0.3), (-0.3, 0.3), (0.3, -0.3), (0.3, 0.3)):
+            h = self.floor_at(x + ox, z + oz, y)
+            if h is not None and h <= y + 0.05 and (best is None or h > best):
                 best = h
         return best
 
@@ -865,9 +965,11 @@ class Walker:
             pos = tuple(m.player().position)
             now = time.time()
             # on the ground: height unchanged, or just landed (feet exactly on a block or slab top)
-            grounded = abs(pos[1] - prev_y) < 0.002 or (pos[1] <= prev_y and abs(pos[1] * 2 - round(pos[1] * 2)) < 0.002)
+            on_half = abs(pos[1] * 2 - round(pos[1] * 2))
+            # (exactly on a block / slab height: step-ups lift you there at once, and a turn can hide several)
+            grounded = abs(pos[1] - prev_y) < 0.002 or on_half < 0.0005 or (pos[1] <= prev_y and on_half < 0.002)
             if grounded:                                  # (two reads in one tick look "unchanged" mid-jump too)
-                fh = self.floor_at(pos[0], pos[2], pos[1])
+                fh = self.support_h(pos[0], pos[2], pos[1])
                 grounded = fh is not None and -0.05 < pos[1] - fh < 0.15
             prev_y = pos[1]
             if grounded:
@@ -903,13 +1005,16 @@ class Walker:
             # the ground ahead on the route: a step up within reach? a drop?
             step_d = drop_d = None
             d = 0.25
-            while d <= 3.0 and s + d <= cum[-1] + 0.3:
+            last_h = ground_y                             # each step against the floor just before it: a run of
+            while d <= 3.0 and s + d <= cum[-1] + 0.3:    # slabs / stairs rises half a block at a time, no jumps
                 q, _ = self._at(pts, cum, s + d)
                 h = self.floor_at(q[0], q[2], q[1])
-                if h is not None and step_d is None and h - ground_y > 0.6:
-                    step_d = d
-                if h is not None and drop_d is None and h < ground_y - 0.6:
-                    drop_d = d
+                if h is not None:
+                    if step_d is None and h - last_h > 0.6:
+                        step_d = d
+                    if drop_d is None and h < last_h - 0.6:
+                        drop_d = d
+                    last_h = h
                 d += 0.25
             fast = max(vh, self.speed / 1.3) > STEP_SNEAK             # even walking, SkyBlock Speed overshoots steps
             # sneak to slow the run-up to steps. On wide ground only on the ground (in the air it just kills your air
@@ -994,10 +1099,9 @@ class Walker:
                 if mobs and self.mob_on_route(pos, legs, max(0, k), mobs):
                     return "mob ahead"
             # Aspect of the Void: a long straight, nearly level stretch ahead -> right click along it
-            tgt = pts[k + 1]
-            seg_left = math.hypot(tgt[0] - pos[0], tgt[2] - pos[2])
-            if (self.tp is not None and now >= self.tp_next and seg_left >= self.tp_range + 1.0
-                    and abs(tgt[1] - pos[1]) <= 1.0 and err < 35 and step_d is None):
+            tgt = self.tp_target(pts, cum, s, pos) if (self.tp is not None and now >= self.tp_next
+                                                       and grounded and not hover) else None
+            if tgt is not None:
                 moved = self.tp((tgt[0], tgt[1], tgt[2]))
                 if moved > 0:
                     self.tp_count += 1
@@ -1111,10 +1215,18 @@ class Walker:
         """A one-block step right in front of you (walking won't climb it)."""
         yaw = math.radians(m.player_orientation()[0])
         fx, fz = -math.sin(yaw), math.cos(yaw)
-        x, z = math.floor(pos[0] + fx * 0.75), math.floor(pos[2] + fz * 0.75)
-        y = math.floor(pos[1] + 0.01)
-        if (x, z) == (math.floor(pos[0]), math.floor(pos[2])):
+        px, pz = pos[0] + fx * 0.75, pos[2] + fz * 0.75
+        if (math.floor(px), math.floor(pz)) == (math.floor(pos[0]), math.floor(pos[2])):
             return False
-        here = stand_h(self.w, math.floor(pos[0]), y, math.floor(pos[2]))
-        up = stand_h(self.w, x, y + 1, z)
-        return here is not None and up is not None and up - here > 0.6
+        here = self.support_h(pos[0], pos[2], pos[1])
+        if here is None or abs(here - pos[1]) > 0.05:     # not standing on a floor we know
+            return False
+        last = here                                       # half steps on the way (a stair's front) are walked up
+        for i in range(1, 6):
+            up = self.floor_at(pos[0] + fx * 0.15 * i, pos[2] + fz * 0.15 * i, last + 0.5)
+            if up is None:
+                continue
+            if up - last > 0.6:
+                return True
+            last = up
+        return False

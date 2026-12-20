@@ -1,7 +1,7 @@
 """Tick-accurate Minecraft player movement for offline tests (vanilla LivingEntity.travel / Player rules, as in
 prismarine-physics): 20 ticks/s, ground friction 0.6*0.91, air inertia 0.91, gravity 0.08 with 0.98 drag, jump
 velocity 0.42 (+0.2 forward when sprint-jumping), 10-tick jump delay while jump is held, step-up 0.6, a 0.6 x 1.8
-hitbox colliding axis by axis with block boxes (full 1.0, slab/stairs 0.5, fence/wall 1.5).
+hitbox colliding axis by axis with block boxes (full 1.0, slab 0.5, stairs = slab + full back half, fence/wall 1.5).
 `mult` = SkyBlock Speed / 100 (the movement_speed attribute).
 
 Interface matches the old test Body: .pos, .rot [yaw, pitch], .keys (set), .t, .step(dt).
@@ -46,9 +46,16 @@ class Phys:
         for x in range(math.floor(x0), math.floor(x1) + 1):
             for z in range(math.floor(z0), math.floor(z1) + 1):
                 for y in range(math.floor(y0) - 1, math.floor(y1) + 1):
-                    h = BOX_H.get(self.w.kind(x, y, z))
+                    k = self.w.kind(x, y, z)
+                    h = BOX_H.get(k)
                     if h:
                         out.append((x, y, z, x + 1.0, y + h, z + 1.0))
+                    elif k in P.STAIR_DIR:                    # stairs: a slab plus a full-height back half
+                        out.append((x, y, z, x + 1.0, y + 0.5, z + 1.0))
+                        ddx, ddz = P.STAIR_DIR[k]
+                        ax, bx = (x + 0.5, x + 1.0) if ddx > 0 else (x, x + 0.5) if ddx < 0 else (x, x + 1.0)
+                        az, bz = (z + 0.5, z + 1.0) if ddz > 0 else (z, z + 0.5) if ddz < 0 else (z, z + 1.0)
+                        out.append((ax, y + 0.5, az, bx, y + 1.0, bz))
         return out
 
     @staticmethod

@@ -84,6 +84,11 @@ point 2.5 + speed x 0.25 blocks ahead on the route line (fixes drift), corners a
 for the whole body, and routes keep off walls (`WALL_COST` 0.45). Chunks the game hasn't loaded count as unknown: a far
 goal gets a route to the loaded edge (well under a second, it used to search 10 s), then it plans again from there.
 
+**Slabs, stairs, corners, AOTV (2026-12-20, later):** steps are measured against the floor just before them (a slab
+staircase is half steps, no jumps); stairs have a facing (front +0.5, back +1); on-ground = on a block/slab height
+with a floor under any part of your feet; routes keep off walls and drop edges; the Aspect of the Void is used on any
+open straight line to a route point a teleport away, across legs. See PROGRESS.md for details.
+
 **Walker rebuilt (2026-12-20)** after "gets stuck, can't make consecutive jumps":
 - **Real physics in the tests.** `bazaar/mcphys.py` is vanilla player movement tick by tick (20 ticks/s, gravity 0.08,
   drag 0.98, jump 0.42, sprint-jump +0.2, step-up 0.6, ground friction, the 0.6 x 1.8 hitbox, SkyBlock Speed as the

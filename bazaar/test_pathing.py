@@ -37,7 +37,9 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(P.classify("minecraft:oak_sign[rotation=0]"), P.AIR)
         self.assertEqual(P.classify("minecraft:stone_slab[type=bottom,waterlogged=false]"), P.HALF)
         self.assertEqual(P.classify("minecraft:stone_slab[type=top,waterlogged=false]"), P.SOLID)
-        self.assertEqual(P.classify("minecraft:stone_brick_stairs[facing=east,half=bottom,shape=straight]"), P.HALF)
+        self.assertEqual(P.classify("minecraft:stone_brick_stairs[facing=east,half=bottom,shape=straight]"), P.STAIR_E)
+        self.assertEqual(P.classify("minecraft:oak_stairs[facing=north,half=bottom,shape=straight]"), P.STAIR_N)
+        self.assertEqual(P.classify("minecraft:oak_stairs[facing=north,half=top,shape=straight]"), P.SOLID)
         self.assertEqual(P.classify("minecraft:cobblestone_wall[up=true]"), P.TALL)
         self.assertEqual(P.classify("minecraft:oak_fence"), P.TALL)
         self.assertEqual(P.classify("minecraft:lava[level=0]"), P.DANGER)
@@ -332,6 +334,28 @@ class SpeedAndTeleportTest(unittest.TestCase):
         self.assertTrue(any("low mana" in l for l in logs))
         self.assertLess(body.t - t0, 22)                      # 40 blocks by teleport, the rest running
 
+    def test_teleport_target_spans_many_short_legs_in_the_open(self):
+        """Open ground: a route of short wiggly legs (as Baritone gives) is still one straight teleport line."""
+        w = P.DictWorld(floor(-2, 60, -6, 6))
+        walker = P.Walker(w, look=None, sleep=None, log=None, rng=random.Random(1))
+        pts = [(0.5, 100.0, 0.5)] + [(x + 0.5, 100.0, 0.5 + (0.5 if (x // 3) % 2 else 0.0)) for x in range(3, 50, 3)]
+        cum = [0.0]
+        for a_, b_ in zip(pts, pts[1:]):
+            cum.append(cum[-1] + math.hypot(b_[0] - a_[0], b_[2] - a_[2]))
+        tgt = walker.tp_target(pts, cum, 0.0, pts[0])
+        self.assertIsNotNone(tgt)
+        self.assertGreaterEqual(tgt[0] - 0.5, 8.0)
+        # a pillar on the line: no teleport through it
+        b = floor(-2, 60, -6, 6)
+        b[(5, 100, 0)] = b[(5, 101, 0)] = "minecraft:stone"
+        walker.w = P.DictWorld(b)
+        self.assertIsNone(walker.tp_target(pts, cum, 0.0, pts[0]))
+        # a bend: the route turns 90 degrees after 4 blocks
+        walker.w = w
+        bent = [(0.5, 100.0, 0.5), (4.5, 100.0, 0.5), (4.5, 100.0, 5.5), (4.5, 100.0, -40.5)]
+        cum = [0.0, 4.0, 9.0, 55.0]
+        self.assertIsNone(walker.tp_target(bent, cum, 0.0, bent[0]))
+
     def test_no_teleports_near_the_end_or_uphill(self):
         b = floor(-2, 6, -2, 2)
         w = P.DictWorld(b)
@@ -477,6 +501,122 @@ def staircase(n=12, spiral=False):
                     b[(cx, yy, cz)] = "minecraft:stone"
         return P.DictWorld(b), (gx + 2, gy, 0)
     return P.DictWorld(b), (gx, gy, gz)
+
+
+def half_steps(n=12, kind="slab", turn_at=None, width=3):
+    """A staircase that rises half a block at a time, walked up with no jumps in Minecraft: `slab` = slab, block,
+    slab, block...; `stairs` = stair blocks (each one a block higher, entered at its low front). Along +x; with
+    turn_at, `turn_at` steps along +x, a flat landing, then the rest along +z (an L). width: blocks across.
+    Returns (world, start position, goal feet node)."""
+    step = 0.5 if kind == "slab" else 1.0
+    half = width // 2
+    grid = {}                                       # (x, z) -> (floor height, stair facing or None)
+
+    def put(cx, cz, h, d, stair=False):
+        across = (0, 1) if d == (1, 0) else (1, 0)
+        for o in range(-half, half + 1):
+            grid[(cx + across[0] * o, cz + across[1] * o)] = (h, d if stair else None)
+
+    for x in range(-3, 1):                          # start pad
+        put(x, 0, 100.0, (1, 0))
+    grid_flat = lambda cx, cz, h: [grid.__setitem__((cx + i, cz + j), (h, None))
+                                   for i in range(-half, half + 1) for j in range(-half, half + 1)]
+    x, z, h = 0, 0, 100.0
+    d = (1, 0)
+    for i in range(n):
+        if turn_at is not None and i == turn_at:    # a flat square landing, then turn to +z
+            x += half + 1
+            grid_flat(x, z, h)
+            d = (0, 1)
+            z += half
+        x, z = x + d[0], z + d[1]
+        h += step
+        put(x, z, h, d, kind == "stairs")
+    for k in range(1, 4):                           # landing at the top
+        put(x + d[0] * k, z + d[1] * k, h, d)
+    facing = {(1, 0): "east", (0, 1): "south"}
+    b = {}
+    for (cx, cz), (ch, dirn) in grid.items():
+        if dirn is not None:                        # a stair block whose back top is the floor
+            sy = int(ch) - 1
+            for yy in range(95, sy):
+                b[(cx, yy, cz)] = "minecraft:stone"
+            b[(cx, sy, cz)] = f"minecraft:stone_brick_stairs[facing={facing[dirn]},half=bottom,shape=straight]"
+        else:
+            full = int(ch)
+            for yy in range(95, full):
+                b[(cx, yy, cz)] = "minecraft:stone"
+            if ch - full > 0.25:
+                b[(cx, full, cz)] = "minecraft:andesite_slab[type=bottom,waterlogged=false]"
+    gx, gz = x + d[0] * 2, z + d[1] * 2
+    return P.DictWorld(b), (-1.5, 100.0, 0.5), (gx, int(h), gz)
+
+
+class HalfStepTest(unittest.TestCase):
+    """Slabs and stairs are walked up, never hopped."""
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def run_course(self, kind, mult, turn_at=None, width=3, n=12):
+        w, start, goal = half_steps(n, kind, turn_at, width)
+        body = Body(w, start, yaw=-90.0, mult=mult)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.3 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(5))
+        ok = walker.go([goal], radius=1.0, max_secs=60)
+        return ok, body, logs
+
+    def check(self, kind, turn_at=None, width=3):
+        for mult in (1.0, 2.0, 4.0):
+            ok, body, logs = self.run_course(kind, mult, turn_at, width)
+            info = f"{kind} speed x{mult} turn={turn_at} w={width}: jumps={body.jumps} at {body.pos}\n" + "\n".join(logs)
+            self.assertTrue(ok, info)
+            self.assertEqual(body.jumps, 0, info)
+            self.assertFalse(any("stuck" in l for l in logs), info)
+
+    def test_slab_staircase(self):
+        self.check("slab")
+
+    def test_stair_blocks(self):
+        self.check("stairs")
+
+    def test_slab_staircase_with_a_corner(self):
+        self.check("slab", turn_at=5)
+
+    def test_stair_blocks_with_a_corner(self):
+        self.check("stairs", turn_at=5)
+
+    def test_one_wide_stairs(self):
+        self.check("stairs", width=1)
+        self.check("slab", width=1)
+
+    def test_search_marks_no_jumps_on_half_steps(self):
+        for kind in ("slab", "stairs"):
+            w, start, goal = half_steps(10, kind)
+            path, done, _ = P.search(w, P.feet_node(w, start), [goal], 1.0)
+            self.assertTrue(done)
+            self.assertFalse(any(p[4] for p in path), (kind, path))
+
+    def test_baritone_ascend_onto_a_slab_or_stair_is_no_jump(self):
+        w, start, goal = half_steps(4, "slab")
+        # Baritone: (0,100,0) -> slab cell (1,100,0) -> block (2,101,0): a Traverse then an Ascend
+        nodes, _, _ = P.parse_baritone(w, "SUCCESS_TO_GOAL|0,100,0;1,100,0;2,101,0|MovementTraverse,MovementAscend")
+        self.assertFalse(any(n[4] for n in nodes), nodes)
+        w, start, goal = half_steps(4, "stairs")
+        # Baritone stands ON the stairs: feet (1,101,0) above the stair at (1,100,0)
+        nodes, _, _ = P.parse_baritone(w, "SUCCESS_TO_GOAL|0,100,0;1,101,0;2,102,0|MovementAscend,MovementAscend")
+        self.assertFalse(any(n[4] for n in nodes), nodes)
+        self.assertEqual(nodes[1][:3], (1, 100, 0))
+        # a real one-block step is still a jump
+        b = {(x, 99, 0): "minecraft:stone" for x in range(-2, 6)}
+        b.update({(x, 100, 0): "minecraft:stone" for x in range(2, 6)})
+        nodes, _, _ = P.parse_baritone(P.DictWorld(b), "SUCCESS_TO_GOAL|0,100,0;1,100,0;2,101,0|MovementTraverse,MovementAscend")
+        self.assertTrue(nodes[2][4])
 
 
 class StaircaseTest(unittest.TestCase):
