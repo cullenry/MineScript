@@ -1496,6 +1496,7 @@ class CommissionMacro(Miner):
             log("routes: Baritone plans, we walk")
         self.walker = pathing.Walker(self.world, look=self.walk_look, sleep=self.sleep, log=log, rng=rng,
                                      tp=self.aotv if AOTV else None, threats=hostile_mobs, planner=planner)
+        self.walker.dump_dir = os.path.join(MINE_DIR, "stuck")   # stuck spots, to rebuild offline
         self.aotv_slot = None
         self.aotv_checked = 0.0
         self.path_fails = 0

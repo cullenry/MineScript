@@ -23,7 +23,9 @@ Usage:
 goals are feet positions (x, y, z) as ints. V5's waypoint tables give the block you stand ON: use from_floor().
 """
 import heapq
+import json
 import math
+import os
 import random
 import time
 
@@ -708,6 +710,7 @@ class Walker:
         self.tp_range = 8.0             # learned from real teleports (8; 12 with Tuned Transmission)
         self.tp_misses = 0
         self.tp_count = 0
+        self.dump_dir = None            # a folder: stuck spots are saved there (blocks + route + your last seconds)
         self.speed = 5.6                # measured while walking (SkyBlock Speed makes this 2-4x vanilla)
         self.keys = set()
 
@@ -888,6 +891,46 @@ class Walker:
                     best = h
         return best
 
+    def chord_ok(self, pos, h0, q):
+        """Can you run the straight line from pos (floor h0) to q (x, floor, z)? The floor under it must follow
+        the route's (within a step of a straight ramp between the two), with room for your body each side."""
+        dx, dz = q[0] - pos[0], q[2] - pos[2]
+        d = math.hypot(dx, dz)
+        if d < 0.3:
+            return True
+        ux, uz = dx / d, dz / d
+        climbs = q[1] - h0 > 0.6
+        last = h0
+        n = max(2, int(d / 0.25))
+        for i in range(1, n + 1):
+            t = i / n
+            x, z = pos[0] + dx * t, pos[2] + dz * t
+            ramp = h0 + (q[1] - h0) * t
+            f = None                                      # the floor under your 0.6-wide body there
+            for ox, oz in ((0.0, 0.0), (-uz * 0.3, ux * 0.3), (uz * 0.3, -ux * 0.3)):
+                g = self.floor_at(x + ox, z + oz, ramp + 0.3)
+                if g is not None and (f is None or abs(g - ramp) < abs(f - ramp)):
+                    f = g
+            if f is None or abs(f - ramp) > 1.05 or f < last - 1.05 or (f - last > 0.6 and not climbs):
+                return False
+            for sx, sz in ((x - uz * 0.38, z + ux * 0.38), (x + uz * 0.38, z - ux * 0.38)):
+                bx, bz = math.floor(sx), math.floor(sz)
+                k1 = self.w.kind(bx, math.floor(f + 0.55), bz)
+                if not (passable(k1) or low(k1)) or not passable(self.w.kind(bx, math.floor(f + 1.5), bz)):
+                    return False                          # a wall (or a stair's side) where your shoulder goes
+            last = f
+        return True
+
+    def pick_aim(self, pts, cum, s, ahead, pos, h0):
+        """How far along the route to aim: the farthest point within `ahead` that chord_ok reaches."""
+        d = ahead
+        while d > 0.75:
+            q, _ = self._at(pts, cum, s + d)
+            if self.chord_ok(pos, h0, q):
+                return d
+            d -= 0.5
+        return min(ahead, 1.5)                            # nothing clear (you're off the line): a gentle way back
+
     def tp_target(self, pts, cum, s, pos):
         """Where an Aspect of the Void click would take you along the route: the farthest route point a teleport
         away (or more) that a straight line reaches through open air, the route never straying from that line and
@@ -941,7 +984,12 @@ class Walker:
         if not legs:
             return "arrived"
         pos = tuple(m.player().position)
-        pts = [(pos[0], pos[1], pos[2])] + [(l[0], l[1], l[2]) for l in legs]
+        pts = [(pos[0], pos[1], pos[2])]
+        for l in legs:
+            if math.hypot(l[0] - pts[-1][0], l[2] - pts[-1][2]) < 0.15 and len(pts) > 1:
+                pts[-1] = (l[0], l[1], l[2])              # the same spot twice: keep the later (its height)
+            else:
+                pts.append((l[0], l[1], l[2]))
         cum = [0.0]
         for a, b in zip(pts, pts[1:]):
             cum.append(cum[-1] + math.hypot(b[0] - a[0], b[2] - a[2]))
@@ -950,11 +998,12 @@ class Walker:
         n = len(pts)
         k = 0                                             # segment you're on: pts[k] -> pts[k + 1]
         best_s, best_t = 0.0, time.time()
+        trail = []                                        # (t, x, y, z, yaw, keys): the last few seconds, for dumps
+        cuts = {}                                         # corner index -> (checked at, clear?)
         stuck_hops = 0
         v_t, v_pos = time.time(), pos
         vh = self.speed if sprint else self.speed / 1.3   # horizontal speed now, smoothed
         prev_y, ground_y = pos[1], pos[1]
-        cuts = {}                                         # corner index -> (checked at, clear?)
         turned = set()                                    # step corners already stopped and turned on
         self._narrow = {}
         mob_t = time.time()
@@ -974,6 +1023,11 @@ class Walker:
             prev_y = pos[1]
             if grounded:
                 ground_y = pos[1]
+            if self.dump_dir:
+                trail.append((round(now, 2), round(pos[0], 2), round(pos[1], 3), round(pos[2], 2),
+                              round(m.player_orientation()[0], 1), "".join(sorted(k[0] for k in self.keys))))
+                if len(trail) > 120:
+                    del trail[:40]
             dt = now - v_t
             if dt >= 0.05:
                 v = math.hypot(pos[0] - v_pos[0], pos[2] - v_pos[2]) / dt
@@ -1032,6 +1086,8 @@ class Walker:
                 ahead = 3.0                               # on steps: a steady line, not the step underfoot
             coast = False
             aim = None
+            sharp_j = None
+            walking = step_d is None and grounded         # no 1-block step to jump: steer by clear lines
             restart = False
             no_jump = False
             hover = False
@@ -1070,6 +1126,11 @@ class Walker:
                     break
                 if to_c <= 0.55:
                     continue                              # on this corner: mind the next one
+                if walking:
+                    if bend > SHARP_DEG and vh > STEP_SNEAK and to_c < 0.07 * vh + 0.3:
+                        sharp_j = j                       # fast into a sharp corner: coast, if it can't be cut
+                    break
+                # jumping up real steps: straight at the corner unless the cut is clear (a steady heading)
                 ck = cuts.get(j)
                 if ck is None or now - ck[0] > 0.2:
                     tip, _ = self._at(pts, cum, s + ahead)
@@ -1078,12 +1139,19 @@ class Walker:
                     allow = max(self.w.mob_cost(a[0], a[1], a[2]), self.w.mob_cost(b[0], b[1], b[2]))
                     ck = cuts[j] = (now, a[1] == b[1] and _clear_line(self.w, a, b, allow))
                 if not ck[1]:
-                    aim = pts[j]                          # straight at the corner block: a steady heading
+                    aim = pts[j]
                     if bend > SHARP_DEG and vh > STEP_SNEAK and to_c < 0.07 * vh + 0.3:
                         coast = True                      # let go of W and slide onto the corner
                 break
             if restart:
                 continue
+            if aim is None and walking:
+                # the farthest point within `ahead` that a straight line reaches over the route's floor with room
+                # for your body: no turning off a staircase early into its wall, no cutting a corner into a drop
+                d_aim = self.pick_aim(pts, cum, s, ahead, pos, ground_y if grounded else pos[1])
+                aim, _ = self._at(pts, cum, s + d_aim)
+                if sharp_j is not None and s + d_aim <= cum[sharp_j] + 0.3:
+                    coast = True                          # can't cut it: let go of W and slide onto the corner
             if aim is None:
                 aim, _ = self._at(pts, cum, s + ahead)
             want = yaw_to(pos, (aim[0], 0, aim[2]))
@@ -1160,9 +1228,36 @@ class Walker:
                     return "stuck"
                 stuck_hops += 1
                 self.log(f"stuck at {tuple(round(v, 1) for v in pos)}: hop")
+                self.dump(pos, pts, trail)
                 self.hop()
                 best_t = time.time()
             self.sleep(0.05)
+
+    def dump(self, pos, pts, trail, keep=12):
+        """Save the blocks around you, the route and your last few seconds to dump_dir (a stuck spot, to rebuild
+        it in the offline physics tests). Keeps the newest `keep` files."""
+        if not self.dump_dir:
+            return
+        try:
+            os.makedirs(self.dump_dir, exist_ok=True)
+            bx, by, bz = math.floor(pos[0]), math.floor(pos[1]), math.floor(pos[2])
+            blocks = []
+            for x in range(bx - 14, bx + 15):
+                for z in range(bz - 14, bz + 15):
+                    for y in range(by - 6, by + 9):
+                        k = self.w.kind(x, y, z)
+                        if k != AIR:
+                            blocks.append((x, y, z, k))
+            name = os.path.join(self.dump_dir, time.strftime("stuck-%Y%m%d-%H%M%S.json"))
+            with open(name, "w", encoding="utf-8") as f:
+                json.dump({"pos": pos, "route": pts, "trail": trail[-80:], "speed": self.speed,
+                           "blocks": blocks}, f, separators=(",", ":"))
+            old = sorted(n for n in os.listdir(self.dump_dir) if n.startswith("stuck-"))
+            for n in old[:-keep]:
+                os.remove(os.path.join(self.dump_dir, n))
+            self.log(f"saved the spot to {os.path.basename(name)}")
+        except Exception as e:
+            self.log(f"couldn't save the spot: {e}")
 
     def settle(self, secs=0.8):
         """Wait until you've landed and stopped sliding (after letting go of W)."""

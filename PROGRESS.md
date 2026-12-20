@@ -34,6 +34,22 @@ Each entry records the date, what changed, decisions made, and what's next.
 
 ---
 
+## 2026-12-20 (later still): no turning into the wall halfway up a staircase; stuck spots are saved
+In-game: "halfway up the stairs it tries to turn left" (the route turns left at the top). The walker steered at a point
+up to ~4 blocks ahead on the route (more at SkyBlock Speed); halfway up, that point was round the corner, and corners
+were only checked at bends over 35 degrees, while Baritone's routes up stairs are 1-block zigzags of smaller bends.
+- **Steering by clear lines** (`Walker.chord_ok` / `pick_aim`): when walking (no 1-block jump ahead), it aims at the
+  farthest route point within the look-ahead that a straight line reaches over floor that follows the route (within
+  a step of a straight ramp, floor checked under the whole 0.6-wide body) with shoulder room each side. Round a corner
+  that's a wall, so it keeps going up first. Jump climbs (real 1-block steps) keep the old corner rules.
+- Route points on top of each other are merged (a zero-length leg hid the corner next to it).
+- **Stuck spots are saved** to `mining/stuck/stuck-*.json` (blocks around you as kinds, the route, your last few
+  seconds of positions/yaw/keys; newest 12 kept). `bazaar/test_pathing.load_dump(path)` loads one for the physics
+  sim, so an in-game stuck spot can be rebuilt offline exactly.
+- Tests: new `StairwellTest` (enclosed flight, then a left/right turn at the top; stairs and slabs, 1-3 wide, speeds 1/2/4:
+  no stuck, no repath, 0 jumps), `DumpTest`; the new courses turn the camera gradually like curve_turn. 41 pathing tests,
+  13/13 suites pass; sweeps same or slightly better. Deployed to both profiles.
+
 ## 2026-12-20 (later): slabs and stairs walked up, not hopped; routes off walls and edges; AOTV on any open line
 In-game on 26.3 with Baritone: the routes were good ("baritone success_to_goal"), but the walker spammed jumps on
 slabs and ran into corners. Causes and fixes (all in `scripts/pathing.py`):

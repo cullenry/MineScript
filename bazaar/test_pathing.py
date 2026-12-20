@@ -503,6 +503,23 @@ def staircase(n=12, spiral=False):
     return P.DictWorld(b), (gx, gy, gz)
 
 
+def gradual_look(body):
+    """A camera turn like bzauto.curve_turn: about 0.3 s (x pace), the view sweeping there tick by tick (eased),
+    not frozen and then snapped."""
+    def look(yaw, pitch, pace):
+        y0, p0 = body.rot
+        dy = (yaw - y0 + 180.0) % 360.0 - 180.0
+        ticks = max(1, int(round(0.3 * pace / 0.05)))
+        for i in range(1, ticks + 1):
+            t = i / ticks
+            e = t * t * (3 - 2 * t)
+            body.rot[0] = y0 + dy * e
+            body.rot[1] = p0 + (pitch - p0) * e
+            body.step(0.05)
+        body.rot[0], body.rot[1] = yaw, pitch
+    return look
+
+
 def half_steps(n=12, kind="slab", turn_at=None, width=3):
     """A staircase that rises half a block at a time, walked up with no jumps in Minecraft: `slab` = slab, block,
     slab, block...; `stairs` = stair blocks (each one a block higher, entered at its low front). Along +x; with
@@ -566,8 +583,7 @@ class HalfStepTest(unittest.TestCase):
         install(body)
         P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
         logs = []
-        walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.3 * pace), body.rot.__setitem__(slice(None), [y, p])),
-                          sleep=body.step, log=logs.append, rng=random.Random(5))
+        walker = P.Walker(w, look=gradual_look(body), sleep=body.step, log=logs.append, rng=random.Random(5))
         ok = walker.go([goal], radius=1.0, max_secs=60)
         return ok, body, logs
 
@@ -617,6 +633,129 @@ class HalfStepTest(unittest.TestCase):
         b.update({(x, 100, 0): "minecraft:stone" for x in range(2, 6)})
         nodes, _, _ = P.parse_baritone(P.DictWorld(b), "SUCCESS_TO_GOAL|0,100,0;1,100,0;2,101,0|MovementTraverse,MovementAscend")
         self.assertTrue(nodes[2][4])
+
+
+def stairwell(n=8, kind="stairs", width=2, turn="left"):
+    """An enclosed flight of stairs along +x (walls both sides, a ceiling-free stairwell), then at the top a
+    corridor turning left (-z) or right (+z). Turning before the top runs into the stairwell wall.
+    Returns (world, start, goal feet node)."""
+    b = {}
+    zs = list(range(0, width))
+    step = 1.0 if kind == "stairs" else 0.5
+    h = 100.0
+    xs = []
+    for x in range(-4, 1):                              # start corridor
+        xs.append((x, 100.0, None))
+    for i in range(1, n + 1):
+        h += step
+        xs.append((i, h, "s" if kind == "stairs" else None))
+    top = h
+    land = list(range(n + 1, n + 1 + width))            # landing, then the corridor turns
+    for x in land:
+        xs.append((x, top, None))
+    def column(x, z, ch, st):
+        if st:
+            sy = int(ch) - 1
+            for yy in range(95, sy):
+                b[(x, yy, z)] = "minecraft:stone"
+            b[(x, sy, z)] = "minecraft:stone_brick_stairs[facing=east,half=bottom,shape=straight]"
+        else:
+            full = int(ch)
+            for yy in range(95, full):
+                b[(x, yy, z)] = "minecraft:stone"
+            if ch - full > 0.25:
+                b[(x, full, z)] = "minecraft:andesite_slab[type=bottom,waterlogged=false]"
+    for x, ch, st in xs:
+        for z in zs:
+            column(x, z, ch, st)
+        for z in (zs[0] - 1, zs[-1] + 1):               # stairwell walls, 4 above the floor
+            if x in land and z == (zs[0] - 1 if turn == "left" else zs[-1] + 1):
+                continue                                # the opening to the corridor
+            for yy in range(95, int(ch) + 4):
+                b[(x, yy, z)] = "minecraft:stone"
+    for z in range(zs[0] - 1, zs[-1] + 2):              # the wall facing you at the top
+        for yy in range(95, int(top) + 4):
+            b[(land[-1] + 1, yy, z)] = "minecraft:stone"
+    dz = -1 if turn == "left" else 1
+    z0 = zs[0] - 1 if turn == "left" else zs[-1] + 1
+    for k in range(0, 10):                              # the corridor
+        z = z0 + dz * k
+        for x in land:
+            column(x, z, top, None)
+        for x in (land[0] - 1, land[-1] + 1):
+            for yy in range(95, int(top) + 4):
+                b[(x, yy, z)] = "minecraft:stone"
+    goal = (land[0], int(top), z0 + dz * 8)
+    return P.DictWorld(b), (-2.5, 100.0, zs[0] + width / 2.0), goal
+
+
+class KindWorld(P.BlockWorld):
+    """A saved stuck spot (mining/stuck/*.json from Walker.dump): block kinds by position."""
+    def __init__(self, blocks):
+        super().__init__(get_region=None)
+        self.k = {(x, y, z): k for x, y, z, k in blocks}
+
+    def kind(self, x, y, z):
+        return self.k.get((x, y, z), P.AIR)
+
+
+def load_dump(path):
+    """-> (world, data) for a stuck spot saved by Walker.dump, to replay it: walk data["route"] from the start of
+    data["trail"] in the physics sim."""
+    import json
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return KindWorld(data["blocks"]), data
+
+
+class DumpTest(unittest.TestCase):
+    def test_a_stuck_spot_is_saved_and_loads_back(self):
+        import tempfile, os
+        w, start, goal = stairwell(6, "stairs", 2, "left")
+        d = tempfile.mkdtemp()
+        walker = P.Walker(w, look=None, sleep=None, log=lambda *_: None, rng=random.Random(1))
+        walker.dump_dir = d
+        walker.dump((3.5, 103.0, 0.5), [(0.0, 100.0, 0.5), (8.5, 106.0, 0.5)], [(1.0, 3.5, 103.0, 0.5, -90.0, "f")])
+        files = os.listdir(d)
+        self.assertEqual(len(files), 1)
+        w2, data = load_dump(os.path.join(d, files[0]))
+        for x in range(-2, 9):
+            for y in range(98, 110):
+                for z in range(-2, 3):
+                    self.assertEqual(w2.kind(x, y, z), w.kind(x, y, z), (x, y, z))
+        self.assertEqual(data["route"][1], [8.5, 106.0, 0.5])
+
+
+class StairwellTest(unittest.TestCase):
+    """Up an enclosed flight, then turn at the top: no turning into the wall halfway up."""
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def walk(self, w, start, goal, mult, legs=None):
+        body = Body(w, start, yaw=-90.0, mult=mult)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(w, look=gradual_look(body), sleep=body.step, log=logs.append, rng=random.Random(3))
+        if legs is not None:
+            walker.plan = lambda *a, **k: (legs, True)
+        ok = walker.go([goal], radius=1.0, max_secs=60)
+        return ok, body, logs
+
+    def test_up_the_stairs_then_turn(self):
+        for kind in ("stairs", "slab"):
+            for turn in ("left", "right"):
+                for width in (1, 2, 3):
+                    for mult in (1.0, 2.0, 4.0):
+                        w, start, goal = stairwell(8, kind, width, turn)
+                        ok, body, logs = self.walk(w, start, goal, mult)
+                        info = f"{kind} {turn} w={width} x{mult} at {body.pos} jumps={body.jumps}\n" + "\n".join(logs)
+                        self.assertTrue(ok, info)
+                        self.assertFalse(any("stuck" in l or "repath" in l for l in logs), info)
+                        self.assertEqual(body.jumps, 0, info)
 
 
 class StaircaseTest(unittest.TestCase):

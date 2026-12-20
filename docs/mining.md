@@ -84,6 +84,10 @@ point 2.5 + speed x 0.25 blocks ahead on the route line (fixes drift), corners a
 for the whole body, and routes keep off walls (`WALL_COST` 0.45). Chunks the game hasn't loaded count as unknown: a far
 goal gets a route to the loaded edge (well under a second, it used to search 10 s), then it plans again from there.
 
+**Steering by clear lines (2026-12-20):** when walking it aims at the farthest route point a straight line reaches over
+the route's floor with room for your body (no turning into a stairwell wall before the top). Stuck spots are saved
+to `mining/stuck/` for offline replay (`test_pathing.load_dump`).
+
 **Slabs, stairs, corners, AOTV (2026-12-20, later):** steps are measured against the floor just before them (a slab
 staircase is half steps, no jumps); stairs have a facing (front +0.5, back +1); on-ground = on a block/slab height
 with a floor under any part of your feet; routes keep off walls and drop edges; the Aspect of the Void is used on any
