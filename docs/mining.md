@@ -84,6 +84,28 @@ point 2.5 + speed x 0.25 blocks ahead on the route line (fixes drift), corners a
 for the whole body, and routes keep off walls (`WALL_COST` 0.45). Chunks the game hasn't loaded count as unknown: a far
 goal gets a route to the loaded edge (well under a second, it used to search 10 s), then it plans again from there.
 
+**Walker rebuilt (2026-12-20)** after "gets stuck, can't make consecutive jumps":
+- **Real physics in the tests.** `bazaar/mcphys.py` is vanilla player movement tick by tick (20 ticks/s, gravity 0.08,
+  drag 0.98, jump 0.42, sprint-jump +0.2, step-up 0.6, ground friction, the 0.6 x 1.8 hitbox, SkyBlock Speed as the
+  movement_speed attribute). It reproduces vanilla exactly (walk 4.32, sprint 5.61, sprint-jump 7.11 blocks/s, jump
+  1.252). The old test body was a constant-speed toy, which is why tests passed while the game failed.
+- **One executor** (`Walker.walk`): pure-pursuit steering on the route; jumps when the ground ahead *on the route*
+  rises more than a slab, and holds jump through a run of steps (the hops chain like a player's); no sprint near steps
+  (sprint-jumping overshoots 1-block steps); at SkyBlock Speed it holds sneak on the run-up to steps (the whole way on
+  narrow steps, only on the ground on wide ones: sneaking in the air kills air control). Corners: no cutting unless the
+  cut is clear for the whole body; at speed it coasts into sharp corners; on narrow staircases it lands on the corner
+  step, stops, turns, and goes on. It waits until you've landed before planning (mid-air starts gave "no way through").
+- **Results (offline, real physics):** rough ground (1-4 block rises/dips, boulders), 40 maps x speeds 1-4: 0 failures,
+  ~half need one hop to recover. Straight staircases, L corridors, 1-wide zigzags: clean at every speed. Worst case,
+  1-wide floating spiral stairs: 25/25 at vanilla speed, 23/25 at 4x (the rest recover with one repath).
+- **Baritone plans, we walk** (`pathing.baritone_route`, `BARITONE = True` in mine.py): if Baritone's *unoptimized*
+  fabric jar is installed, its A* (`AStarPathFinder`) plans the route on a Java thread of its own, with walk-only
+  settings (no break/place/parkour/dig-down/bucket, mob avoidance on) set just for the search and put back after. Its
+  positions and movement types become our nodes; our walker does all the moving and camera turns. Not installed, or
+  it fails: our own A*. Baritone 1.20.0 is for MC 26.3 only (a 26.3 test profile; see PROGRESS 2026-12-20).
+- The "player standing inside you" alarm needs 3 s inside you, and never fires within the warp grace or while walking
+  (warp spawns stack players: the Forge spawn false alarm).
+
 Not ported: V5's Precision Miner particle aim and its vacuum particle trail (Minescript has no particle events), its
 native pathfinder, ESP/rendering, and its websocket/backend parts.
 

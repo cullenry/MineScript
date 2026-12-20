@@ -10,6 +10,8 @@ Each entry records the date, what changed, decisions made, and what's next.
       stop-key + `finally` pattern in `templates/python_script.py`.
 - [ ] The SkyBlock Enhanced profile's `emanAimbot.py` differs from the main profile's copy. It is saved as `archive/emanAimbot_sbe.py`.
       Reconcile the two.
+- [ ] Test the rebuilt walker in-game (2026-12-20): `\mine path X Y Z` over rough ground and up stairs; then the Baritone
+      planner on a 26.3 test profile (steps in the 2026-12-20 entry).
 - [ ] Test the V5 ports in-game (2026-12-19 night entry): `\mine path X Y Z` first (the walker), then `\mine comm`, tick
       glide on `\mine here`, and `\farm`'s plot-by-plot pest hunt / Sprayonator / pest-junk selling. Check mining/mine.log
       and farming/farm.log afterwards.
@@ -26,11 +28,35 @@ Each entry records the date, what changed, decisions made, and what's next.
 | ahflip.py | Auction House flipper: scan (bz/ahflip.py) / buy (via ahshop) / sell (Create BIN Auction) / claim / run loop |
 | fish.py | auto-reels when the "!!!" bite indicator entity appears |
 | mine.py | block miner (`here`) + commission macro (`comm`, V5's, ported) + `path X Y Z`; learns Mining Speed, ping-aware tick glide; `comms` / `probe` diagnostics (docs/mining.md) |
-| pathing.py | library: A* over the real blocks (BlockWorld from get_block_region) + a human-looking Walker (one turn per leg, hops, repaths). Used by \mine comm |
+| pathing.py | library: routes from Baritone (if installed) or our A* over the real blocks + a human-looking Walker (pure pursuit, terrain-based jumps, sneak at speed, corner handling). Used by \mine comm / path |
 | check_names.py | diagnostic: prints the type and name of nearby endermen |
 | test.py | scratch |
 
 ---
+
+## 2026-12-20: walker rebuilt against real Minecraft physics; Baritone as the route planner
+User: the pathing "gets stuck and can't make consecutive jumps"; human-looking movement is a must; Baritone's output
+with our movement on top is fine, and a 26.3 profile for testing is OK.
+- **Root cause:** the test body was a constant-speed toy (no gravity, momentum, step-up or hitbox), so tests passed
+  while the game failed. New `bazaar/mcphys.py` simulates vanilla player movement tick by tick (matches vanilla:
+  4.32/5.61/7.11 blocks/s, jump 1.252) and every walker test now runs on it. It reproduced the in-game failures at once.
+- **pathing.py:** `Walker.walk` rewritten as one executor (the separate leg-by-leg jump rules are gone): pure pursuit
+  on the route, terrain-based jumping held through step runs, no sprint near steps, sneak at SkyBlock Speed near steps,
+  coast into sharp corners at speed, stop-turn-go on narrow staircase corners, land before planning, progress measured
+  along the route (circling isn't progress). Details and offline results: docs/mining.md "Walker rebuilt".
+- **Baritone bridge:** `baritone_route()` runs Baritone's `AStarPathFinder` from a Pyjinn script on its own Java thread
+  (walk-only settings applied only while the search is set up, then restored) and parses positions + movement types into
+  our nodes. `Walker(planner=...)`; mine.py uses it when `BARITONE = True` and Baritone is loaded, else our A*. Needs
+  Baritone's **unoptimized** fabric jar (the normal jars obfuscate the internal classes we call). Untested in-game.
+- **mine.py:** "standing inside you" needs 3 s, never within the warp grace or while walking (Forge warp spawn alarm).
+- Tests: test_pathing 31 (new: staircases incl. spiral at 1/2/4x, rough ground 8 maps at 1x and 4x, Baritone parsing
+  and fallback), test_mine +2. All 13 modules pass.
+- **To test Baritone (26.3 profile):** Modrinth App → new profile, Minecraft 26.3, Fabric; add Fabric API (26.3) and
+  Minescript 5.1 for 26.3; add `baritone-unoptimized-fabric-1.20.0.jar` from github.com/cabaletta/baritone/releases
+  (v1.20.0) to its mods folder; copy `minescript/config.txt` (the python path) from the main profile; then
+  `powershell -File tools/deploy.ps1 -Profile "<profile name>"`. On 26.4 everything works without Baritone (our A*).
+- Next: in-game test of `\mine path` on rough ground and stairs (26.4, our A*), then on the 26.3 profile with Baritone
+  (mine.log says "routes: Baritone plans, we walk" and "baritone success_to_goal" per route).
 
 ## 2026-12-19 (late night, even later): safer walking: mobs, walls, no 10 s thinking pauses
 User: "runs into enemies (could die), runs into walls and blocks". From the log: every long route spent the full

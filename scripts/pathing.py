@@ -8,7 +8,12 @@ loader, which we can't run. This is a Python A* over the blocks Minescript reads
   - each leg is ONE curved camera turn (the caller's look(), i.e. bzauto.curve_turn) with a small aiming error,
     started a little before the corner, with W held; the camera never tracks the path frame by frame;
   - per-trip habits: walking pitch, how sloppy a heading it accepts, sprint or not, how early it leads a corner;
-  - a hop for one-block steps, and when stuck; a repath when it's stuck for good or knocked off the line.
+  - jumps when the ground ahead ON THE ROUTE rises more than a slab, holding jump up a run of steps so the hops
+    chain; stops, turns and goes on at the corners of narrow staircases; holds sneak near steps when SkyBlock Speed
+    would overshoot them; a repath when it's stuck for good or knocked off the line.
+Routes come from Baritone when it's installed (baritone_route: Baritone only plans, through its Java classes; it never
+moves you or turns the camera), else from our own A* (search). Tested offline against real vanilla movement
+physics (bazaar/mcphys.py: 20 ticks/s, gravity, momentum, sprint-jump, step-up, the 0.6 x 1.8 hitbox).
 
 Usage:
     world = pathing.BlockWorld()                      # reads blocks from the game
@@ -43,8 +48,8 @@ SMOOTH_LOOK = 40               # string pulling looks this many nodes ahead
 # Walker habits (picked per trip)
 WALK_PITCH = (4.0, 16.0)       # degrees down while walking
 HEADING_SLOP = (3.5, 6.5)      # heading error it lives with before turning
-PURSUIT = 2.5                  # steer at a point this far ahead on the route line (+ speed * 0.25): fixes drift
-LEAD = (0.7, 1.5)              # blocks before a corner it starts the next turn
+PURSUIT = 1.0                  # steer at a point this far ahead on the route (+ speed * 0.25): fixes drift
+LEAD = (0.7, 1.5)              # extra look-ahead (personal taste, per walk)
 SPRINT_CHANCE = 0.85
 TURN_PACE = (0.55, 0.85)       # curve_turn pace for turns while walking
 AIM_ERROR = 1.6                # degrees (sd) of error on each turn
@@ -52,6 +57,9 @@ STUCK_SECS = 0.9               # no progress for this long = stuck (hop, then re
 OFF_LINE = 2.6                 # blocks off the leg = knocked off: repath
 REPATHS = 3
 TURN_TIME = 0.35               # seconds a turn takes: at speed v, corners are started v * this early
+STEP_SNEAK = 7.5               # blocks/s: faster than this (SkyBlock Speed), hold sneak near steps so you don't overshoot
+CORNER_DEG = 35                # a bend sharper than this is a corner: no cutting it unless the cut is clear
+SHARP_DEG = 55                 # at speed, coast into a corner this sharp and turn on it
 TP_GAP = (0.12, 0.3)           # seconds between two teleport clicks (Aspect of the Void), human-ish spam
 TP_REST = (12.0, 20.0)         # a click that didn't teleport (low mana?): just run for this long, then try again
 PARTIAL_MIN = 6.0              # a search that can't reach the goal: walk to its closest point if that's this much closer
@@ -465,6 +473,160 @@ def smooth(w, path):
     return legs
 
 
+# ============================================================ Baritone as the planner (optional)
+
+# Baritone (github.com/cabaletta/baritone, the "unoptimized" fabric jar, so its class names are readable) plans the
+# route; our Walker walks it. Its A* runs on a Java thread of its own (a 2 s search on the render thread would freeze
+# the game); its settings are switched to walk-only (no breaking, placing, parkour, digging down, bucket drops) just
+# while the search is set up, then put back, so the user's own Baritone settings are untouched.
+_BARITONE_PYJ = r"""
+Thread = JavaClass("java.lang.Thread")
+Runnable = JavaClass("java.lang.Runnable")
+state = {"job": 0, "out": None, "finder": None, "t0": 0, "t1": 0}
+
+def available():
+    try:
+        JavaClass("baritone.pathing.calc.AStarPathFinder")
+        JavaClass("baritone.api.BaritoneAPI").getProvider().getPrimaryBaritone()
+        return True
+    except Exception as e:
+        return False
+
+def _setting(settings, name):
+    return settings.byLowerName.get(name.lower())
+
+def _work():
+    job = state["job"]
+    out = "ERR no result"
+    try:
+        res = state["finder"].calculate(state["t0"], state["t1"])
+        path = res.getPath()
+        kind = str(res.getType())
+        if not path.isPresent():
+            out = kind + "||"
+        else:
+            p = path.get()
+            pos = ";".join([str(b.getX()) + "," + str(b.getY()) + "," + str(b.getZ()) for b in p.positions()])
+            mv = ",".join([mo.getClass().getSimpleName() for mo in p.movements()])
+            out = kind + "|" + pos + "|" + mv
+    except Exception as e:
+        out = "ERR " + str(e)
+    if state["job"] == job:
+        state["out"] = out
+
+WALK_ONLY = [("allowBreak", False), ("allowPlace", False), ("allowParkour", False), ("allowParkourPlace", False),
+             ("allowDownward", False), ("allowWaterBucketFall", False), ("allowInventory", False),
+             ("allowDiagonalAscend", False), ("avoidance", True)]
+
+def start(sx, sy, sz, goals, rng, t0, t1):
+    # goals: "x,y,z;x,y,z..." feet blocks. -> job id (poll it), or -1 and the reason in poll(-1)
+    state["job"] = state["job"] + 1
+    state["out"] = None
+    try:
+        API = JavaClass("baritone.api.BaritoneAPI")
+        BBP = JavaClass("baritone.api.utils.BetterBlockPos")
+        GoalNear = JavaClass("baritone.api.pathing.goals.GoalNear")
+        GoalComposite = JavaClass("baritone.api.pathing.goals.GoalComposite")
+        Goal = JavaClass("baritone.api.pathing.goals.Goal")
+        Ctx = JavaClass("baritone.pathing.movement.CalculationContext")
+        Fav = JavaClass("baritone.utils.pathing.Favoring")
+        AStar = JavaClass("baritone.pathing.calc.AStarPathFinder")
+        bar = API.getProvider().getPrimaryBaritone()
+        settings = API.getSettings()
+        saved = []
+        try:
+            for nv in WALK_ONLY:
+                st = _setting(settings, nv[0])
+                if st is not None:
+                    saved.append((st, st.value))
+                    st.getClass().getField("value").set(st, nv[1])
+            ctx = Ctx(bar, True)
+            fav = Fav(bar.getPlayerContext(), None, ctx)
+        finally:
+            for sv in saved:
+                sv[0].getClass().getField("value").set(sv[0], sv[1])
+        gl = []
+        for g in goals.split(";"):
+            c = g.split(",")
+            gl.append(GoalNear(BBP(int(c[0]), int(c[1]), int(c[2])), rng))
+        goal = gl[0] if len(gl) == 1 else GoalComposite(JavaArray(tuple(gl), Goal))
+        state["finder"] = AStar(BBP(sx, sy, sz), sx, sy, sz, goal, fav, ctx)
+        state["t0"] = t0
+        state["t1"] = t1
+    except Exception as e:
+        state["out"] = "ERR " + str(e)
+        return -1
+    th = Thread(Runnable(_work))
+    th.setDaemon(True)
+    th.start()
+    return state["job"]
+
+def poll(job):
+    if job != -1 and state["job"] != job:
+        return "ERR superseded"
+    r = state["out"]
+    if r is None:
+        return ""
+    return r
+"""
+_BARITONE = {"script": None, "ok": None}
+JUMP_MOVES = ("MovementAscend", "MovementParkour", "MovementPillar")
+
+
+def baritone_ready():
+    """Is Baritone (the unoptimized jar) loaded in the game? Checked once."""
+    if _BARITONE["ok"] is None:
+        try:
+            import java
+            sc = java.eval_pyjinn_script(_BARITONE_PYJ)
+            _BARITONE["script"] = sc
+            _BARITONE["ok"] = bool(sc.get("available")())
+        except Exception:
+            _BARITONE["ok"] = False
+    return _BARITONE["ok"]
+
+
+def parse_baritone(w, text):
+    """Baritone's answer "TYPE|x,y,z;...|Movement,..." -> (nodes [(x, y, z, floor_h, jump)] or None, reached?, why)."""
+    if not text or text.startswith("ERR"):
+        return None, False, text or "no answer"
+    kind, _, rest = text.partition("|")
+    pos_s, _, mv_s = rest.partition("|")
+    if not pos_s:
+        return None, False, kind
+    moves = mv_s.split(",") if mv_s else []
+    nodes = []
+    prev_h = None
+    for i, c in enumerate(pos_s.split(";")):
+        x, y, z = (int(v) for v in c.split(","))
+        h = stand_h(w, x, y, z)
+        h = float(y) if h is None else h
+        mv = moves[i - 1] if 0 < i <= len(moves) else ""
+        jump = i > 0 and (mv in JUMP_MOVES or (prev_h is not None and h - prev_h > 0.6))
+        nodes.append((x, y, z, h, jump))
+        prev_h = h
+    return nodes, kind == "SUCCESS_TO_GOAL", f"baritone {kind.lower()}"
+
+
+def baritone_route(w, start, goals, radius, sleep=time.sleep, primary_ms=500, failure_ms=2500):
+    """Ask Baritone for a walking route (it runs on its own thread; this waits, sleeping through `sleep` so the
+    caller's watchdog keeps running). -> (nodes, reached goal?, info) like search(), or (None, False, why)."""
+    if not baritone_ready():
+        return None, False, "baritone not loaded"
+    sc = _BARITONE["script"]
+    g = ";".join(f"{int(a)},{int(b)},{int(c)}" for a, b, c in goals[:16])
+    job = sc.get("start")(int(start[0]), int(start[1]), int(start[2]), g, max(1, int(round(radius))),
+                          int(primary_ms), int(failure_ms))
+    end = time.time() + (primary_ms + failure_ms) / 1000.0 + 1.5
+    text = ""
+    while time.time() < end:
+        text = str(sc.get("poll")(int(job)) or "")
+        if text or job == -1:
+            break
+        sleep(0.05)
+    return parse_baritone(w, text)
+
+
 # ============================================================ the walker
 
 def yaw_to(src, dst):
@@ -479,8 +641,10 @@ class Walker:
     """Walks routes. look(yaw, pitch, pace) turns the camera (the caller's curve_turn wrapper, so its watchdog
     knows where the camera should be); sleep(secs) waits while the caller pumps events and checks its watchdog.
     Both may raise to abort; keys are always released."""
-    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random, tp=None, threats=None):
+    def __init__(self, world=None, look=None, sleep=None, log=None, rng=random, tp=None, threats=None,
+                 planner=None):
         self.w = world or BlockWorld()
+        self.planner = planner          # planner(world, start, goals, radius) -> like search(): Baritone, or None
         self.look = look
         self.sleep = sleep or time.sleep
         self.log = log or (lambda s: None)
@@ -523,7 +687,17 @@ class Walker:
         pos = tuple(m.player().position)
         start = feet_node(self.w, pos)
         t0 = time.time()
-        path, done, info = search(self.w, start, goals, radius)
+        path = None
+        if self.planner is not None:
+            try:
+                path, done, info = self.planner(self.w, start, goals, radius)
+            except Exception as e:
+                path, info = None, f"planner failed: {e}"
+            if path is None or len(path) < 2:
+                self.log(f"{info}: using our own A*")
+                path = None
+        if path is None:
+            path, done, info = search(self.w, start, goals, radius)
         self.log(f"path from {start} to {goals[0]}{' (+%d)' % (len(goals) - 1) if len(goals) > 1 else ''}: "
                  f"{'none' if path is None else len(path)} nodes{'' if done else ' (partial)'} in "
                  f"{time.time() - t0:.2f}s, {self.w.fetches} block fetches; {info}")
@@ -554,6 +728,7 @@ class Walker:
                     except Exception:
                         mobs = []
                     self.w.set_avoid(mobs)
+                self.land()                               # plan from where you stand, not from mid-jump
                 legs, done, end = self.plan(goals, radius)
                 if legs is None:
                     return False
@@ -593,83 +768,222 @@ class Walker:
         return any(math.hypot(pos[0] - (g[0] + 0.5), pos[2] - (g[2] + 0.5)) <= radius and abs(pos[1] - g[1]) <= 1.6
                    for g in goals)
 
+    # ---- route geometry (the polyline from where you stand through the legs)
+    @staticmethod
+    def _seg_t(pts, k, pos):
+        ax, _, az = pts[k]
+        bx, _, bz = pts[k + 1]
+        sx, sz = bx - ax, bz - az
+        l2 = sx * sx + sz * sz
+        return ((pos[0] - ax) * sx + (pos[2] - az) * sz) / l2 if l2 > 1e-9 else 1.0
+
+    @staticmethod
+    def _seg_off(pts, k, pos):
+        ax, _, az = pts[k]
+        bx, _, bz = pts[k + 1]
+        sx, sz = bx - ax, bz - az
+        l = math.hypot(sx, sz)
+        if l < 1e-6:
+            return math.hypot(pos[0] - ax, pos[2] - az)
+        t = max(0.0, min(1.0, ((pos[0] - ax) * sx + (pos[2] - az) * sz) / (l * l)))
+        return math.hypot(pos[0] - (ax + sx * t), pos[2] - (az + sz * t))
+
+    @staticmethod
+    def _at(pts, cum, s):
+        """Point (x, h, z) at distance s along the route, and its segment."""
+        s = max(0.0, min(s, cum[-1]))
+        k = 0
+        while k < len(pts) - 2 and cum[k + 1] < s:
+            k += 1
+        seg = cum[k + 1] - cum[k]
+        t = (s - cum[k]) / seg if seg > 1e-9 else 1.0
+        a, b = pts[k], pts[k + 1]
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t), k
+
+    @staticmethod
+    def _bend(pts, j):
+        """Turn in degrees at route point j."""
+        a = math.atan2(pts[j][2] - pts[j - 1][2], pts[j][0] - pts[j - 1][0])
+        b = math.atan2(pts[j + 1][2] - pts[j][2], pts[j + 1][0] - pts[j][0])
+        return abs((math.degrees(b - a) + 180) % 360 - 180)
+
+    def narrow(self, pt):
+        """Is the footing at route point pt narrow (a drop of 2+ next to it)? Cached per walk."""
+        key = (math.floor(pt[0]), math.floor(pt[1] + 0.01), math.floor(pt[2]))
+        hit = self._narrow.get(key)
+        if hit is None:
+            hit = False
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                h = self.floor_at(key[0] + dx + 0.5, key[2] + dz + 0.5, pt[1])
+                if h is None and stand_h(self.w, key[0] + dx, key[1] + 1, key[2] + dz) is None and \
+                        passable(self.w.kind(key[0] + dx, key[1], key[2] + dz)):
+                    hit = True                            # nothing to stand on beside it (a hole or a long drop)
+                elif h is not None and h < pt[1] - 1.5:
+                    hit = True
+            self._narrow[key] = hit
+        return hit
+
+    def floor_at(self, x, z, near):
+        """Standing height in column (x, z) closest to `near`, or None (a hole, or a wall)."""
+        bx, bz = math.floor(x), math.floor(z)
+        y0 = math.floor(near + 0.01)
+        best = None
+        for y in (y0, y0 + 1, y0 - 1, y0 - 2, y0 - 3):
+            h = stand_h(self.w, bx, y, bz)
+            if h is not None and (best is None or abs(h - near) < abs(best - near)):
+                best = h
+        return best
+
     def walk(self, legs, goals, radius, pitch, slop, lead, sprint, deadline):
+        """Follow the legs like a player: steer at a point ahead on the route, jump when the ground ahead on the
+        route rises more than a slab (held through a run of steps so the hops chain), sneak near steps when
+        SkyBlock Speed would overshoot them, coast into sharp corners at speed. -> "arrived" or why it stopped."""
         if not legs:
             return "arrived"
         pos = tuple(m.player().position)
-        prev = (pos[0], pos[1], pos[2])
-        i = 0
-        first = legs[0]
-        self.look(yaw_to(pos, (first[0], 0, first[2])) + self.rng.gauss(0, AIM_ERROR),
-                  pitch + self.rng.gauss(0, 1.0), self.rng.uniform(0.8, 1.0))
-        self.sleep(self.rng.uniform(0.05, 0.2))
-        self.press("forward", True)
-        if sprint:
-            self.press("sprint", True)
-        last_move, last_pos = time.time(), pos
+        pts = [(pos[0], pos[1], pos[2])] + [(l[0], l[1], l[2]) for l in legs]
+        cum = [0.0]
+        for a, b in zip(pts, pts[1:]):
+            cum.append(cum[-1] + math.hypot(b[0] - a[0], b[2] - a[2]))
+        bends = {j: self._bend(pts, j) for j in range(1, len(pts) - 1)
+                 if cum[j] - cum[j - 1] > 0.2 and cum[j + 1] - cum[j] > 0.2}
+        n = len(pts)
+        k = 0                                             # segment you're on: pts[k] -> pts[k + 1]
+        best_s, best_t = 0.0, time.time()
         stuck_hops = 0
         v_t, v_pos = time.time(), pos
-        shortcut = {}                                     # leg index -> (checked at, clear?)
+        vh = self.speed if sprint else self.speed / 1.3   # horizontal speed now, smoothed
+        prev_y, ground_y = pos[1], pos[1]
+        cuts = {}                                         # corner index -> (checked at, clear?)
+        turned = set()                                    # step corners already stopped and turned on
+        self._narrow = {}
         mob_t = time.time()
+        first = True
         while True:
             if time.time() > deadline:
                 return "timeout"
             pos = tuple(m.player().position)
             now = time.time()
-            if now - v_t >= 0.3:                          # your real speed (SkyBlock Speed stat), smoothed
-                v = math.hypot(pos[0] - v_pos[0], pos[2] - v_pos[2]) / (now - v_t)
-                if 1.0 < v < 40.0 and "forward" in self.keys:
-                    self.speed = 0.7 * self.speed + 0.3 * v
+            # on the ground: height unchanged, or just landed (feet exactly on a block or slab top)
+            grounded = abs(pos[1] - prev_y) < 0.002 or (pos[1] <= prev_y and abs(pos[1] * 2 - round(pos[1] * 2)) < 0.002)
+            if grounded:                                  # (two reads in one tick look "unchanged" mid-jump too)
+                fh = self.floor_at(pos[0], pos[2], pos[1])
+                grounded = fh is not None and -0.05 < pos[1] - fh < 0.15
+            prev_y = pos[1]
+            if grounded:
+                ground_y = pos[1]
+            dt = now - v_t
+            if dt >= 0.05:
+                v = math.hypot(pos[0] - v_pos[0], pos[2] - v_pos[2]) / dt
+                vh = 0.6 * vh + 0.4 * v
+                if dt >= 0.3 or v > 0:
+                    if 1.0 < v < 40.0 and "forward" in self.keys and "sneak" not in self.keys and grounded:
+                        top = v if "sprint" in self.keys else v * 1.3
+                        a = 0.4 if top > self.speed else 0.1          # learns a higher speed fast, forgets slowly
+                        self.speed = (1 - a) * self.speed + a * top   # your real speed (SkyBlock Speed stat)
                 v_t, v_pos = now, pos
             if self.arrived(pos, goals, radius):
                 return "arrived"
-            tgt = legs[i]
-            dx, dz = tgt[0] - pos[0], tgt[2] - pos[2]
-            dist = math.hypot(dx, dz)
-            seg = (tgt[0] - prev[0], tgt[2] - prev[2])
-            passed = seg[0] * (pos[0] - tgt[0]) + seg[1] * (pos[2] - tgt[2]) > 0
-            lead_v = lead + self.speed * TURN_TIME * 0.6
-            if i < len(legs) - 1 and (passed or dist < 0.6):
-                prev = (tgt[0], tgt[1], tgt[2])
-                i += 1
-                continue
-            if i < len(legs) - 1 and dist < lead_v:
-                # start the next turn early only if the cut across the corner is clear for your whole body
-                ck = shortcut.get(i)
-                if ck is None or now - ck[0] > 0.15:
-                    nxt = legs[i + 1]
-                    a = (math.floor(pos[0]), math.floor(pos[1] + 0.01), math.floor(pos[2]), pos[1])
-                    b = (math.floor(nxt[0]), math.floor(nxt[1]), math.floor(nxt[2]), nxt[1])
-                    allow = max(self.w.mob_cost(a[0], a[1], a[2]), self.w.mob_cost(b[0], b[1], b[2]))
-                    ck = shortcut[i] = (now, _clear_line(self.w, a, b, allow))
-                if ck[1]:
-                    prev = (tgt[0], tgt[1], tgt[2])
-                    i += 1
-                    continue
-            last = i == len(legs) - 1
-            if last and (dist < max(0.4, self.speed * 0.08) or passed):
+            # where on the route are you?
+            while k < n - 2 and (self._seg_t(pts, k, pos) >= 1.0
+                                 or self._seg_off(pts, k + 1, pos) < self._seg_off(pts, k, pos) - 0.05):
+                k += 1
+            t = self._seg_t(pts, k, pos)
+            s = cum[k] + max(0.0, min(1.0, t)) * (cum[k + 1] - cum[k])
+            end = pts[-1]
+            dist_end = math.hypot(end[0] - pos[0], end[2] - pos[2])
+            if k == n - 2 and abs(pos[1] - end[1]) < 0.7 and (t >= 1.0 or dist_end < max(0.4, vh * 0.06)):
                 return "arrived" if self.arrived(pos, goals, radius + 0.6 + self.speed * 0.1) else "missed the end"
-            # off the line we're walking?
-            sl = math.hypot(*seg)
-            if sl > 0.5:
-                off = abs(seg[0] * (pos[2] - prev[2]) - seg[1] * (pos[0] - prev[0])) / sl
-                if off > OFF_LINE + self.speed * 0.15:
-                    return f"{off:.1f} blocks off the route"
-            if last and dist < 3.0 + self.speed * 0.3:
-                self.press("sprint", False)
-            if "forward" not in self.keys:
-                self.press("forward", True)
-            # steer at a point a little ahead on the route line (pure pursuit): drift gets corrected as you go
-            sl = math.hypot(*seg)
-            if sl > 0.5:
-                ux, uz = seg[0] / sl, seg[1] / sl
-                along = (pos[0] - prev[0]) * ux + (pos[2] - prev[2]) * uz
-                ahead = min(sl, max(0.0, along) + PURSUIT + self.speed * 0.25)
-                aim = (prev[0] + ux * ahead, 0, prev[2] + uz * ahead)
-            else:
-                aim = (tgt[0], 0, tgt[2])
-            want = yaw_to(pos, aim)
+            off = self._seg_off(pts, k, pos)
+            if off > OFF_LINE + self.speed * 0.15:
+                return f"{off:.1f} blocks off the route"
+            low = min(pts[k][1], pts[k + 1][1])
+            if grounded and pos[1] < low - 1.6:
+                return "fell"
+            # the ground ahead on the route: a step up within reach? a drop?
+            step_d = drop_d = None
+            d = 0.25
+            while d <= 3.0 and s + d <= cum[-1] + 0.3:
+                q, _ = self._at(pts, cum, s + d)
+                h = self.floor_at(q[0], q[2], q[1])
+                if h is not None and step_d is None and h - ground_y > 0.6:
+                    step_d = d
+                if h is not None and drop_d is None and h < ground_y - 0.6:
+                    drop_d = d
+                d += 0.25
+            fast = max(vh, self.speed / 1.3) > STEP_SNEAK             # even walking, SkyBlock Speed overshoots steps
+            # sneak to slow the run-up to steps. On wide ground only on the ground (in the air it just kills your air
+            # control); on narrow steps (a drop beside them) the whole way, so you don't drift off
+            sneak = False
+            if fast and step_d is not None and step_d < 2.5 and (drop_d is None or drop_d > 2.5):
+                sq, _ = self._at(pts, cum, s + step_d + 0.3)
+                if self.narrow((sq[0], math.floor(sq[1] + 0.5), sq[2])):
+                    sneak = True
+                else:
+                    sneak = grounded and step_d >= 0.6
+            # look-ahead point: no cutting a corner unless the cut is clear for your whole body
+            ahead = PURSUIT + lead * 0.5 + min(vh, 12.0) * 0.25
+            if step_d is not None:
+                ahead = 3.0                               # on steps: a steady line, not the step underfoot
+            coast = False
+            aim = None
+            restart = False
+            no_jump = False
+            hover = False
+            for j in range(max(1, k), n - 1):                # (pts[k] too: you may be just past it)
+                if cum[j] - s > ahead + 0.5:
+                    break
+                bend = bends.get(j, 0.0)
+                if bend <= CORNER_DEG:
+                    continue
+                to_c = math.hypot(pts[j][0] - pos[0], pts[j][2] - pos[2])
+                stepped = pts[j - 1][1] != pts[j][1] or pts[j + 1][1] != pts[j][1]
+                corner_stop = stepped and bend > SHARP_DEG and j not in turned and to_c < 2.0 and \
+                    self.narrow(pts[j])
+                level = abs(pos[1] - pts[j][1]) < 0.05
+                if corner_stop and to_c < 1.3 and pos[1] >= pts[j][1] - 0.05:
+                    no_jump = True                        # at the corner step's height: land on it, don't hop on
+                if j == k and not (corner_stop and to_c <= 0.6):
+                    continue                              # a corner you've passed (or turned on already)
+                if corner_stop and to_c <= 0.55 and not level:
+                    hover = True                          # in the air over the corner step: let it land you
+                    break
+                if corner_stop and level and to_c > 0.6 and to_c < 0.06 * vh + 0.45:
+                    coast = True                          # fast: let go of W and slide onto the corner step
+                if corner_stop and level and to_c <= 0.6:
+                    # a corner on a staircase: stop on the step, turn, then go on (no hopping off its edge)
+                    turned.add(j)
+                    for key in ("forward", "sprint", "jump"):
+                        self.press(key, False)
+                    self.settle()
+                    p2 = tuple(m.player().position)
+                    self.look(yaw_to(p2, (pts[j + 1][0], 0, pts[j + 1][2])) + self.rng.gauss(0, 0.5),
+                              pitch + self.rng.gauss(0, 1.0), self.rng.uniform(0.85, 1.0))
+                    best_t = time.time()
+                    prev_y = p2[1]
+                    restart = True
+                    break
+                if to_c <= 0.55:
+                    continue                              # on this corner: mind the next one
+                ck = cuts.get(j)
+                if ck is None or now - ck[0] > 0.2:
+                    tip, _ = self._at(pts, cum, s + ahead)
+                    a = (math.floor(pos[0]), math.floor(ground_y + 0.01), math.floor(pos[2]), ground_y)
+                    b = (math.floor(tip[0]), math.floor(tip[1] + 0.01), math.floor(tip[2]), tip[1])
+                    allow = max(self.w.mob_cost(a[0], a[1], a[2]), self.w.mob_cost(b[0], b[1], b[2]))
+                    ck = cuts[j] = (now, a[1] == b[1] and _clear_line(self.w, a, b, allow))
+                if not ck[1]:
+                    aim = pts[j]                          # straight at the corner block: a steady heading
+                    if bend > SHARP_DEG and vh > STEP_SNEAK and to_c < 0.07 * vh + 0.3:
+                        coast = True                      # let go of W and slide onto the corner
+                break
+            if restart:
+                continue
+            if aim is None:
+                aim, _ = self._at(pts, cum, s + ahead)
+            want = yaw_to(pos, (aim[0], 0, aim[2]))
             yaw = m.player_orientation()[0]
+            err = abs(ang(want, yaw))
             # a mob stepping onto the route ahead: plan around it (V5's PathFinder avoids mobs too)
             if self.threats is not None and now - mob_t > 0.4 and self.mob_replans < MOB_REPLANS:
                 mob_t = now
@@ -677,19 +991,22 @@ class Walker:
                     mobs = self.threats()
                 except Exception:
                     mobs = []
-                if mobs and self.mob_on_route(pos, legs, i, mobs):
+                if mobs and self.mob_on_route(pos, legs, max(0, k), mobs):
                     return "mob ahead"
             # Aspect of the Void: a long straight, nearly level stretch ahead -> right click along it
-            if (self.tp is not None and now >= self.tp_next and dist >= self.tp_range + 1.0
-                    and abs(tgt[1] - pos[1]) <= 1.0 and abs(ang(want, yaw)) < 35):
+            tgt = pts[k + 1]
+            seg_left = math.hypot(tgt[0] - pos[0], tgt[2] - pos[2])
+            if (self.tp is not None and now >= self.tp_next and seg_left >= self.tp_range + 1.0
+                    and abs(tgt[1] - pos[1]) <= 1.0 and err < 35 and step_d is None):
                 moved = self.tp((tgt[0], tgt[1], tgt[2]))
                 if moved > 0:
                     self.tp_count += 1
                     self.tp_misses = 0
                     self.tp_range = max(self.tp_range, min(12.0, moved))
                     self.tp_next = time.time() + self.rng.uniform(*TP_GAP)
-                    last_move, last_pos = time.time(), tuple(m.player().position)
-                    v_t, v_pos = time.time(), last_pos
+                    best_t = v_t = time.time()
+                    v_pos = tuple(m.player().position)
+                    prev_y = v_pos[1]
                     continue
                 self.tp_misses += 1
                 if self.tp_misses >= 2:                   # two clicks, no teleport: out of mana (or blocked)
@@ -700,29 +1017,72 @@ class Walker:
                 else:
                     self.tp_next = time.time() + self.rng.uniform(*TP_GAP)
                 yaw = m.player_orientation()[0]
-            if abs(ang(want, yaw)) > slop:
-                big = abs(ang(want, yaw)) > 100
-                if big:
+                err = abs(ang(want, yaw))
+            # keys
+            near_end = cum[-1] - s < 2.5 + self.speed * 0.25
+            self.press("sneak", sneak)
+            steps_near = step_d is not None and step_d < 2.5     # sprint-jumping overshoots 1-block steps
+            self.press("sprint", sprint and not steps_near and not near_end and not coast and err < 60)
+            jump = step_d is not None and step_d <= max(0.7, 0.35 + vh * 0.12)
+            self.press("jump", not no_jump and (jump or (grounded and self.step_ahead(pos))))
+            # turn: a big turn (or one right next to the aim point) with W up, so you don't run wide or orbit
+            if hover:
+                self.press("forward", False)
+                self.press("sprint", False)
+                self.press("jump", False)
+                self.sleep(0.05)
+                continue
+            if err > slop or first:
+                close_corner = aim is not None and len(aim) == 3 and aim in pts and \
+                    math.hypot(aim[0] - pos[0], aim[2] - pos[2]) < 1.2
+                stop = err > 100 or (err > 45 and (fast or ahead < 1.0)) or close_corner or \
+                    (fast and step_d is not None and step_d < 1.5)
+                if stop or coast:
+                    self.press("forward", False)
                     self.press("sprint", False)
-                self.look(want + self.rng.gauss(0, AIM_ERROR), pitch + self.rng.gauss(0, 1.2),
-                          self.rng.uniform(*TURN_PACE))
-                if big and sprint and not (dist < 3.0 and i == len(legs) - 1):
-                    self.press("sprint", True)
-            if tgt[3] and dist < 1.6 and pos[1] < tgt[1] - 0.3:
-                self.hop()
-            elif self.step_ahead(pos):
-                self.hop()
-            if math.dist(pos, last_pos) > 0.25:
-                last_move, last_pos = time.time(), pos
+                self.look(want + self.rng.gauss(0, AIM_ERROR * (0.4 if ahead < 1.5 else 1.0)),
+                          pitch + self.rng.gauss(0, 1.2), self.rng.uniform(*TURN_PACE))
+                first = False
+            if coast:
+                self.press("forward", False)
+            else:
+                self.press("forward", True)
+            # progress along the route (not just movement: circling isn't progress)
+            if s > best_s + 0.25:
+                best_s, best_t = s, time.time()
                 stuck_hops = 0
-            elif time.time() - last_move > STUCK_SECS:
+            elif time.time() - best_t > STUCK_SECS + (0.6 if coast else 0.0):
                 if stuck_hops >= 2:
                     return "stuck"
                 stuck_hops += 1
                 self.log(f"stuck at {tuple(round(v, 1) for v in pos)}: hop")
                 self.hop()
-                last_move = time.time()
+                best_t = time.time()
             self.sleep(0.05)
+
+    def settle(self, secs=0.8):
+        """Wait until you've landed and stopped sliding (after letting go of W)."""
+        end = time.time() + secs
+        prev = tuple(m.player().position)
+        while time.time() < end:
+            self.sleep(0.05)
+            cur = tuple(m.player().position)
+            if math.hypot(cur[0] - prev[0], cur[2] - prev[2]) < 0.02 and abs(cur[1] - prev[1]) < 0.01:
+                return
+            prev = cur
+
+    def land(self, secs=1.5):
+        """Wait (keys up) until your height stops changing: falling or mid-jump starts are bad search starts."""
+        if "jump" in self.keys:
+            self.press("jump", False)
+        end = time.time() + secs
+        prev = m.player().position[1]
+        while time.time() < end:
+            self.sleep(0.05)
+            y = m.player().position[1]
+            if abs(y - prev) < 0.002:
+                return
+            prev = y
 
     def mob_on_route(self, pos, legs, i, mobs, reach=10.0):
         """Any mob within MOB_AHEAD of the next `reach` blocks of route (in front of you)?"""

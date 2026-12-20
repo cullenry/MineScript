@@ -140,61 +140,11 @@ class AStarTest(unittest.TestCase):
 
 # ============================================================ walker sim
 
-class Body:
-    """Kinematics only: walk/sprint along the yaw while W is held; a 1-block step needs a jump; fall to the floor."""
-    def __init__(self, world, pos, yaw=0.0, mult=1.0):
-        self.mult = mult                                     # SkyBlock Speed: 2-4x vanilla
-        self.w = world
-        self.pos = list(pos)
-        self.rot = [yaw, 10.0]
-        self.keys = set()
-        self.t = 0.0
-        self.air = 0.0
-        self.sets = 0
+import mcphys  # noqa: E402
 
-    def solid_at(self, x, y, z):
-        return not P.passable(self.w.kind(math.floor(x), math.floor(y), math.floor(z)))
 
-    def step(self, dt):
-        while dt > 1e-9:
-            d = min(dt, 0.01)
-            dt -= d
-            self.t += d
-            if "jump" in self.keys and self.air <= 0 and self.on_ground():
-                self.air = 0.45
-            if "forward" in self.keys:
-                spd = (5.6 if "sprint" in self.keys else 4.3) * self.mult
-                yaw = math.radians(self.rot[0])
-                nx = self.pos[0] - math.sin(yaw) * spd * d
-                nz = self.pos[2] + math.cos(yaw) * spd * d
-                lift = 1.2 if self.air > 0 else 0.6
-                y = self.pos[1]
-                for tx, tz in ((nx, nz), (nx, self.pos[2]), (self.pos[0], nz)):
-                    feet = self.floor_under(tx, y + lift, tz)
-                    if feet is not None and feet <= y + lift and not self.solid_at(tx, feet + 0.1, tz) \
-                            and not self.solid_at(tx, feet + 1.1, tz):
-                        self.pos[0], self.pos[2] = tx, tz
-                        if feet > y:
-                            self.pos[1] = feet
-                        break
-            if self.air > 0:
-                self.air -= d
-            f = self.floor_under(self.pos[0], self.pos[1] + 0.01, self.pos[2])
-            if f is not None and f < self.pos[1] and self.air <= 0:
-                self.pos[1] = max(f, self.pos[1] - 12 * d)
-
-    def floor_under(self, x, y, z):
-        for yy in range(math.floor(y), math.floor(y) - 6, -1):
-            k = self.w.kind(math.floor(x), yy, math.floor(z))
-            if k == P.HALF:
-                return yy + 0.5
-            if not P.passable(k):
-                return yy + 1.0
-        return None
-
-    def on_ground(self):
-        f = self.floor_under(self.pos[0], self.pos[1] + 0.01, self.pos[2])
-        return f is not None and abs(f - self.pos[1]) < 0.05
+class Body(mcphys.Phys):
+    """Real vanilla movement physics (bazaar/mcphys.py); mult = SkyBlock Speed / 100."""
 
 
 def install(body):
@@ -244,7 +194,7 @@ class WalkerTest(unittest.TestCase):
         ok = make_walker(w, body, turns).go([(12, 100, 12)], radius=1.0)
         self.assertTrue(ok, body.pos)
         self.assertLess(math.hypot(body.pos[0] - 12.5, body.pos[2] - 12.5), 1.6)
-        self.assertLessEqual(len(turns), 6, turns)             # one per leg (plus small corrections), not per frame
+        self.assertLessEqual(len(turns), 12, turns)            # one per leg plus a few settling corrections, not per frame
         self.assertFalse(body.keys)                           # keys released
         self.assertLess(body.t, 15)
 
@@ -490,6 +440,190 @@ class SaferRoutesTest(unittest.TestCase):
                           sleep=body.step, log=logs.append, rng=random.Random(7))
         self.assertTrue(walker.go([goal], radius=1.0), "\n".join(logs))
         self.assertFalse(any("stuck" in l or "repath" in l for l in logs), "\n".join(logs))
+
+
+
+def staircase(n=12, spiral=False):
+    """n one-block steps up. Straight: along +x. Spiral: 2 steps per side, turning left each side (like the Dwarven
+    Mines towers). Returns (world, goal feet node)."""
+    b = {}
+    x, z, y = 0, 0, 100
+    dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+    di = 0
+    cells = [(x, z, y)]
+    for k in range(n):
+        dx, dz = dirs[di]
+        x, z = x + dx, z + dz
+        y += 1
+        cells.append((x, z, y))
+        if spiral and k % 2 == 1:
+            di = (di + 1) % 4
+    for i, (cx, cz, cy) in enumerate(cells):
+        if spiral:
+            b[(cx, cy - 1, cz)] = "minecraft:stone"           # a floating step: the loop above has headroom
+        else:
+            for yy in range(98, cy):
+                b[(cx, yy, cz)] = "minecraft:stone"
+    for cx in range(-3, 4) if spiral else range(-3, 0):         # a landing to start from
+        for cz in range(-3, 4) if spiral else range(-1, 2):
+            if (cx, cz) not in {(c[0], c[1]) for c in cells}:
+                b.setdefault((cx, 98, cz), "minecraft:stone")
+                b.setdefault((cx, 99, cz), "minecraft:stone")
+    gx, gz, gy = cells[-1]
+    if not spiral:                                            # a landing at the top
+        for cx in range(gx + 1, gx + 4):
+            for cz in (-1, 0, 1):
+                for yy in range(98, gy):
+                    b[(cx, yy, cz)] = "minecraft:stone"
+        return P.DictWorld(b), (gx + 2, gy, 0)
+    return P.DictWorld(b), (gx, gy, gz)
+
+
+class StaircaseTest(unittest.TestCase):
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def climb(self, world, start, goal, mult, yaw=-90.0):
+        body = Body(world, start, yaw=yaw, mult=mult)
+        install(body)
+        P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+        logs = []
+        walker = P.Walker(world, look=lambda y, p, pace: (body.step(0.3 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                          sleep=body.step, log=logs.append, rng=random.Random(9))
+        t0 = body.t
+        ok = walker.go([goal], radius=1.0, max_secs=60)
+        return ok, body, logs, body.t - t0
+
+    def test_straight_staircase_normal_speed(self):
+        w, goal = staircase(12)
+        ok, body, logs, secs = self.climb(w, (-1.5, 100.0, 0.5), goal, 1.0)
+        self.assertTrue(ok, "\n".join(logs))
+        self.assertFalse(any("stuck" in l or "repath" in l for l in logs), "\n".join(logs))
+        self.assertLess(secs, 8)
+
+    def test_straight_staircase_skyblock_speed(self):
+        w, goal = staircase(12)
+        ok, body, logs, secs = self.climb(w, (-1.5, 100.0, 0.5), goal, 3.0)
+        self.assertTrue(ok, "\n".join(logs))
+        self.assertFalse(any("stuck" in l or "repath" in l for l in logs), "\n".join(logs))
+
+    def test_spiral_staircase(self):
+        """1-wide floating steps turning every 2: the worst case (real towers are wider or walled)."""
+        for mult in (1.0, 2.0, 4.0):
+            w, goal = staircase(16, spiral=True)
+            ok, body, logs, secs = self.climb(w, (-1.5, 100.0, 0.5), goal, mult)
+            self.assertTrue(ok, f"speed x{mult}\n" + "\n".join(logs))
+            self.assertLessEqual(sum("repath" in l for l in logs), 1, f"speed x{mult}\n" + "\n".join(logs))
+
+
+def rocky(seed, n=36):
+    """Random rocky ground: bumps up to 4 high and dips, 2-3 high boulders, a wall round the edge.
+    -> (world, heights {(x, z): stand height})."""
+    r = random.Random(seed)
+    h = {(x, z): 100 for x in range(n) for z in range(n)}
+    for _ in range(40):
+        cx, cz, rad, up = r.randrange(n), r.randrange(n), r.uniform(2, 7), r.choice((1, 2, 3, 4, -1, -2))
+        for x in range(n):
+            for z in range(n):
+                d = math.hypot(x - cx, z - cz)
+                if d < rad:
+                    h[(x, z)] += round(up * (1 - d / rad))
+    b = {}
+    lo = min(h.values()) - 2
+    for (x, z), y in h.items():
+        for yy in range(lo, y):
+            b[(x, yy, z)] = "minecraft:stone"
+    for _ in range(25):
+        x, z = r.randrange(2, n - 2), r.randrange(2, n - 2)
+        for yy in range(h[(x, z)], h[(x, z)] + r.choice((2, 3))):
+            b[(x, yy, z)] = "minecraft:stone"
+    for x in range(n):
+        for z in (-1, n):
+            for yy in range(90, 130):
+                b[(x, yy, z)] = b[(z, yy, x)] = "minecraft:stone"
+    return P.DictWorld(b), h
+
+
+class RockyGroundTest(unittest.TestCase):
+    """Corner to corner over rough ground (1-4 block rises and dips, boulders), vanilla and 4x speed."""
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def test_crosses_rough_ground_at_any_speed(self):
+        hops = 0
+        for mult in (1.0, 4.0):
+            for seed in range(8):
+                w, h = rocky(seed)
+                body = Body(w, (1.5, float(h[(1, 1)]), 1.5), yaw=-45.0, mult=mult)
+                install(body)
+                P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+                logs = []
+                walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.3 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                                  sleep=body.step, log=logs.append, rng=random.Random(seed))
+                ok = walker.go([(34, h[(34, 34)], 34)], radius=1.0, max_secs=90)
+                self.assertTrue(ok, f"seed {seed} speed x{mult}\n" + "\n".join(logs))
+                self.assertLess(body.t, 45, f"seed {seed} speed x{mult}: {body.t:.0f}s")
+                hops += sum("stuck" in l for l in logs)
+        self.assertLess(hops, 16, f"{hops} stuck hops in 16 walks")
+
+
+
+class BaritonePlannerTest(unittest.TestCase):
+    """Baritone only plans: its answer becomes our nodes; any trouble -> our own A*."""
+    def setUp(self):
+        self.time = P.time
+
+    def tearDown(self):
+        P.time = self.time
+
+    def test_parses_baritone_route_into_nodes(self):
+        b = floor(-1, 6, -1, 1)
+        b.update(floor(3, 6, -1, 1, y=100))
+        w = P.DictWorld(b)
+        nodes, done, info = P.parse_baritone(
+            w, "SUCCESS_TO_GOAL|0,100,0;1,100,0;2,100,0;3,101,0;4,101,0|"
+               "MovementTraverse,MovementTraverse,MovementAscend,MovementTraverse")
+        self.assertTrue(done)
+        self.assertEqual([n[:3] for n in nodes], [(0, 100, 0), (1, 100, 0), (2, 100, 0), (3, 101, 0), (4, 101, 0)])
+        self.assertEqual([n[4] for n in nodes], [False, False, False, True, False])
+        self.assertEqual(nodes[3][3], 101.0)
+
+    def test_partial_and_failed_answers(self):
+        w = P.DictWorld(floor(-1, 6, -1, 1))
+        nodes, done, _ = P.parse_baritone(w, "SUCCESS_SEGMENT|0,100,0;1,100,0|MovementTraverse")
+        self.assertFalse(done)
+        self.assertEqual(len(nodes), 2)
+        self.assertIsNone(P.parse_baritone(w, "FAILURE||")[0])
+        self.assertIsNone(P.parse_baritone(w, "ERR class not found")[0])
+        self.assertIsNone(P.parse_baritone(w, "")[0])
+
+    def test_walker_walks_the_planners_route_and_falls_back_to_ours(self):
+        b = floor(-1, 20, -1, 1)
+        w = P.DictWorld(b)
+        for answer, expect in (("SUCCESS_TO_GOAL|" + ";".join(f"{x},100,0" for x in range(0, 13)) + "|"
+                                + ",".join(["MovementTraverse"] * 12), "baritone success_to_goal"),
+                               ("ERR baritone not loaded", "using our own A*")):
+            body = Body(w, (0.5, 100.0, 0.5), yaw=-90.0)
+            install(body)
+            P.time = types.SimpleNamespace(time=lambda: body.t, sleep=body.step)
+            logs = []
+            asked = []
+            planner = lambda world, start, goals, radius, a=answer: (asked.append(start), P.parse_baritone(world, a))[1]
+            walker = P.Walker(w, look=lambda y, p, pace: (body.step(0.3 * pace), body.rot.__setitem__(slice(None), [y, p])),
+                              sleep=body.step, log=logs.append, rng=random.Random(1), planner=planner)
+            self.assertTrue(walker.go([(12, 100, 0)], radius=1.0), "\n".join(logs))
+            self.assertTrue(asked)
+            self.assertTrue(any(expect in l for l in logs), "\n".join(logs))
+
+    def test_no_baritone_in_tests(self):
+        self.assertFalse(P.baritone_ready())                # the fake java module has no Pyjinn
+        self.assertEqual(P.baritone_route(None, (0, 100, 0), [(5, 100, 0)], 1.0)[2], "baritone not loaded")
 
 
 if __name__ == "__main__":

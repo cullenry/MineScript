@@ -110,12 +110,14 @@ WATCH_LOOK = 6.0               # degrees the camera turned that it didn't turn
 WATCH_MOVE = 2.5               # blocks moved within one check (~0.1 s) = teleported/knocked
 WALK_MAX_SPEED = 25.0          # walking (\mine comm / path): blocks/s allowed on top (SkyBlock Speed 400+ sprints ~20)
 AOTV = True                    # walking: use an Aspect of the Void / End from the hotbar on long straight stretches
+BARITONE = True                # walking: let Baritone plan routes when it's installed (it never moves you), else our A*
 AOTV_NAMES = ("Aspect of the Void", "Aspect of the End")
 AOTV_PITCH = (-6.0, -1.5)      # look this far UP while teleporting (level or down runs into the floor)
 LEAVE = 5.0                    # blocks from where it started = pushed away: stop
 DRIFT = 1.2                    # V5 VelocityFailsafe: pushed this far while standing still, with no hit = alarm
 HURT_GRACE = 1.5               # seconds after you were hit in which a push is the hit's knockback
 PLAYER_NEAR = 3.0              # V5 PlayerGriefFailsafe: another player this close: warn (inside you: alarm)
+INSIDE_SECS = 3.0              # ...inside you for this long (warp spawns stack players for a moment: not an alarm)
 MOUSE_MIN_MOVE = 4.0           # GUI pixels: the cursor moved = your hand on the mouse (pause, not alarm)
 USER_QUIET = 5.0               # seconds of no input from you before it carries on
 USER_RECENT = 3.0              # the camera moving this soon after your own input was you: pause, not an alarm
@@ -908,6 +910,7 @@ class Miner:
         self.near_said = set()
         self.hurt_at = 0.0                  # the last time something hit you (DAMAGE event)
         self.tp_ok_until = 0.0              # a teleport before this is ours (/warp) or a server hop
+        self.inside_since = {}              # player name -> when they first stood inside you
         self.travelling = False             # walking (\mine comm): moving is expected
         self.skip = {}                      # pos -> until
         self.fails = {}                     # kind -> breaks that timed out with no success
@@ -1092,13 +1095,18 @@ class Miner:
         self.last_pos_t = now
         if now - self.last_player_check > 1.0:
             self.last_player_check = now
+            inside = set()
             for name, p, _ in other_players():
                 d = math.dist(p, pos)
-                if d < 0.5 and abs(p[1] - pos[1]) < 0.5:
-                    raise Interrupt(f"{name} is standing inside you (a macro check)")
+                if d < 0.5 and abs(p[1] - pos[1]) < 0.5 and not tp_ok and not self.travelling:
+                    inside.add(name)
+                    since = self.inside_since.setdefault(name, now)
+                    if now - since >= INSIDE_SECS:
+                        raise Interrupt(f"{name} stood inside you for {now - since:.0f}s (a macro check)")
                 if d < PLAYER_NEAR and name not in self.near_said:
                     self.near_said.add(name)
                     say(f"§e{name} is {d:.1f} blocks from you.")
+            self.inside_since = {k: v for k, v in self.inside_since.items() if k in inside}
         if self.slot is not None and now - self.last_slot_check > 1.0:
             self.last_slot_check = now
             sel = selected_slot()
@@ -1482,8 +1490,12 @@ class CommissionMacro(Miner):
         super().__init__(gui, events, PRESETS["mithril"], rng=rng, idle_stop=SPOT_IDLE)
         self.hours = hours
         self.world = pathing.BlockWorld(loaded=chunk_loaded)
+        planner = None
+        if BARITONE and pathing.baritone_ready():
+            planner = lambda w, start, goals, radius: pathing.baritone_route(w, start, goals, radius, sleep=self.sleep)
+            log("routes: Baritone plans, we walk")
         self.walker = pathing.Walker(self.world, look=self.walk_look, sleep=self.sleep, log=log, rng=rng,
-                                     tp=self.aotv if AOTV else None, threats=hostile_mobs)
+                                     tp=self.aotv if AOTV else None, threats=hostile_mobs, planner=planner)
         self.aotv_slot = None
         self.aotv_checked = 0.0
         self.path_fails = 0

@@ -716,6 +716,30 @@ class V5FailsafeTest(unittest.TestCase):
             miner.run()
         self.assertIn("inside you", cm.exception.reason)
 
+    def test_player_inside_you_at_a_warp_spawn_is_not_an_alarm(self):
+        w = MineWorld(vein(), speed=300)
+        miner = self.miner(w)
+        miner.expect_teleport()                           # we just warped: players stack on the spawn point
+        M.players = lambda **kw: [types.SimpleNamespace(name="Havos", uuid="12345678-1234-4234-8234-123456789abc",
+                                                        position=tuple(w.pos), local=False)]
+        miner.last_player_check = miner.last_check = 0.0
+        miner.check()                                     # no alarm inside the warp grace
+        self.assertEqual(miner.inside_since, {})
+
+    def test_player_passing_through_you_is_not_an_alarm(self):
+        w = MineWorld(vein(), speed=300)
+        miner = self.miner(w)
+        here = [True]
+        M.players = lambda **kw: ([types.SimpleNamespace(name="Walker", uuid="12345678-1234-4234-8234-123456789abc",
+                                                         position=tuple(w.pos), local=False)] if here[0] else [])
+        miner.last_player_check = miner.last_check = 0.0
+        miner.check()                                     # inside you for a moment...
+        self.assertIn("Walker", miner.inside_since)
+        here[0] = False
+        miner.last_player_check = miner.last_check = 0.0
+        miner.check()                                     # ...then gone: forgotten, no alarm
+        self.assertEqual(miner.inside_since, {})
+
     def test_npcs_are_not_players(self):
         M.players = lambda **kw: [types.SimpleNamespace(name="Emissary", uuid="12345678-1234-2234-8234-123456789abc",
                                                         position=(0.5, 100, 0.5), local=False)]
